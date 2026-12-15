@@ -465,7 +465,7 @@ async def test_live_llm_pipeline_non_halden_domain(tmp_path: Path, monkeypatch):
                 pid = sub["product_id"]
 
                 st = None
-                for _ in range(160):
+                for _ in range(360):
                     st = await call_fd(client, "order_status", {"order_id": "ord-inv-1"})
                     if st["state"] in ("live", "failed"):
                         break

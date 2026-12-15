@@ -42,10 +42,10 @@ Configured in `src/delivery_harness/config.py` (overridable via `HARNESS_*` env 
 
 | Stage | Harness | Default Provider & Model | Role |
 | :--- | :--- | :--- | :--- |
-| `discover` | `builtin-discovery-agent` | Anthropic `claude-sonnet-4-5` (or OpenAI `gpt-4o`) | Stakeholder Q&A via `ask_person`, resource/tool probing, `mold.yaml` synthesis |
-| `analyse` | `builtin-coder` | Anthropic `claude-sonnet-4-5` (or OpenAI `gpt-4o`) | Architecture plan (`PLAN.md`) and tracked issue creation |
-| `implement` | `builtin-coder` | Anthropic `claude-sonnet-4-5` (or OpenAI `gpt-4o`) | Jailed per-file code generation (`rules.py`, `extractor.py`, `app.py`, `test_unit.py`) |
-| `examine` | `isolated-examiner` | Independent second provider (`gpt-4o` vs `claude-sonnet-4-5`) | Process-isolated black-box holdout tests and honest `coverage_map.json` from `mold.yaml` only |
+| `discover` | `builtin-discovery-agent` | Anthropic `claude-sonnet-4-6` (or OpenAI `gpt-4o`) | Stakeholder Q&A via `ask_person`, resource/tool probing, `mold.yaml` synthesis |
+| `analyse` | `builtin-coder` | Anthropic `claude-sonnet-4-6` (or OpenAI `gpt-4o`) | Architecture plan (`PLAN.md`) and tracked issue creation |
+| `implement` | `builtin-coder` | Anthropic `claude-sonnet-4-6` (or OpenAI `gpt-4o`) | Jailed per-file code generation (`rules.py`, `extractor.py`, `app.py`, `test_unit.py`) |
+| `examine` | `isolated-examiner` | Independent second provider (`gpt-4o` vs `claude-sonnet-4-6`) | Process-isolated black-box holdout tests and honest `coverage_map.json` from `mold.yaml` only |
 | `evaluate` | `deterministic-gate` | `deterministic:pytest+ast-mutation` | Runs holdout suite on exact `git archive` snapshot, `pass^3` repeats, and AST mutation tests |
 | `deploy` | `blue-green-deployer` | `deterministic:uvicorn-blue-green` | Immutable snapshot deployment, health gate, atomic switchover, graceful drain, rollback |
 | `runtime_extract` | `app-extractor` | `gpt-4o-mini` (or `claude-haiku-4-5`) | Low-cost, tool-less structured fact extraction for customer text only |

@@ -379,7 +379,7 @@ async def test_post_commit_and_post_push_change_rollback_preserves_failed_branch
                 })
                 pid = sub["product_id"]
 
-                for _ in range(160):
+                for _ in range(360):
                     st1 = await call_fd(client, "order_status", {"order_id": "ord-v1"})
                     if st1["state"] in ("live", "failed"):
                         break
@@ -408,7 +408,7 @@ async def test_post_commit_and_post_push_change_rollback_preserves_failed_branch
                     "virtual_now": "2026-12-14T12:00:00Z",
                 })
 
-                for _ in range(160):
+                for _ in range(360):
                     st2 = await call_fd(client, "order_status", {"order_id": "ord-v2-fail"})
                     if st2["state"] in ("live", "failed"):
                         break

@@ -19,6 +19,7 @@ from contextlib import asynccontextmanager, closing
 import contextvars
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 
@@ -192,21 +193,57 @@ class StateStore:
         self.mark_event_done(event_id)
         return True
 
-    def claim_pending_once(self, key: str, data: dict[str, Any]) -> tuple[bool, dict[str, Any] | None]:
-        """Atomically insert `key` into pending_state if absent; returns `(claimed, existing_data)`."""
+    def claim_pending_once(
+        self,
+        key: str,
+        data: dict[str, Any],
+        *,
+        ttl_seconds: float | None = None,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Atomically insert `key` into pending_state if absent (or expired when `ttl_seconds` is set).
+
+        Returns `(claimed, existing_data)`.
+        """
+        now = time.time()
+        payload = dict(data)
+        payload.setdefault("_claimed_at", now)
         with closing(sqlite3.connect(self.db_path, timeout=30.0, isolation_level=None)) as conn:
             conn.execute("PRAGMA busy_timeout=30000;")
             conn.execute("BEGIN IMMEDIATE")
             cur = conn.execute(
                 "INSERT OR IGNORE INTO pending_state (key, data_json, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
-                (key, json.dumps(data)),
+                (key, json.dumps(payload)),
             )
             if cur.rowcount == 1:
                 conn.execute("COMMIT")
-                return True, data
+                return True, payload
             row = conn.execute("SELECT data_json FROM pending_state WHERE key = ?", (key,)).fetchone()
+            existing = json.loads(row[0]) if row else None
+            if ttl_seconds is not None and isinstance(existing, dict):
+                claimed_at = float(existing.get("_claimed_at", 0.0) or 0.0)
+                if claimed_at <= 0.0 or (now - claimed_at) > ttl_seconds:
+                    conn.execute(
+                        "UPDATE pending_state SET data_json = ?, updated_at = CURRENT_TIMESTAMP WHERE key = ?",
+                        (json.dumps(payload), key),
+                    )
+                    conn.execute("COMMIT")
+                    return True, payload
             conn.execute("COMMIT")
-            return False, (json.loads(row[0]) if row else None)
+            return False, existing
+
+    def save_delivery_and_clear_retry(
+        self, request_id: str, result: dict[str, Any], retry_key: str
+    ) -> None:
+        """Atomically persist completed delivery result and delete its pending_retry row in one transaction."""
+        with closing(sqlite3.connect(self.db_path, timeout=30.0, isolation_level=None)) as conn:
+            conn.execute("PRAGMA busy_timeout=30000;")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT OR REPLACE INTO deliveries (request_id, response_json) VALUES (?, ?)",
+                (request_id, json.dumps(result)),
+            )
+            conn.execute("DELETE FROM pending_state WHERE key = ?", (retry_key,))
+            conn.execute("COMMIT")
 
     def put_pending(self, key: str, data: dict[str, Any]) -> None:
         with closing(self._connect()) as conn:
@@ -271,8 +308,9 @@ class ProductWorldClient:
         mcp_url: str,
         token: str,
         store: StateStore,
-        timeout_seconds: float = 25.0,
-        max_retries: int = 7,
+        timeout_seconds: float = 10.0,
+        max_retries: int = 5,
+        overall_timeout_seconds: float = 28.0,
         approval_limit_usd: float | None = None,
     ) -> None:
         self.mcp_url = mcp_url
@@ -280,6 +318,7 @@ class ProductWorldClient:
         self.store = store
         self.timeout_seconds = timeout_seconds
         self.max_retries = max_retries
+        self.overall_timeout_seconds = overall_timeout_seconds
         self.approval_limit_usd = approval_limit_usd
         self._session_id: str | None = None
         self._initialized = False
@@ -321,16 +360,21 @@ class ProductWorldClient:
     @staticmethod
     def _is_transient_message(text: str) -> bool:
         low = text.lower()
-        if re.search(r"\b(?:http|status(?:\s+code)?|error)\s*[:=]?\s*(?:429|502|503|504)\b", low):
+        if re.search(
+            r"\b(?:http|status(?:\s+code)?|error|returned|failed(?:\s+with)?|upstream|response)\s*[:=(]?\s*(?:429|500|502|503|504)\b",
+            low,
+        ):
             return True
-        if re.match(r"^\s*(?:429|502|503|504)(?:\b|\s*:)", low):
+        if re.match(r"^\s*(?:429|500|502|503|504)(?:\b|\s*:)", low):
             return True
         return any(
             k in low
             for k in (
                 "service unavailable",
+                "service temporarily unavailable",
                 "temporarily unavailable",
                 "upstream unavailable",
+                "internal server error",
                 "bad gateway",
                 "gateway timeout",
                 "rate limit",
@@ -351,9 +395,18 @@ class ProductWorldClient:
         if params is not None:
             payload["params"] = params
 
+        deadline = time.monotonic() + self.overall_timeout_seconds
         for attempt in range(self.max_retries + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.2:
+                raise httpx.ReadTimeout(f"World RPC {method} timed out after {self.overall_timeout_seconds:.0f}s")
             try:
-                resp = await self._http.post(self.mcp_url, json=payload, headers=self._headers())
+                resp = await self._http.post(
+                    self.mcp_url,
+                    json=payload,
+                    headers=self._headers(),
+                    timeout=min(self.timeout_seconds, remaining),
+                )
                 sid = resp.headers.get("mcp-session-id") or resp.headers.get("Mcp-Session-Id")
                 if sid:
                     self._session_id = sid
@@ -364,8 +417,8 @@ class ProductWorldClient:
                     await self.ensure_initialized()
                     continue
                 if resp.status_code in (500, 502, 503, 504, 429):
-                    if attempt < self.max_retries:
-                        await asyncio.sleep(min(0.25 * (2**attempt), 4.0))
+                    if attempt < self.max_retries and (deadline - time.monotonic()) > 0.5:
+                        await asyncio.sleep(min(0.25 * (2**attempt), 3.0, max(0.05, deadline - time.monotonic() - 0.3)))
                         continue
                     raise RuntimeError(f"World HTTP {resp.status_code}: {resp.text[:200]}")
                 resp.raise_for_status()
@@ -374,14 +427,14 @@ class ProductWorldClient:
                 body = self._parse(resp)
                 if "error" in body and body["error"]:
                     msg = str(body["error"])
-                    if self._is_transient_message(msg) and attempt < self.max_retries:
-                        await asyncio.sleep(min(0.25 * (2**attempt), 4.0))
+                    if self._is_transient_message(msg) and attempt < self.max_retries and (deadline - time.monotonic()) > 0.5:
+                        await asyncio.sleep(min(0.25 * (2**attempt), 3.0, max(0.05, deadline - time.monotonic() - 0.3)))
                         continue
                     raise RuntimeError(f"World RPC error: {msg}")
                 return body.get("result", {})
             except (httpx.TimeoutException, httpx.TransportError):
-                if attempt < self.max_retries:
-                    await asyncio.sleep(min(0.25 * (2**attempt), 4.0))
+                if attempt < self.max_retries and (deadline - time.monotonic()) > 0.5:
+                    await asyncio.sleep(min(0.25 * (2**attempt), 3.0, max(0.05, deadline - time.monotonic() - 0.3)))
                     continue
                 raise
         raise RuntimeError(f"World RPC {method} exhausted retries")
@@ -1104,22 +1157,27 @@ def create_product_app(
 
     bg_tasks: set[asyncio.Task[Any]] = set()
     req_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+    instance_id = f"{version}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+    def _verify_internal_secret(request: Request) -> None:
+        expected = os.getenv("APP_INTERNAL_SECRET", "").strip()
+        if not expected:
+            return
+        provided = (request.headers.get("X-Harness-Internal-Secret") or "").strip()
+        if not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+            raise HTTPException(status_code=403, detail="Forbidden: invalid internal harness secret")
+
+    def _is_retryable_deferral(status: str, summary: str) -> bool:
+        low = summary.lower()
+        return status == "deferred" and (
+            "no pending action found" in low or "settlement currently in progress" in low
+        )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        store, _world, _extractor = _ensure_ctx()
-        # Resume any pending transient-outage retries orphaned by a previous version or restart!
-        for retry_key, retry_data in store.list_pending("pending_retry:"):
-            try:
-                pending_req = DeliverPayload(**retry_data)
-                if store.get_delivery(pending_req.request_id) is not None:
-                    store.delete_pending(retry_key)
-                    continue
-                task = asyncio.create_task(_background_retry_delivery(pending_req, initial_delay=0.5))
-                bg_tasks.add(task)
-                task.add_done_callback(bg_tasks.discard)
-            except Exception:
-                pass
+        # NOTE: NEVER auto-resume `pending_retry:*` on startup! An unactivated candidate must touch
+        # ZERO live world tools until BlueGreenDeployer promotes it and calls POST /_resume_retries.
+        _ensure_ctx()
         try:
             yield
         finally:
@@ -1138,9 +1196,10 @@ def create_product_app(
         return {"ok": True, "version": version}
 
     async def _background_retry_delivery(req: DeliverPayload, *, initial_delay: float = 2.0) -> None:
-        """Persistently retry a transient-outage delivery in the background until recovered or capped."""
+        """Persistently retry a transient-outage or early-approval delivery with atomic cross-process ownership."""
         store, world, extractor = _ensure_ctx()
         retry_key = f"pending_retry:{req.request_id}"
+        owner_key = f"retry_owner:{req.request_id}"
         for delay in (initial_delay, 2.0, 4.0, 8.0, 12.0, 16.0):
             try:
                 await asyncio.sleep(delay)
@@ -1148,16 +1207,26 @@ def create_product_app(
                 return
             lock, waiters = req_locks.get(req.request_id, (asyncio.Lock(), 0))
             req_locks[req.request_id] = (lock, waiters + 1)
+            owner_claimed = False
             try:
                 async with lock:
                     if store.get_delivery(req.request_id) is not None:
                         store.delete_pending(retry_key)
                         return
+                    owner_claimed, _ = store.claim_pending_once(
+                        owner_key,
+                        {"owner": instance_id, "version": version},
+                        ttl_seconds=45.0,
+                    )
+                    if not owner_claimed:
+                        continue
                     extractor.reset_request_usage()
                     try:
-                        status, summary = await handler(req, world, store, extractor)
-                    except (httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
-                        is_transient = isinstance(exc, (httpx.TimeoutException, httpx.TransportError)) or (
+                        status, summary = await asyncio.wait_for(
+                            handler(req, world, store, extractor), timeout=36.0
+                        )
+                    except (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
+                        is_transient = isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError)) or (
                             ProductWorldClient._is_transient_message(str(exc)) or "exhausted retries" in str(exc).lower()
                         )
                         if is_transient:
@@ -1167,6 +1236,8 @@ def create_product_app(
                     usage = extractor.pop_request_usage()
                     if status not in ("handled", "deferred", "rejected"):
                         status = "handled"
+                    if _is_retryable_deferral(status, summary):
+                        continue
                     result = DeliverResult(
                         request_id=req.request_id,
                         status=status,
@@ -1175,21 +1246,64 @@ def create_product_app(
                         usage=usage,
                         transient=False,
                     )
-                    store.save_delivery(req.request_id, result.model_dump())
-                    store.delete_pending(retry_key)
+                    store.save_delivery_and_clear_retry(req.request_id, result.model_dump(), retry_key)
                     return
             finally:
+                if owner_claimed:
+                    store.delete_pending(owner_key)
                 cur_lock, cur_waiters = req_locks.get(req.request_id, (lock, 1))
                 if cur_waiters <= 1:
                     req_locks.pop(req.request_id, None)
                 else:
                     req_locks[req.request_id] = (cur_lock, cur_waiters - 1)
 
+    @app.post("/_stop_retries")
+    async def stop_retries(request: Request) -> dict[str, Any]:
+        """Cancel background retry tasks on a superseded version during blue-green drain."""
+        _verify_internal_secret(request)
+        cancelled = 0
+        for t in list(bg_tasks):
+            if not t.done():
+                t.cancel()
+                cancelled += 1
+        if bg_tasks:
+            await asyncio.gather(*list(bg_tasks), return_exceptions=True)
+        return {"ok": True, "version": version, "cancelled": cancelled}
+
+    @app.post("/_resume_retries")
+    async def resume_retries(request: Request) -> dict[str, Any]:
+        """Explicitly triggered by BlueGreenDeployer ONLY AFTER this version is live and prior version stopped."""
+        _verify_internal_secret(request)
+        store, _world, _extractor = _ensure_ctx()
+        resumed = 0
+        for retry_key, retry_data in store.list_pending("pending_retry:"):
+            try:
+                clean_data = {k: v for k, v in retry_data.items() if not str(k).startswith("_")}
+                pending_req = DeliverPayload(**clean_data)
+                if store.get_delivery(pending_req.request_id) is not None:
+                    store.delete_pending(retry_key)
+                    continue
+                # Clear any orphaned cross-process owner lock from the terminated prior version
+                owner_key = f"retry_owner:{pending_req.request_id}"
+                existing_owner = store.get_pending(owner_key)
+                if existing_owner and existing_owner.get("owner") != instance_id:
+                    store.delete_pending(owner_key)
+                task = asyncio.create_task(_background_retry_delivery(pending_req, initial_delay=0.3))
+                bg_tasks.add(task)
+                task.add_done_callback(bg_tasks.discard)
+                resumed += 1
+            except Exception:
+                pass
+        return {"ok": True, "version": version, "resumed": resumed}
+
     @app.post("/deliver", response_model=DeliverResult)
-    async def deliver(req: DeliverPayload) -> DeliverResult:
+    async def deliver(req: DeliverPayload, request: Request) -> DeliverResult:
+        _verify_internal_secret(request)
         store, world, extractor = _ensure_ctx()
         lock, waiters = req_locks.get(req.request_id, (asyncio.Lock(), 0))
         req_locks[req.request_id] = (lock, waiters + 1)
+        owner_key = f"retry_owner:{req.request_id}"
+        owner_claimed = False
         try:
             async with lock:
                 cached = store.get_delivery(req.request_id)
@@ -1200,14 +1314,48 @@ def create_product_app(
                     replayed["transient"] = False
                     return DeliverResult(**replayed)
 
+                # Cross-process ownership guard: serialize with any draining version's in-flight retry
+                for _wait_i in range(20):
+                    owner_claimed, _ = store.claim_pending_once(
+                        owner_key,
+                        {"owner": instance_id, "version": version},
+                        ttl_seconds=45.0,
+                    )
+                    if owner_claimed:
+                        break
+                    await asyncio.sleep(0.1)
+                    cached_after = store.get_delivery(req.request_id)
+                    if cached_after is not None:
+                        replayed = dict(cached_after)
+                        replayed["usage"] = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+                        replayed["transient"] = False
+                        return DeliverResult(**replayed)
+                if not owner_claimed:
+                    return DeliverResult(
+                        request_id=req.request_id,
+                        status="deferred",
+                        served_by_version=version,
+                        summary="Deferred: settlement currently in progress in another process.",
+                        usage={"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0},
+                        transient=True,
+                    )
+
+                cached = store.get_delivery(req.request_id)
+                if cached is not None:
+                    replayed = dict(cached)
+                    replayed["usage"] = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+                    replayed["transient"] = False
+                    return DeliverResult(**replayed)
+
                 extractor.reset_request_usage()
                 try:
-                    status, summary = await handler(req, world, store, extractor)
-                except (httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
-                    # On prolonged transient upstream outages (HTTP 503/502/504/429/timeout/exhausted retries),
-                    # return `deferred` with `transient=True` WITHOUT caching `request_id` (so caller retries
-                    # re-execute cleanly) AND schedule a bounded background retry so work is never silently lost!
-                    is_transient = isinstance(exc, (httpx.TimeoutException, httpx.TransportError)) or (
+                    status, summary = await asyncio.wait_for(
+                        handler(req, world, store, extractor), timeout=36.0
+                    )
+                except (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
+                    # On prolonged transient upstream outages / hung upstreams (>36s), return `deferred`
+                    # with `transient=True` WITHOUT caching `request_id` AND schedule bounded background retry!
+                    is_transient = isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError)) or (
                         ProductWorldClient._is_transient_message(str(exc)) or "exhausted retries" in str(exc).lower()
                     )
                     if is_transient:
@@ -1230,24 +1378,32 @@ def create_product_app(
                 usage = extractor.pop_request_usage()
                 if status not in ("handled", "deferred", "rejected"):
                     status = "handled"
-                # Do NOT cache transient/out-of-order deferrals (e.g. approval.decided arriving before
-                # its pending approval record exists) so replaying the same request_id succeeds later!
-                is_retryable_deferral = (
-                    status == "deferred" and "no pending action found" in summary.lower()
-                )
+                # Do NOT cache transient/out-of-order deferrals (early approval.decided or active settlement lock);
+                # persist pending_retry so it automatically completes even without a caller resend!
+                is_retryable = _is_retryable_deferral(status, summary)
                 result = DeliverResult(
                     request_id=req.request_id,
                     status=status,
                     served_by_version=version,
                     summary=summary,
                     usage=usage,
-                    transient=is_retryable_deferral,
+                    transient=is_retryable,
                 )
-                if not is_retryable_deferral:
-                    store.save_delivery(req.request_id, result.model_dump())
-                    store.delete_pending(f"pending_retry:{req.request_id}")
+                if is_retryable:
+                    retry_key = f"pending_retry:{req.request_id}"
+                    claimed_retry, _ = store.claim_pending_once(retry_key, req.model_dump(mode="json"))
+                    if claimed_retry:
+                        task = asyncio.create_task(_background_retry_delivery(req, initial_delay=1.0))
+                        bg_tasks.add(task)
+                        task.add_done_callback(bg_tasks.discard)
+                else:
+                    store.save_delivery_and_clear_retry(
+                        req.request_id, result.model_dump(), f"pending_retry:{req.request_id}"
+                    )
                 return result
         finally:
+            if owner_claimed:
+                store.delete_pending(owner_key)
             cur_lock, cur_waiters = req_locks[req.request_id]
             if cur_waiters <= 1:
                 req_locks.pop(req.request_id, None)

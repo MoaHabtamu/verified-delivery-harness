@@ -185,21 +185,28 @@ class ProductMold(BaseModel):
     reply_signature: str | None = None
     change_notes: list[str] = Field(default_factory=list)
     conversation_file: str = ""
+    conversation_files: list[str] = Field(default_factory=list)
 
     @field_validator("approval_limit_usd", mode="before")
     @classmethod
     def _coerce_approval_limit(cls, v: Any) -> float | None:
         if v is None or v == "":
             return None
+        if isinstance(v, bool):
+            return None
         if isinstance(v, (int, float)):
             return float(v)
-        m = re.search(r"\d+(?:,\d{3})*(?:\.\d+)?", str(v))
-        if not m:
+        matches = re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", str(v))
+        if not matches:
             return None
         try:
-            return float(m.group(0).replace(",", ""))
+            distinct_vals = {float(m.replace(",", "")) for m in matches}
         except ValueError:
             return None
+        # Reject ambiguous ranges like "between $150 and $250" instead of silently picking one!
+        if len(distinct_vals) != 1:
+            return None
+        return next(iter(distinct_vals))
 
 
 # ---------------------------------------------------------------------------

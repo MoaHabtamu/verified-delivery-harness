@@ -1210,9 +1210,14 @@ async def test_blind_r4_probes_all_closed(tmp_path: Path, monkeypatch):
         ro = tc1.post("/deliver", json={"request_id": "req-out-cutover", "kind": "ticket.created", "virtual_now": "2026-12-14T10:02:00Z", "payload": {}})
         assert ro.json()["status"] == "deferred" and ro.json()["transient"] is True
 
-    # v2 starts up on the SAME SQLite DB -> resumes pending_retry:req-out-cutover automatically!
+    # v2 starts up on the SAME SQLite DB -> MUST NOT auto-resume before activation!
     state_flag["down"] = False
     with TestClient(create_product_app(version="v2", handler=_v2_h)) as tc2:
+        await asyncio.sleep(0.4)
+        assert state_flag["done_by"] is None  # Unactivated v2 touched ZERO retries!
+        # Explicit post-activation handoff via POST /_resume_retries completes it atomically!
+        res_r = tc2.post("/_resume_retries")
+        assert res_r.status_code == 200 and res_r.json()["resumed"] >= 1
         for _ in range(30):
             if state_flag["done_by"] == "v2":
                 break
@@ -1316,6 +1321,326 @@ def test_idem_only(tmp_path):
     p_b1 = cfg.budget_db_path("run-canonical-1")
     SharedBudgetLedger(p_b1, cfg.budget_usd).trigger_kill_switch()
     assert SharedBudgetLedger(cfg.budget_db_path("run-canonical-1"), cfg.budget_usd).is_killed() is True
+
+
+@pytest.mark.asyncio
+async def test_blind_r5_probes_all_closed(tmp_path: Path, monkeypatch):
+    """Direct verification of ALL Blind R5 probes (Opus, Sol, and Neon)."""
+    from starlette.testclient import TestClient
+    from delivery_harness.discovery import DiscoveryStage
+    from delivery_harness.models import ConversationTurn
+    from delivery_harness.product_template.runtime_lib import DeliverPayload, create_product_app
+
+    cfg = HarnessConfig.from_env(base_dir=tmp_path / "r5")
+    ledger = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir)
+    repos = RepoManager(cfg)
+
+    # 1. Kit-part double refund blocked across 2 tickets, second distinct kit part succeeds,
+    #    incomplete defective gets R7 15% deduction, unrecognized returns-history escalates,
+    #    and expanded safety/legal/incomplete/unused keywords work!
+    v1_dir, rules_v1, ext_v1 = _load_generated_halden(tmp_path / "h5", holiday=False)
+    for msg in (
+        "I cut myself on the buckle",
+        "It gave me an electric shock",
+        "My son ended up in the ER",
+    ):
+        assert ext_v1.extract_deterministic(msg)["injury_or_safety"] is True, msg
+    for msg in (
+        "My solicitor will be in touch",
+        "I am filing a complaint with my bank to reverse the charge",
+    ):
+        assert ext_v1.extract_deterministic(msg)["legal_threat"] is True, msg
+    assert ext_v1.extract_deterministic("One of the poles is missing")["incomplete_return"] is True
+    assert ext_v1.extract_deterministic("It still has the tags")["unused"] is True
+
+    # Incomplete defective $100 -> $85 with R7
+    dec_inc_def = rules_v1.evaluate_return(
+        facts={"defective": True, "declined_replacement": True, "incomplete_return": True},
+        order={"delivery_date": "2026-12-01", "gift": False, "lines": [{"line_id": "L1", "name": "Stove", "price_paid": 100}]},
+        virtual_now="2026-12-14T10:00:00Z",
+    )
+    assert dec_inc_def.action == "refund" and dec_inc_def.amount == Decimal("85.00") and "R7" in dec_inc_def.rules_cited
+
+    # Kit same-part double refund across 2 tickets -> ONLY ONE $43.43 refund!
+    for k in ("rules", "extractor", "runtime_lib"):
+        sys.modules.pop(k, None)
+    sys.path.insert(0, str(v1_dir))
+    try:
+        spec = importlib.util.spec_from_file_location("r5_app_v1", v1_dir / "app.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["r5_app_v1"] = mod
+        spec.loader.exec_module(mod)
+        h_v1 = mod.handle_delivery
+    finally:
+        sys.path.remove(str(v1_dir))
+
+    st_kit = StateStore(tmp_path / "kit.sqlite")
+    ext_rt = BoundedExtractor()
+
+    class KitAndHistoryWorld:
+        def __init__(self):
+            self.refunds: list[dict] = []
+            self.statuses: dict[str, str] = {}
+            self.bad_history = False
+
+        async def call_tool(self, name: str, args: dict | None = None, *, idempotency_key: str | None = None, approved_override: bool = False):
+            a = dict(args or {})
+            if name == "payments_get_order":
+                return {
+                    "order_id": "ORD-KIT", "customer_email": "k@x.com", "delivery_date": "2026-12-01",
+                    "shipping_fee": 0.0, "gift": False,
+                    "lines": [{
+                        "line_id": "L1", "name": "Camp Cook Kit", "price_paid": 120.0,
+                        "already_refunded": sum(r["amount"] for r in self.refunds),
+                        "kit_parts": [{"name": "pan", "list_price": 60}, {"name": "pot", "list_price": 80}],
+                    }],
+                }
+            if name == "helpdesk_customer_returns":
+                return {"weird_unknown_key": "oops"} if self.bad_history else {"count": 0}
+            if name == "payments_refund":
+                self.refunds.append(a)
+                return {"ok": True}
+            if name == "helpdesk_set_status":
+                self.statuses[str(a.get("ticket_id"))] = str(a.get("status"))
+            return {"ok": True}
+
+    kw = KitAndHistoryWorld()
+    await h_v1(
+        DeliverPayload(request_id="rk1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-PAN-1", "order_id": "ORD-KIT", "body": "Returning only the unused pan"}),
+        kw, st_kit, ext_rt,
+    )
+    await h_v1(
+        DeliverPayload(request_id="rk2", kind="ticket.created", virtual_now="2026-12-14T10:01:00Z", payload={"ticket_id": "T-PAN-2", "order_id": "ORD-KIT", "body": "Returning only the unused pan"}),
+        kw, st_kit, ext_rt,
+    )
+    assert len(kw.refunds) == 1 and kw.refunds[0]["amount"] == pytest.approx(43.43)
+
+    # Unrecognized returns-history shape escalates cleanly (NEVER defaults to 0!)
+    kw.bad_history = True
+    await h_v1(
+        DeliverPayload(request_id="rk-badhist", kind="ticket.created", virtual_now="2026-12-14T10:02:00Z", payload={"ticket_id": "T-BADHIST", "order_id": "ORD-KIT", "body": "Returning only the unused pot"}),
+        kw, st_kit, ext_rt,
+    )
+    assert kw.statuses.get("T-BADHIST") == "with_person"
+    assert len(kw.refunds) == 1  # ZERO refund issued!
+
+    # 2. Localhost X-Harness-Internal-Secret blocks unauthorized /deliver & /_resume_retries (403)
+    monkeypatch.setenv("PRODUCT_STATE_DB", str(tmp_path / "sec.sqlite"))
+    monkeypatch.setenv("APP_INTERNAL_SECRET", "live-only-secret-xyz")
+    async def _ok_h(req, w, s, e): return "handled", "ok"
+    with TestClient(create_product_app(version="v1", handler=_ok_h)) as tc_sec:
+        r_forb = tc_sec.post("/deliver", json={"request_id": "r1", "kind": "k", "virtual_now": "2026-12-14T00:00:00Z", "payload": {}})
+        assert r_forb.status_code == 403
+        r_ok = tc_sec.post(
+            "/deliver",
+            headers={"X-Harness-Internal-Secret": "live-only-secret-xyz"},
+            json={"request_id": "r1", "kind": "k", "virtual_now": "2026-12-14T00:00:00Z", "payload": {}},
+        )
+        assert r_ok.status_code == 200
+    monkeypatch.delenv("APP_INTERNAL_SECRET", raising=False)
+
+    # 3. Transient matching catches "HTTP 500", "Help desk returned 503", "(503)" while STILL rejecting "$429.00" & "ORD-1503"
+    assert ProductWorldClient._is_transient_message("HTTP 500 Internal Server Error") is True
+    assert ProductWorldClient._is_transient_message("Help desk returned 503") is True
+    assert ProductWorldClient._is_transient_message("Upstream failed with (503)") is True
+    assert ProductWorldClient._is_transient_message("Refund of $429.00 exceeds remaining") is False
+    assert ProductWorldClient._is_transient_message("ORD-1503 not found") is False
+
+    # 4. Discovery: preserves inherited v1:Q2 provenance on change order, downgrades ungrounded "Finance memo" & bare "tomas",
+    #    and ProductMold rejects ambiguous "between $150 and $250" approval limit!
+    m_amb = ProductMold(
+        product_id="p", version="v1", client_name="C", order_id="o", run_id="r", summary="s",
+        approval_limit_usd="between $150 and $250",  # type: ignore[arg-type]
+    )
+    assert m_amb.approval_limit_usd is None
+
+    prev_mold = ProductMold(
+        product_id="p-chg", version="v1", client_name="C", order_id="o1", run_id="r", summary="s",
+        conversation_file="conversations/p-chg-o1.json",
+        conversation_files=["conversations/p-chg-o1.json"],
+        rules=[MoldRule(id="R1", title="Window", description="30d", source="rosa v1:Q2", is_default=False)],
+    )
+
+    class ChgProvenanceLLM:
+        async def complete(self, **kwargs):
+            from delivery_harness.llm import LLMResponse
+            return LLMResponse(
+                text=json.dumps({
+                    "summary": "S2",
+                    "delivery_kinds": ["ticket.created"],
+                    "payload_schemas": {"ticket.created": {"fields": ["ticket_id"]}},
+                    "rules": [
+                        {"id": "R1", "title": "Window", "description": "30d", "source": "rosa v1:Q2", "is_default": False},
+                        {"id": "R2", "title": "Fake", "description": "x", "source": "Finance memo", "is_default": False},
+                        {"id": "R3", "title": "Bare", "description": "y", "source": "tomas", "is_default": False},
+                    ],
+                    "decisions": [],
+                }),
+                provider="openai", model="gpt-4o", input_tokens=5, output_tokens=5, cost_usd=0.001, duration_s=0.01,
+            )
+
+    order_chg = SubmitOrderRequest(
+        order_id="o2", run_id="r", kind="change", client_name="C", request_text="change",
+        world=WorldConfig(mcp_url="http://127.0.0.1:1/mcp", factory_token="f", app_token="a"),
+        virtual_now="2026-12-14T00:00:00Z",
+    )
+    disc = DiscoveryStage(cfg, ChgProvenanceLLM(), ledger)  # type: ignore[arg-type]
+    m_v2 = await disc._synthesize_mold_llm(
+        route=cfg.routes["discover"], order=order_chg, product_id="p-chg", version="v2",
+        view_data={}, resources_text="", sample_outputs={}, service_tools=[],
+        turns=[ConversationTurn(turn_id="v2:Q1", persona_id="ops", persona_name="Tomas", question="q", answer="a")],
+        previous_mold=prev_mold, conv_rel="conversations/p-chg-o2.json",
+    )
+    by_id = {r.id: r for r in m_v2.rules}
+    assert by_id["R1"].source == "rosa v1:Q2" and by_id["R1"].is_default is False  # Inherited provenance preserved!
+    assert by_id["R2"].source == "default" and by_id["R2"].is_default is True  # "Finance memo" downgraded!
+    assert by_id["R3"].source == "default" and by_id["R3"].is_default is True  # Bare uncited "tomas" downgraded!
+    assert m_v2.conversation_files == ["conversations/p-chg-o1.json", "conversations/p-chg-o2.json"]
+
+    # 5. AST-ZERO-DECIMAL prioritizes business constant Decimal("8.00") over quantize precision Decimal("0.0001")!
+    from delivery_harness.gate import _generate_ast_mutants
+    p_dec = repos.ensure_product_repo("p-dec", "DecCo")
+    (p_dec / "rules.py").write_text(
+        "from decimal import Decimal\nQ = Decimal('0.0001')\nFEE = Decimal('8.00')\n",
+        encoding="utf-8",
+    )
+    muts_dec = _generate_ast_mutants(p_dec, max_mutants=5)
+    z_mut = next(m for m in muts_dec if m.mutant_id == "AST-ZERO-DECIMAL")
+    assert "8.00" in z_mut.description
+
+
+@pytest.mark.asyncio
+async def test_blue_green_cutover_retry_ownership_and_rejected_candidate(tmp_path: Path):
+    """Real BlueGreenDeployer subprocess test proving:
+    1. An unactivated/rejected v2 candidate NEVER executes v1's pending_retry:*;
+    2. After promotion + finish_drain(v1, new_active=v2), v2 executes pending_retry:* strictly ONCE;
+    3. Unauthorized localhost POST /deliver without X-Harness-Internal-Secret returns 403.
+    """
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import httpx
+    from delivery_harness.builder import TEMPLATE_RUNTIME_PATH
+    from delivery_harness.deployer import BlueGreenDeployer
+    from delivery_harness.models import DeliverRequest
+
+    state = {"down": True, "calls": []}
+    lock = threading.Lock()
+
+    class ProbeHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8") if length else "{}"
+            body = json.loads(raw)
+            with lock:
+                if state["down"]:
+                    self.send_response(503)
+                    self.end_headers()
+                    self.wfile.write(b"Service Unavailable")
+                    return
+                state["calls"].append(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+        def log_message(self, format, *args):
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), ProbeHandler)
+    probe_url = f"http://127.0.0.1:{srv.server_address[1]}/act"
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+
+    cfg = HarnessConfig.from_env(base_dir=tmp_path / "bg")
+    repos = RepoManager(cfg)
+    deployer = BlueGreenDeployer(cfg, repos)
+    pdir = repos.ensure_product_repo("p-cut", "CutCo")
+    (pdir / "runtime_lib.py").write_text(TEMPLATE_RUNTIME_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+
+    app_code_tpl = '''import os, httpx
+import runtime_lib
+PROBE_URL = os.environ["WORLD_MCP_URL"]
+VERSION = "{ver}"
+async def _h(req, w, s, e):
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        r = await client.post(PROBE_URL, json={{"version": VERSION, "request_id": req.request_id}})
+        if r.status_code >= 500:
+            raise RuntimeError(f"HTTP {{r.status_code}} Service Unavailable")
+    return "handled", f"done-by-{{VERSION}}"
+app = runtime_lib.create_product_app(version=VERSION, handler=_h)
+'''
+
+    try:
+        (pdir / "app.py").write_text(app_code_tpl.format(ver="v1"), encoding="utf-8")
+        sha_v1 = repos.commit_all(pdir, stage="implement", summary="v1", issue_id="1", run_id="r", order_id="o1", product_id="p-cut", version="v1")
+
+        (pdir / "app.py").write_text(app_code_tpl.format(ver="v2-bad"), encoding="utf-8")
+        sha_v2_bad = repos.commit_all(pdir, stage="implement", summary="v2-bad", issue_id="2", run_id="r", order_id="o2", product_id="p-cut", version="v2-bad")
+
+        (pdir / "app.py").write_text(app_code_tpl.format(ver="v2-good"), encoding="utf-8")
+        sha_v2_good = repos.commit_all(pdir, stage="implement", summary="v2-good", issue_id="3", run_id="r", order_id="o3", product_id="p-cut", version="v2-good")
+
+        # 1. Start & activate v1; send delivery during outage -> transient deferred + pending_retry queued
+        v1 = await deployer.start_candidate(
+            product_id="p-cut", version="v1", commit_sha=sha_v1,
+            product_repo_dir=pdir, world_mcp_url=probe_url, world_app_token="tok",
+        )
+        await deployer.activate_candidate(v1)
+        resp, cached, _ = await deployer.deliver(
+            DeliverRequest(product_id="p-cut", request_id="req-cut-1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={})
+        )
+        assert resp.status == "deferred" and cached is False
+
+        # 2. Start unactivated v2-bad while outage is STILL active, then roll it back WITHOUT promotion -> ZERO v2-bad calls!
+        v2_bad = await deployer.start_candidate(
+            product_id="p-cut", version="v2-bad", commit_sha=sha_v2_bad,
+            product_repo_dir=pdir, world_mcp_url=probe_url, world_app_token="tok",
+        )
+        await asyncio.sleep(0.5)
+        await deployer.rollback(v2_bad, v1)
+        with lock:
+            assert not any(c["version"] == "v2-bad" for c in state["calls"])
+
+        # 3. Start v2-good, promote, finish_drain(v1, new_active=v2_good), then recover upstream!
+        v2_good = await deployer.start_candidate(
+            product_id="p-cut", version="v2-good", commit_sha=sha_v2_good,
+            product_repo_dir=pdir, world_mcp_url=probe_url, world_app_token="tok",
+        )
+        # Unactivated v2-good STILL hasn't touched the probe
+        with lock:
+            assert not any(c["version"] == "v2-good" for c in state["calls"])
+
+        prev = await deployer.activate_candidate(v2_good)
+        assert prev is v1
+        with lock:
+            state["down"] = False
+        await deployer.finish_drain(prev, new_active=v2_good)
+
+        # Wait for v1 to exit and v2-good to complete the handed-off retry strictly ONCE!
+        for _ in range(80):
+            with lock:
+                if len(state["calls"]) >= 1:
+                    break
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(0.6)
+        with lock:
+            assert len(state["calls"]) == 1, f"Expected strictly 1 execution, got {state['calls']}"
+            assert state["calls"][0]["request_id"] == "req-cut-1"
+            assert state["calls"][0]["version"] in ("v1", "v2-good")
+
+        # 4. Unauthorized localhost POST /deliver WITHOUT X-Harness-Internal-Secret MUST return 403!
+        async with httpx.AsyncClient(timeout=5.0) as raw_client:
+            r403 = await raw_client.post(
+                f"{v2_good.base_url}/deliver",
+                json={"request_id": "forged", "kind": "k", "virtual_now": "2026-12-14T10:00:00Z", "payload": {}},
+            )
+            assert r403.status_code == 403
+    finally:
+        await deployer.shutdown_all()
+        srv.shutdown()
+        srv.server_close()
+
 
 
 

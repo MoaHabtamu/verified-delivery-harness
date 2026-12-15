@@ -20,9 +20,11 @@ COPY pyproject.toml README.md ./
 COPY src/ ./src/
 
 RUN pip install --upgrade pip && pip install . \
+    && find /app /usr/local/lib/python3.13/site-packages -name 'examiner*.pyc' -delete \
     && chmod 600 /app/src/delivery_harness/examiner.py \
-    && chmod 600 "$(python -c 'import delivery_harness.examiner as e; print(e.__file__)')" \
-    && python -c "import pytest, pytest_asyncio, mcp, fastapi, uvicorn, delivery_harness; print('image runtime deps ok')"
+    && chmod 600 "$(python -B -c 'import delivery_harness.examiner as e; print(e.__file__)')" \
+    && test -z "$(find /app /usr/local/lib/python3.13/site-packages -name 'examiner*.pyc')" \
+    && python -B -c "import pytest, pytest_asyncio, mcp, fastapi, uvicorn, delivery_harness; print('image runtime deps ok')"
 
 RUN mkdir -p /app/workspace /app/ledger /app/conversations /app/deliveries /app/gate_reports
 

@@ -259,7 +259,7 @@ class DiscoveryStage:
             else:
                 ans_text = str(raw_ans)
             turn = ConversationTurn(
-                turn_id=f"Q{len(turns) + 1}",
+                turn_id=f"{version}:Q{len(turns) + 1}",
                 persona_id=persona["id"],
                 persona_name=persona["name"],
                 question=q_clean,
@@ -561,45 +561,83 @@ class DiscoveryStage:
             raise RuntimeError(f"Failed to synthesize valid mold JSON: {last_err}")
 
         valid_turn_ids = {t.turn_id for t in turns}
+        # Also allow bare Q<n> matching current conversation's turn numbers
+        bare_to_full: dict[str, str] = {}
         turn_speakers: dict[str, set[str]] = {}
         for t in turns:
             names = {s.strip().lower() for s in (t.persona_id, t.persona_name) if s and s.strip()}
             turn_speakers[t.turn_id] = names
-        prev_sources: set[str] = set()
+            bare_q = t.turn_id.split(":", 1)[-1]
+            bare_to_full[bare_q] = t.turn_id
+            turn_speakers[bare_q] = names
+
+        prev_exact_sources: set[str] = set()
         if previous_mold is not None:
             for pr in previous_mold.rules:
-                prev_sources.update(re.findall(r"\bQ\d+\b", pr.source or ""))
+                if not pr.is_default and pr.source:
+                    prev_exact_sources.add(pr.source.strip())
             for pd in previous_mold.decisions:
-                prev_sources.update(re.findall(r"\bQ\d+\b", pd.source or ""))
+                if not pd.is_default and pd.source:
+                    prev_exact_sources.add(pd.source.strip())
 
         generic_src_tokens = {"turn", "question", "persona", "discovery", "interview", "brief", "qa", "q&a"}
+        grounded_non_turn_sources = {
+            "request_text",
+            "brief",
+            "change_request",
+            "practice",
+            "practice_tool",
+            "resource",
+            "previous_mold",
+            "default",
+        }
+        tool_name_set = {t.name.lower() for t in service_tools if t.name}
+        turn_ref_re = re.compile(r"\b(?:v\d+:)?Q\d+\b")
 
         def _verify_source(src: str, reason: str, is_def: bool) -> tuple[str, str, bool]:
-            cited_qs = re.findall(r"\bQ\d+\b", src or "")
-            if cited_qs:
-                for q in cited_qs:
-                    if q not in valid_turn_ids and q not in prev_sources:
+            clean_src = str(src or "").strip()
+            low_src = clean_src.lower()
+            if low_src == "default" or not clean_src:
+                return "default", reason, True
+            # Preserve already-verified inherited sources from previous_mold across change orders!
+            if clean_src in prev_exact_sources:
+                return clean_src, reason, is_def
+
+            cited_refs = turn_ref_re.findall(clean_src)
+            if cited_refs:
+                for ref in cited_refs:
+                    matched_key = ref if ref in valid_turn_ids else (ref if ref in bare_to_full else None)
+                    if matched_key is None:
                         return (
                             "default",
                             f"{reason} (unverified turn citation {src!r} downgraded to default)",
                             True,
                         )
-                    if q in turn_speakers and turn_speakers[q]:
-                        # If a speaker prefix precedes `Q<n>`, verify it matches the actual logged persona!
-                        prefix = re.split(rf"\b{re.escape(q)}\b", src or "", maxsplit=1)[0].strip(" :,-/()[]")
+                    if matched_key in turn_speakers and turn_speakers[matched_key]:
+                        prefix = re.split(rf"\b{re.escape(ref)}\b", clean_src, maxsplit=1)[0].strip(" :,-/()[]")
                         if prefix:
                             p_low = prefix.lower()
                             if p_low not in generic_src_tokens and not any(
-                                sp == p_low or sp in p_low or p_low in sp for sp in turn_speakers[q]
+                                sp == p_low or sp in p_low or p_low in sp for sp in turn_speakers[matched_key]
                             ):
                                 return (
                                     "default",
-                                    f"{reason} (unverified speaker citation {src!r} for {q} downgraded to default)",
+                                    f"{reason} (unverified speaker citation {src!r} for {ref} downgraded to default)",
                                     True,
                                 )
-            if str(src or "").strip().lower() == "default":
-                return src, reason, True
-            return src, reason, is_def
+                return clean_src, reason, is_def
+
+            # Non-turn source MUST be explicitly grounded (request_text/brief/practice/resource/discovered tool)
+            if low_src in grounded_non_turn_sources or low_src in tool_name_set or any(
+                low_src.startswith(p) for p in ("request_text", "brief", "practice", "resource:", "tool:")
+            ):
+                return clean_src, reason, is_def
+
+            return (
+                "default",
+                f"{reason} (ungrounded source {src!r} downgraded to default)",
+                True,
+            )
 
         raw_rules = data.get("rules") or []
         rules: list[MoldRule] = []
@@ -704,6 +742,15 @@ class DiscoveryStage:
         if approval_limit is None and previous_mold is not None:
             approval_limit = previous_mold.approval_limit_usd
 
+        conv_files = list(
+            dict.fromkeys(
+                [
+                    *(previous_mold.conversation_files if previous_mold else []),
+                    *([previous_mold.conversation_file] if (previous_mold and previous_mold.conversation_file) else []),
+                    conv_rel,
+                ]
+            )
+        )
         mold = ProductMold(
             product_id=product_id,
             version=version,
@@ -723,6 +770,7 @@ class DiscoveryStage:
             reply_signature=data.get("reply_signature") or (previous_mold.reply_signature if previous_mold else None),
             change_notes=[str(x) for x in (data.get("change_notes") or [])],
             conversation_file=conv_rel,
+            conversation_files=conv_files,
         )
         self._ensure_standard_defaults(mold)
         return mold
@@ -828,6 +876,15 @@ class DiscoveryStage:
             reply_signature=reply_sig,
             change_notes=change_notes,
             conversation_file=conv_rel,
+            conversation_files=list(
+                dict.fromkeys(
+                    [
+                        *(previous_mold.conversation_files if previous_mold else []),
+                        *([previous_mold.conversation_file] if (previous_mold and previous_mold.conversation_file) else []),
+                        conv_rel,
+                    ]
+                )
+            ),
         )
         self._ensure_standard_defaults(mold)
         return mold

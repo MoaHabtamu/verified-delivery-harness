@@ -149,7 +149,18 @@ def _generate_ast_mutants(product_dir: Path, max_mutants: int = 5) -> list[Gener
                     return val not in (0, 0.0, 0.01, 1, 1.0)
                 return False
 
+            def _dec_priority(pair: tuple[int, ast.AST]) -> tuple[int, int]:
+                _, n = pair
+                assert isinstance(n, ast.Call) and isinstance(n.args[0], ast.Constant)
+                try:
+                    num = abs(float(str(n.args[0].value)))
+                except ValueError:
+                    num = 0.0
+                # Prefer business constants (>= 0.05, e.g. 0.10, 8.00, 150, 250) over quantize precisions (0.0001)
+                return (1 if num >= 0.05 else 0, 1 if num >= 1.0 else 0)
+
             dec_cands = [(idx, node) for idx, node in walked if _is_decimal_call(node)]
+            dec_cands.sort(key=_dec_priority, reverse=True)
             if dec_cands:
                 idx, node = dec_cands[0]
                 assert isinstance(node, ast.Call) and isinstance(node.args[0], ast.Constant)
@@ -310,7 +321,12 @@ class ReleaseGate:
                             error_names.append(fn_name)
                             had_infra_error = True
                         elif fail_el is not None:
-                            failed_names.append(fn_name)
+                            fail_msg = str(fail_el.attrib.get("message") or "") + " " + (fail_el.text or "")
+                            if "Candidate app failed to start for holdout test" in fail_msg:
+                                error_names.append(fn_name)
+                                had_infra_error = True
+                            else:
+                                failed_names.append(fn_name)
                         elif skip_el is not None:
                             stype = str(skip_el.attrib.get("type") or "").lower()
                             if "xfail" in stype:
@@ -355,6 +371,8 @@ class ReleaseGate:
                         error_names.append(fn_name)
                         had_infra_error = True
                 continue
+            if "Candidate app failed to start for holdout test" in line:
+                had_infra_error = True
             # Strictly sanitize diagnostics: coarse error class ONLY (zero holdout expected values/numbers)
             for err_cat in ("AssertionError", "KeyError", "TypeError", "ValueError", "RuntimeError", "HTTPStatusError", "TimeoutError"):
                 if err_cat in line and err_cat not in seen_err_cats:

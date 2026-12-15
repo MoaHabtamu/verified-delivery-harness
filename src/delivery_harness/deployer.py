@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -47,6 +48,7 @@ class DeployedVersion:
     snapshot_dir: Path
     process: subprocess.Popen[str]
     log_path: Path
+    internal_secret: str = ""
     in_flight: int = 0
     started_at: float = field(default_factory=time.monotonic)
 
@@ -142,6 +144,7 @@ class BlueGreenDeployer:
                     os.chmod(sf, 0o600)
 
         port = _allocate_free_port()
+        internal_secret = secrets.token_hex(24)
         log_path = self.config.state_dir / "logs" / f"{product_id}-{version}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -151,6 +154,7 @@ class BlueGreenDeployer:
             "WORLD_MCP_URL": world_mcp_url,
             "WORLD_APP_TOKEN": world_app_token,
             "PRODUCT_VERSION": version,
+            "APP_INTERNAL_SECRET": internal_secret,
             "PYTHONDONTWRITEBYTECODE": "1",
         }
         if approval_limit_usd is not None:
@@ -190,6 +194,7 @@ class BlueGreenDeployer:
             snapshot_dir=snapshot_dir,
             process=proc,
             log_path=log_path,
+            internal_secret=internal_secret,
         )
 
         healthy = await self._wait_healthy(candidate, timeout_s=health_timeout_s)
@@ -235,13 +240,30 @@ class BlueGreenDeployer:
             self._active[candidate.product_id] = candidate
         return previous
 
-    async def finish_drain(self, previous: DeployedVersion | None) -> None:
-        """Schedule graceful drain and shutdown of superseded version."""
+    async def _trigger_resume_retries(self, dep: DeployedVersion | None) -> None:
+        """Signal an active version to resume any pending retries ONLY after it is live and prior version stopped."""
+        if dep is None or dep.process.poll() is not None:
+            return
+        try:
+            headers = {"X-Harness-Internal-Secret": dep.internal_secret} if dep.internal_secret else {}
+            await self._http.post(f"{dep.base_url}/_resume_retries", headers=headers, timeout=5.0)
+        except Exception:
+            pass
+
+    async def finish_drain(
+        self,
+        previous: DeployedVersion | None,
+        *,
+        new_active: DeployedVersion | None = None,
+    ) -> None:
+        """Schedule graceful drain and shutdown of superseded version, then hand off retries to new_active."""
         if previous is None:
+            if new_active is not None:
+                await self._trigger_resume_retries(new_active)
             return
         self._draining.append(previous)
         drain_limit = max(self.config.delivery_timeout_seconds + 10.0, 65.0)
-        asyncio.create_task(self._drain_and_stop(previous, max_wait_s=drain_limit))
+        asyncio.create_task(self._drain_and_stop(previous, max_wait_s=drain_limit, new_active=new_active))
 
     async def rollback(self, candidate: DeployedVersion, previous: DeployedVersion | None) -> None:
         """Restore previous active version if world acknowledgement fails."""
@@ -266,7 +288,24 @@ class BlueGreenDeployer:
             await asyncio.sleep(0.15)
         return False
 
-    async def _drain_and_stop(self, dep: DeployedVersion, max_wait_s: float) -> None:
+    async def _trigger_stop_retries(self, dep: DeployedVersion | None) -> None:
+        """Cancel sleeping background retries on a superseded version before drain completes."""
+        if dep is None or dep.process.poll() is not None:
+            return
+        try:
+            headers = {"X-Harness-Internal-Secret": dep.internal_secret} if dep.internal_secret else {}
+            await self._http.post(f"{dep.base_url}/_stop_retries", headers=headers, timeout=5.0)
+        except Exception:
+            pass
+
+    async def _drain_and_stop(
+        self,
+        dep: DeployedVersion,
+        max_wait_s: float,
+        new_active: DeployedVersion | None = None,
+    ) -> None:
+        # Stop superseded version from starting new background retries before draining
+        await self._trigger_stop_retries(dep)
         # Brief quiet grace period after pointer swap before checking in-flight count
         await asyncio.sleep(0.5)
         deadline = time.monotonic() + max_wait_s
@@ -279,6 +318,10 @@ class BlueGreenDeployer:
         await asyncio.to_thread(self._terminate_process, dep)
         if dep in self._draining:
             self._draining.remove(dep)
+        # ONLY AFTER superseded version has fully exited and released locks, hand off pending retries to new_active!
+        target_active = new_active or self._active.get(dep.product_id)
+        if target_active is not None and target_active is not dep:
+            await self._trigger_resume_retries(target_active)
 
     @staticmethod
     def _terminate_process(dep: DeployedVersion) -> None:
@@ -336,8 +379,14 @@ class BlueGreenDeployer:
                 served_dep = target_dep
                 target_dep.in_flight += 1
                 try:
+                    headers = (
+                        {"X-Harness-Internal-Secret": target_dep.internal_secret}
+                        if target_dep.internal_secret
+                        else {}
+                    )
                     r = await self._http.post(
                         f"{target_dep.base_url}/deliver",
+                        headers=headers,
                         json={
                             "request_id": req.request_id,
                             "kind": req.kind,

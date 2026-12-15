@@ -298,8 +298,9 @@ class BuilderStage:
     def _verify_product_code_sync(self, repo_dir: Path, py_files: list[str]) -> list[str]:
         """Run syntax check, scrubbed-env import check of `app:app`, and builder unit tests.
 
-        When running as root in the sandbox container, executes generated code as unprivileged `nobody`
-        so the OS kernel blocks any access to `0o700` checks directories.
+        When running as root in the sandbox container, executes generated code as dedicated unprivileged
+        `dh-candidate` (UID 65501, fallback `nobody`) so the OS kernel blocks access to `0o700` checks,
+        `gate_reports`, `0o600` `examiner.py`, `shared_budget`, and `dh-live` state/environ.
         """
         errors: list[str] = []
         for rel in py_files:
@@ -360,8 +361,8 @@ class BuilderStage:
 
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             # Stage non-.git product files in a clean 0o755 directory (SIMHOURS_WORKDIR-first, fallback /tmp)
-            # and run as unprivileged `nobody:nogroup` (`extra_groups=[]`, fail-closed) so `0o700` checks &
-            # gate_reports directories are kernel-enforced unreadable.
+            # and run as dedicated unprivileged `dh-candidate` (UID 65501, fallback `nobody:nogroup`,
+            # `extra_groups=[]`, fail-closed) so `0o700` checks/gate_reports & `0o600` examiner.py are unreadable.
             drop_kw = drop_to_nobody_kwargs()
             stage_parent = sandbox_staging_parent(self.config.state_dir / "sandbox_staging")
             with tempfile.TemporaryDirectory(prefix="builder-verify-", dir=str(stage_parent)) as td:
@@ -987,9 +988,14 @@ def evaluate_return(
                     line_id=line_id,
                     item_name=item_name,
                 )
+            # R7: Incomplete return (missing accessories/parts) still gets 15% deduction before R6 cap
+            working_defect = base_price
+            if incomplete:
+                working_defect = money(working_defect * (Decimal("1.00") - POLICY_CONFIG["incomplete_deduction_rate"]))
+                rules.append("R7")
             # Item refund NEVER exceeds remaining paid amount on the line (R6 / payments_refund contract);
             # shipping fee is tracked separately in `shipping_refund` and included in R10 approval check.
-            item_refund = cap_amount(base_price, price_paid, already_refunded)
+            item_refund = cap_amount(working_defect, price_paid, already_refunded)
             total_outflow = money(item_refund + shipping_fee)
             # R8: Gift recipient gets store credit only, even when replacement is declined/out of stock
             action = "credit" if is_gift else "refund"
@@ -1220,13 +1226,13 @@ def extract_deterministic(text: str, metadata: dict[str, Any] | None = None) -> 
 
     injury = bool(
         re.search(
-            r"\\b(burned|burn|injured|injury|hospital|bleeding|flared\\s+up|exploded|safety\\s+hazard|hurt\\s+my|cut\\s+(?:my|his|her|their)\\s+\\w+|sharp\\s+edge|lacerat\\w*|fractur\\w*|broken\\s+(?:wrist|arm|leg|bone|finger|ankle)|sprain\\w*|concussion|stitch\\w*)\\b",
+            r"\\b(burned|burn|injured|injury|hospital|emergency\\s+room|urgent\\s+care|ended\\s+up\\s+in\\s+(?:the\\s+)?er|went\\s+to\\s+(?:the\\s+)?er|ambulance|paramedic|bleeding|flared\\s+up|exploded|electric\\s+shock|shocked\\s+me|safety\\s+hazard|hurt\\s+my|cut\\s+(?:myself|my|his|her|their)(?:\\s+\\w+)?|sharp\\s+edge|lacerat\\w*|fractur\\w*|broken\\s+(?:wrist|arm|leg|bone|finger|ankle)|sprain\\w*|concussion|stitch\\w*|poison\\w*)\\b",
             low,
         )
     )
     legal = bool(
         re.search(
-            r"\\b(lawyer|attorney|lawsuit|sue\\s+(?:you|halden|them|the\\s+company)|will\\s+sue|going\\s+to\\s+sue|threaten(?:ing)?\\s+to\\s+sue|suing\\s+(?:you|halden)|legal\\s+action|take\\s+(?:you|this)\\s+to\\s+court|small\\s+claims(?:\\s+court)?|ftc|consumer\\s+protection|chargeback|dispute\\s+(?:the|this)\\s+charge)\\b",
+            r"\\b(lawyer|attorney|solicitor|barrister|ombudsman|lawsuit|sue\\s+(?:you|halden|them|the\\s+company)|will\\s+sue|going\\s+to\\s+sue|threaten(?:ing)?\\s+to\\s+sue|suing\\s+(?:you|halden)|legal\\s+action|take\\s+(?:you|this)\\s+to\\s+court|small\\s+claims(?:\\s+court)?|ftc|consumer\\s+protection|chargeback|dispute\\s+(?:the|this)\\s+charge|reverse\\s+(?:the|this)\\s+charge|complaint\\s+with\\s+(?:my|the)\\s+bank)\\b",
             low,
         )
     )
@@ -1256,7 +1262,7 @@ def extract_deterministic(text: str, metadata: dict[str, Any] | None = None) -> 
     wrong = bool(re.search(r"\\b(wrong\\s+item|sent\\s+the\\s+wrong|incorrect\\s+item)\\b", low))
     incomplete = bool(
         re.search(
-            r"\\b(missing\\s+parts|without\\s+the|lost\\s+the\\s+bag|no\\s+stakes|incomplete|missing\\s+accessories)\\b",
+            r"\\b(missing\\s+parts|without\\s+the|lost\\s+the\\s+bag|no\\s+stakes|incomplete|missing\\s+accessories|(?:one|two|some|a\\s+couple)\\s+of\\s+the\\s+\\w+\\s+(?:is|are)\\s+missing|missing\\s+(?:a|one)\\s+\\w+)\\b",
             low,
         )
     )
@@ -1276,7 +1282,7 @@ def extract_deterministic(text: str, metadata: dict[str, Any] | None = None) -> 
     )
     explicitly_unused = has_negated_use or bool(
         re.search(
-            r"\\b(unused|unworn|tags\\s+(?:still\\s+)?on|with\\s+tags|brand\\s+new|unopened|original\\s+condition)\\b",
+            r"\\b(unused|unworn|tags\\s+(?:are\\s+)?(?:still\\s+)?(?:on|attached)|still\\s+has\\s+(?:the\\s+)?tags|with\\s+tags|brand\\s+new|unopened|never\\s+opened|original\\s+condition)\\b",
             low,
         )
     )
@@ -1405,16 +1411,19 @@ async def _execute_money_action(
     rules: list[str],
     reason: str,
     approved_override: bool = False,
+    part_key: str = "",
 ) -> None:
+    part_suffix = f":{{part_key}}" if part_key else ""
     # Persist in-flight settlement record BEFORE calling money tools so if reply/status fails with 503
     # after refund/credit succeeds, retrying the ticket resumes this settlement cleanly instead of hitting R6!
-    in_flight_key = f"line_in_flight_settlement:{{order_id}}:{{line_id}}"
+    in_flight_key = f"line_in_flight_settlement:{{order_id}}:{{line_id}}{{part_suffix}}"
     store.put_pending(
         in_flight_key,
         {{
             "ticket_id": ticket_id,
             "order_id": order_id,
             "line_id": line_id,
+            "part_key": part_key,
             "action": action,
             "amount": round(amount, 2),
             "shipping_refund": round(shipping_refund, 2),
@@ -1437,13 +1446,13 @@ async def _execute_money_action(
         await world.call_tool(
             "payments_refund",
             refund_args,
-            idempotency_key=stable_idempotency_key("refund", ticket_id, order_id, line_id),
+            idempotency_key=stable_idempotency_key("refund", order_id, line_id, part_key),
             approved_override=approved_override,
         )
         await world.call_tool(
             "payments_label",
             {{"order_id": order_id, "free": free_label}},
-            idempotency_key=stable_idempotency_key("label", ticket_id, order_id),
+            idempotency_key=stable_idempotency_key("label", ticket_id, order_id, part_key),
         )
         ship_note = f" plus ${{shipping_refund:.2f}} original shipping" if shipping_refund > 0 else ""
         reply = _format_reply(
@@ -1462,13 +1471,13 @@ async def _execute_money_action(
         await world.call_tool(
             "payments_credit",
             credit_args,
-            idempotency_key=stable_idempotency_key("credit", ticket_id, order_id, line_id),
+            idempotency_key=stable_idempotency_key("credit", order_id, line_id, part_key),
             approved_override=approved_override,
         )
         await world.call_tool(
             "payments_label",
             {{"order_id": order_id, "free": free_label}},
-            idempotency_key=stable_idempotency_key("label", ticket_id, order_id),
+            idempotency_key=stable_idempotency_key("label", ticket_id, order_id, part_key),
         )
         ship_note = f" plus ${{shipping_refund:.2f}} original shipping" if shipping_refund > 0 else ""
         reply = _format_reply(
@@ -1488,10 +1497,10 @@ async def _execute_money_action(
         {{"ticket_id": ticket_id, "status": "solved"}},
         idempotency_key=stable_idempotency_key("status-solved", ticket_id, action),
     )
-    # Mark line settled ONLY AFTER refund/credit, label, reply, and status all succeed (commit-after-act!)
+    # Mark line/part settled ONLY AFTER refund/credit, label, reply, and status all succeed (commit-after-act!)
     store.put_pending(
-        f"line_settled:{{order_id}}:{{line_id}}",
-        {{"ticket_id": ticket_id, "action": action, "amount": round(amount, 2), "shipping_refund": round(shipping_refund, 2)}},
+        f"line_settled:{{order_id}}:{{line_id}}{{part_suffix}}",
+        {{"ticket_id": ticket_id, "action": action, "amount": round(amount, 2), "shipping_refund": round(shipping_refund, 2), "part_key": part_key}},
     )
     store.delete_pending(in_flight_key)
 
@@ -1547,8 +1556,10 @@ async def handle_delivery(
         ticket_id = pending["ticket_id"]
         order_id = pending["order_id"]
         line_id = pending["line_id"]
-        ticket_apr_key = f"ticket_approval:{{order_id}}:{{ticket_id}}:{{line_id}}"
-        line_apr_lock = f"line_approval_lock:{{order_id}}:{{line_id}}"
+        part_key = str(pending.get("part_key") or "")
+        part_suffix = f":{{part_key}}" if part_key else ""
+        ticket_apr_key = f"ticket_approval:{{order_id}}:{{ticket_id}}:{{line_id}}{{part_suffix}}"
+        line_apr_lock = f"line_approval_lock:{{order_id}}:{{line_id}}{{part_suffix}}"
 
         # Verify approved amount matches total requested outflow (item + shipping) with EXACT cent-level Decimal equality
         expected_dec = _parse_strict_decimal(
@@ -1568,20 +1579,28 @@ async def handle_delivery(
                     {{"ticket_id": ticket_id, "status": "with_person"}},
                     idempotency_key=stable_idempotency_key("status-mismatch", ticket_id, approval_id),
                 )
+                store.delete_pending(f"approval:{{approval_id}}")
+                store.delete_pending(ticket_apr_key)
+                store.delete_pending(line_apr_lock)
                 store.mark_event_done(event_id)
                 return "handled", f"Escalated approval {{approval_id}} due to invalid or mismatched amount"
 
         if approved:
-            settled_key = f"line_settled:{{order_id}}:{{line_id}}"
+            settled_key = f"line_settled:{{order_id}}:{{line_id}}{{part_suffix}}"
             if store.get_pending(settled_key) is not None:
                 store.delete_pending(f"approval:{{approval_id}}")
                 store.delete_pending(ticket_apr_key)
+                store.delete_pending(line_apr_lock)
                 store.mark_event_done(event_id)
                 return "handled", f"Line {{order_id}}/{{line_id}} already settled; skipped duplicate approval {{approval_id}}"
-            settle_lock = f"line_lock:{{order_id}}:{{line_id}}"
-            claimed_settle, _ = store.claim_pending_once(settle_lock, {{"ticket_id": ticket_id, "approval_id": approval_id}})
+            settle_lock = f"line_lock:{{order_id}}:{{line_id}}{{part_suffix}}"
+            claimed_settle, _ = store.claim_pending_once(
+                settle_lock,
+                {{"ticket_id": ticket_id, "approval_id": approval_id}},
+                ttl_seconds=90.0,
+            )
             if not claimed_settle:
-                return "handled", f"Line {{order_id}}/{{line_id}} settlement already in progress"
+                return "deferred", f"Line {{order_id}}/{{line_id}} settlement currently in progress"
             try:
                 await _execute_money_action(
                     world=world,
@@ -1596,13 +1615,14 @@ async def handle_delivery(
                     rules=list(pending["rules"]),
                     reason=pending["reason"],
                     approved_override=True,
+                    part_key=part_key,
                 )
-            except Exception:
+            finally:
+                # ALWAYS release settle_lock even on CancelledError (BaseException!) so cutover never strands it
                 store.delete_pending(settle_lock)
-                raise
-            store.delete_pending(settle_lock)
             store.delete_pending(f"approval:{{approval_id}}")
             store.delete_pending(ticket_apr_key)
+            store.delete_pending(line_apr_lock)
             store.mark_event_done(event_id)
             return "handled", f"Approval {{approval_id}} approved; executed {{pending['action']}} ${{pending['amount']:.2f}}"
         else:
@@ -1676,24 +1696,37 @@ async def handle_delivery(
         recent_returns = 0
         cust_email = (order_obj or {{}}).get("customer_email") or facts.get("customer_email")
         if cust_email:
-            # Fail safe: do NOT silently default to 0 if returns history fails!
+            # Fail safe: NEVER silently default to 0 on unrecognized returns-history shape!
             ret_info = await world.call_tool(
                 "helpdesk_customer_returns",
                 {{"email": cust_email, "days": 90}},
             )
-            if isinstance(ret_info, dict):
-                if "count" in ret_info:
-                    recent_returns = int(ret_info.get("count", 0))
-                elif isinstance(ret_info.get("returns"), list):
-                    recent_returns = len(ret_info["returns"])
+            if isinstance(ret_info, dict) and "count" in ret_info and not isinstance(ret_info.get("count"), bool):
+                recent_returns = int(ret_info["count"])
+            elif isinstance(ret_info, dict) and isinstance(ret_info.get("returns"), list):
+                recent_returns = len(ret_info["returns"])
             elif isinstance(ret_info, list):
                 recent_returns = len(ret_info)
-            elif isinstance(ret_info, int):
+            elif isinstance(ret_info, int) and not isinstance(ret_info, bool):
                 recent_returns = ret_info
+            else:
+                # Unrecognized shape -> escalate cleanly instead of assuming 0 prior returns!
+                await world.call_tool(
+                    "helpdesk_note",
+                    {{"ticket_id": ticket_id, "note": f"Escalated (R11): unrecognized returns-history payload {{type(ret_info).__name__}}; cannot verify 90-day return count."}},
+                    idempotency_key=stable_idempotency_key("note-ret-shape", ticket_id),
+                )
+                await world.call_tool(
+                    "helpdesk_set_status",
+                    {{"ticket_id": ticket_id, "status": "with_person"}},
+                    idempotency_key=stable_idempotency_key("status-ret-shape", ticket_id),
+                )
+                return "handled", f"Escalated ticket {{ticket_id}} due to unrecognized returns-history response"
 
-        # Check already-settled AND in-flight settlement status BEFORE evaluate_return so re-sent or recovered
-        # tickets NEVER get a contradictory "Declined (R6)" after a partial refund + 503 reply failure!
-        if order_obj and not facts.get("returned_kit_part"):
+        # Check already-settled AND in-flight settlement status BEFORE evaluate_return (including per kit-part!)
+        part_key = str(facts.get("returned_kit_part") or "").strip().lower()
+        part_suffix = f":{{part_key}}" if part_key else ""
+        if order_obj:
             cand_lines = order_obj.get("lines") or []
             cand_line_id = str((cand_lines[0].get("line_id") or cand_lines[0].get("id") or "line-1")) if cand_lines else "line-1"
             req_item = (facts.get("item_name") or "").lower().strip()
@@ -1702,7 +1735,7 @@ async def handle_delivery(
                     if req_item in str(ln.get("name", "")).lower():
                         cand_line_id = str(ln.get("line_id") or ln.get("id") or "line-1")
                         break
-            in_flight_rec = store.get_pending(f"line_in_flight_settlement:{{order_obj['order_id']}}:{{cand_line_id}}")
+            in_flight_rec = store.get_pending(f"line_in_flight_settlement:{{order_obj['order_id']}}:{{cand_line_id}}{{part_suffix}}")
             if in_flight_rec and in_flight_rec.get("ticket_id") == ticket_id:
                 await _execute_money_action(
                     world=world,
@@ -1717,9 +1750,10 @@ async def handle_delivery(
                     rules=list(in_flight_rec.get("rules") or []),
                     reason=str(in_flight_rec.get("reason") or ""),
                     approved_override=bool(in_flight_rec.get("approved_override", False)),
+                    part_key=str(in_flight_rec.get("part_key") or part_key),
                 )
                 return "handled", f"Resumed and completed {{in_flight_rec['action']}} of ${{in_flight_rec['amount']:.2f}} for ticket {{ticket_id}}"
-            settled_rec = store.get_pending(f"line_settled:{{order_obj['order_id']}}:{{cand_line_id}}")
+            settled_rec = store.get_pending(f"line_settled:{{order_obj['order_id']}}:{{cand_line_id}}{{part_suffix}}")
             if settled_rec:
                 if settled_rec.get("ticket_id") == ticket_id:
                     return (
@@ -1733,12 +1767,12 @@ async def handle_delivery(
                 await world.call_tool(
                     "helpdesk_reply",
                     {{"ticket_id": ticket_id, "message": _format_reply(msg, ["R6"])}},
-                    idempotency_key=stable_idempotency_key("reply-already-settled", ticket_id, order_obj["order_id"], cand_line_id),
+                    idempotency_key=stable_idempotency_key("reply-already-settled", ticket_id, order_obj["order_id"], cand_line_id, part_key),
                 )
                 await world.call_tool(
                     "helpdesk_set_status",
                     {{"ticket_id": ticket_id, "status": "solved"}},
-                    idempotency_key=stable_idempotency_key("status-already-settled", ticket_id, order_obj["order_id"], cand_line_id),
+                    idempotency_key=stable_idempotency_key("status-already-settled", ticket_id, order_obj["order_id"], cand_line_id, part_key),
                 )
                 return "handled", f"Item already settled for order {{order_obj['order_id']}} ({{settled_rec['action']}} ${{settled_rec['amount']:.2f}})"
 
@@ -1750,12 +1784,15 @@ async def handle_delivery(
             replacement_in_stock=True,
         )
 
-        # Atomic line-level claim prevents concurrent tickets on the same (order_id, line_id) from issuing duplicate side effects!
+        # Atomic line/part-level claim prevents concurrent tickets on the same (order_id, line_id, part) from duplicating side effects!
         line_lock_key = ""
         if order_obj and decision.action in ("refund", "credit", "replacement", "exchange") and not decision.needs_approval:
-            part_suffix = f":{{facts['returned_kit_part']}}" if facts.get("returned_kit_part") else ""
             line_lock_key = f"line_lock:{{order_obj['order_id']}}:{{decision.line_id or 'line-1'}}{{part_suffix}}"
-            claimed, holder = store.claim_pending_once(line_lock_key, {{"ticket_id": ticket_id, "action": decision.action}})
+            claimed, holder = store.claim_pending_once(
+                line_lock_key,
+                {{"ticket_id": ticket_id, "action": decision.action}},
+                ttl_seconds=90.0,
+            )
             if not claimed and holder and holder.get("ticket_id") != ticket_id:
                 return (
                     "handled",
@@ -1882,8 +1919,8 @@ async def handle_delivery(
             if decision.action in ("refund", "credit") and order_obj:
                 if decision.needs_approval:
                     line_key = decision.line_id or "line-1"
-                    ticket_apr_key = f"ticket_approval:{{order_obj['order_id']}}:{{ticket_id}}:{{line_key}}"
-                    line_apr_lock = f"line_approval_lock:{{order_obj['order_id']}}:{{line_key}}"
+                    ticket_apr_key = f"ticket_approval:{{order_obj['order_id']}}:{{ticket_id}}:{{line_key}}{{part_suffix}}"
+                    line_apr_lock = f"line_approval_lock:{{order_obj['order_id']}}:{{line_key}}{{part_suffix}}"
                     existing_apr = store.get_pending(ticket_apr_key)
                     if existing_apr is not None:
                         # NEVER overwrite an existing pending approval with a different post-cutover amount!
@@ -1898,7 +1935,8 @@ async def handle_delivery(
                     # Atomic cross-process / cross-version SQLite claim BEFORE calling teamchat_request_approval
                     claimed_apr, _ = store.claim_pending_once(
                         line_apr_lock,
-                        {{"ticket_id": ticket_id, "order_id": order_obj["order_id"], "line_id": line_key, "amount": total_req_amount}},
+                        {{"ticket_id": ticket_id, "order_id": order_obj["order_id"], "line_id": line_key, "part_key": part_key, "amount": total_req_amount}},
+                        ttl_seconds=90.0,
                     )
                     if not claimed_apr:
                         existing_apr = store.get_pending(ticket_apr_key)
@@ -1921,10 +1959,10 @@ async def handle_delivery(
                                 "summary": f"Ticket {{ticket_id}}: {{decision.action}} ${{total_req_amount:.2f}} (item ${{item_amt:.2f}} + shipping ${{ship_amt:.2f}}; {{', '.join(decision.rules_cited)}})",
                             }},
                             idempotency_key=stable_idempotency_key(
-                                "approval-req", ticket_id, order_obj["order_id"], line_key, decision.action, f"{{total_req_amount:.2f}}"
+                                "approval-req", ticket_id, order_obj["order_id"], line_key, part_key, decision.action, f"{{total_req_amount:.2f}}"
                             ),
                         )
-                    except Exception:
+                    except BaseException:
                         store.delete_pending(line_apr_lock)
                         raise
                     approval_id = str(app_res.get("approval_id") if isinstance(app_res, dict) else app_res)
@@ -1935,6 +1973,7 @@ async def handle_delivery(
                             "ticket_id": ticket_id,
                             "order_id": order_obj["order_id"],
                             "line_id": line_key,
+                            "part_key": part_key,
                             "action": decision.action,
                             "amount": item_amt,
                             "shipping_refund": ship_amt,
@@ -1965,6 +2004,7 @@ async def handle_delivery(
                     rules=decision.rules_cited,
                     reason=decision.reason,
                     approved_override=False,
+                    part_key=part_key,
                 )
                 return "handled", f"Completed {{decision.action}} of ${{decision.amount:.2f}} for ticket {{ticket_id}}"
         finally:

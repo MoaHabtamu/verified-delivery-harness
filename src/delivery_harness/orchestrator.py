@@ -457,6 +457,8 @@ class HarnessOrchestrator:
                             )
                             if gate_report.passed:
                                 break
+                        except (KillSwitchTriggeredError, BudgetExceededError):
+                            raise
                         except Exception:
                             pass
                     sanitized_feedback = gate_report.failure_summary
@@ -517,6 +519,8 @@ class HarnessOrchestrator:
             try:
                 if llm is None or world is None or discovery is None or builder is None or gate is None:
                     raise RuntimeError(fallback_reason or "Order initialization failed before stage setup")
+                # Recheck persisted kill switch BEFORE entering deploy / fallback / push / startup!
+                llm.check_kill_switch()
                 if degraded_fallback:
                     if not (product_dir / ".git").exists():
                         product_dir = await asyncio.to_thread(
@@ -550,6 +554,7 @@ class HarnessOrchestrator:
                         raise RuntimeError(f"Degraded fallback safety gate failed: {fb_report.failure_summary}")
 
                 assert mold is not None
+                llm.check_kill_switch()
                 tracker.state = "deploying"
                 tracker.stage = "deploy"
                 tracker.note = f"Pushing {commit_sha[:10]} and starting {product_id}@{version}"
@@ -560,6 +565,7 @@ class HarnessOrchestrator:
                     self.repos.push_to_remote, product_dir, product_id, version, commit_sha
                 )
 
+                llm.check_kill_switch()
                 runtime_env = llm.runtime_env_vars(self.config.routes["runtime_extract"])
                 candidate = await self.deployer.start_candidate(
                     product_id=product_id,
@@ -572,6 +578,7 @@ class HarnessOrchestrator:
                     extra_env=runtime_env,
                 )
                 candidate_started = candidate
+                llm.check_kill_switch()
 
                 if degraded_fallback:
                     notes = f"DEGRADED SAFE FALLBACK ({fallback_reason}): zero-money human-handoff app"
@@ -639,11 +646,10 @@ class HarnessOrchestrator:
                             raise
                     change_activated = True
 
-                # Post-activation drain, issue closure & ledger bookkeeping: never roll back Git out from under a live,
-                # world-acknowledged deployment if a local bookkeeping write fails.
+                # Post-activation drain & retry handoff (v2 resumes retries ONLY after v1 stops!), plus bookkeeping.
                 bk_warnings: list[str] = []
                 try:
-                    await self.deployer.finish_drain(previous)
+                    await self.deployer.finish_drain(previous, new_active=candidate)
                 except Exception as drain_exc:
                     bk_warnings.append(f"drain warning: {drain_exc}")
 

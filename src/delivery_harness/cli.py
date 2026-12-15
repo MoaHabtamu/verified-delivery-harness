@@ -72,11 +72,30 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "kill-run":
+        import os
         from delivery_harness.llm import SharedBudgetLedger
 
         db_path = cfg.budget_db_path(args.run_id)
         ledger_db = SharedBudgetLedger(db_path, cfg.budget_usd)
         ledger_db.trigger_kill_switch()
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            import pwd
+
+            try:
+                live_gid = pwd.getpwnam("dh-live").pw_gid
+            except KeyError:
+                live_gid = None
+            for suffix in ("", "-wal", "-shm"):
+                sf = db_path.parent / (db_path.name + suffix)
+                if sf.exists():
+                    try:
+                        if live_gid is not None:
+                            os.chown(sf, 0, live_gid)
+                            os.chmod(sf, 0o660)
+                        else:
+                            os.chmod(sf, 0o666)
+                    except OSError:
+                        pass
         print(f"Activated persisted kill switch for run_id={args.run_id} ({db_path})")
         return 0
 

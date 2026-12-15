@@ -693,6 +693,7 @@ class MeteredLLMClient:
         try:
             for attempt in range(self.max_retries + 1):
                 if attempt > 0:
+                    self.check_kill_switch()
                     self._budget_ledger.refresh_lease(lease_id)
                 try:
                     if provider == "anthropic":

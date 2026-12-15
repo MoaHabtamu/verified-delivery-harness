@@ -77,7 +77,7 @@ class SimHoursAuthAndRouteMiddleware:
             return
 
         new_scope = dict(scope)
-        if path in ("", "/"):
+        if path in ("", "/", "/mcp/"):
             new_scope["path"] = "/mcp"
             new_scope["raw_path"] = b"/mcp"
 

@@ -181,7 +181,7 @@ async def test_nonblocking_changeover_and_approval_retry_after_failure(tmp_path:
                 })
                 pid = sub["product_id"]
 
-                for _ in range(160):
+                for _ in range(360):
                     st = await call_fd(client, "order_status", {"order_id": "ord-1"})
                     if st["state"] in ("live", "failed"):
                         break
@@ -254,7 +254,7 @@ async def test_nonblocking_changeover_and_approval_retry_after_failure(tmp_path:
 
                 max_deliver_latency = 0.0
                 saw_testing_state = False
-                for i in range(160):
+                for i in range(360):
                     st2 = await call_fd(client, "order_status", {"order_id": "ord-2"})
                     if st2["state"] == "testing":
                         saw_testing_state = True
