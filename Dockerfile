@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PORT=8080
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && git config --global --add safe.directory '*'
+
+WORKDIR /app
+
+COPY pyproject.toml README.md ./
+COPY src/ ./src/
+
+RUN pip install --upgrade pip && pip install . \
+    && python -c "import pytest, mcp, fastapi, uvicorn, delivery_harness; print('image runtime deps ok')"
+
+RUN mkdir -p /app/workspace /app/ledger /app/conversations /app/deliveries /app/gate_reports
+
+EXPOSE 8080
+
+# Use exec so SIGTERM reaches uvicorn for clean graceful shutdown
+CMD ["sh", "-c", "exec delivery-harness serve --host 0.0.0.0 --port ${PORT:-8080}"]

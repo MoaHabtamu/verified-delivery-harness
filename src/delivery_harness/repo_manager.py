@@ -1,0 +1,351 @@
+"""Git repository, issue tracking, commit-snapshot export, and verified remote push management."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+from delivery_harness.config import HarnessConfig
+from delivery_harness.models import utc_now_iso
+
+
+def redact_git_url(url: str) -> str:
+    """Strip embedded user:token credentials from HTTP(S) git remote URLs before logging/reporting."""
+    if not url or "://" not in url:
+        return url
+    parts = urlsplit(url)
+    if parts.username or parts.password:
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
+    return url
+
+
+def redact_secrets_in_text(text: str) -> str:
+    """Redact any embedded https://user:token@host OR https://token@host credentials from git stderr/errors."""
+    return re.sub(r"(https?://)([^/\s@]+@)", r"\1***@", text)
+
+
+@dataclass
+class IssueRecord:
+    issue_id: str
+    title: str
+    body: str
+    status: str
+    labels: list[str]
+    run_id: str
+    order_id: str
+    created_at: str
+    closed_at: str | None = None
+    commit_sha: str | None = None
+
+
+class RepoManager:
+    """Manages harness-authored product repos and physically isolated checks repos."""
+
+    def __init__(self, config: HarnessConfig) -> None:
+        self.config = config
+
+    def _git(self, repo_dir: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            check=check,
+        )
+
+    def product_repo_dir(self, product_id: str) -> Path:
+        return (self.config.products_dir / product_id).resolve()
+
+    def checks_repo_dir(self, product_id: str) -> Path:
+        return (self.config.checks_dir / product_id).resolve()
+
+    def ensure_repo(self, repo_dir: Path, initial_readme: str | None = None) -> Path:
+        """Initialize git repo without creating an untracked commit (first tracked stage creates commit #1)."""
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        if not (repo_dir / ".git").exists():
+            self._git(repo_dir, "init", "-b", "main")
+        self._git(repo_dir, "config", "user.name", self.config.git_author_name)
+        self._git(repo_dir, "config", "user.email", self.config.git_author_email)
+        if initial_readme and not (repo_dir / "README.md").exists():
+            (repo_dir / "README.md").write_text(initial_readme, encoding="utf-8")
+        return repo_dir
+
+    def ensure_product_repo(self, product_id: str, client_name: str) -> Path:
+        repo_dir = self.product_repo_dir(product_id)
+        return self.ensure_repo(
+            repo_dir,
+            initial_readme=f"# {client_name} ({product_id})\n\nGenerated and maintained by `{self.config.name}`.\n",
+        )
+
+    def ensure_checks_repo(self, product_id: str, client_name: str) -> Path:
+        repo_dir = self.checks_repo_dir(product_id)
+        return self.ensure_repo(
+            repo_dir,
+            initial_readme=(
+                f"# Holdout Checks for {client_name} ({product_id})\n\n"
+                "Isolated examiner checks repository. Building agents have zero filesystem or credential access here.\n"
+            ),
+        )
+
+    def create_issue(
+        self,
+        repo_dir: Path,
+        *,
+        title: str,
+        body: str,
+        labels: list[str],
+        run_id: str,
+        order_id: str,
+    ) -> IssueRecord:
+        issues_dir = repo_dir / ".harness" / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+        existing = sorted(issues_dir.glob("ISSUE-*.json"))
+        next_num = len(existing) + 1
+        issue_id = f"{next_num:04d}"
+        issue = IssueRecord(
+            issue_id=issue_id,
+            title=title,
+            body=body,
+            status="open",
+            labels=labels,
+            run_id=run_id,
+            order_id=order_id,
+            created_at=utc_now_iso(),
+        )
+        (issues_dir / f"ISSUE-{issue_id}.json").write_text(
+            json.dumps(issue.__dict__, indent=2) + "\n", encoding="utf-8"
+        )
+        self._write_issues_index(issues_dir)
+        return issue
+
+    def close_issue(self, repo_dir: Path, issue_id: str, commit_sha: str) -> None:
+        path = repo_dir / ".harness" / "issues" / f"ISSUE-{issue_id}.json"
+        if not path.exists():
+            return
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["status"] = "closed"
+        data["closed_at"] = utc_now_iso()
+        data["commit_sha"] = commit_sha
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        self._write_issues_index(path.parent)
+
+    def _write_issues_index(self, issues_dir: Path) -> None:
+        rows = [
+            "# Harness Issues",
+            "",
+            "| ID | Status | Title | Labels | Run | Order | Commit |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for f in sorted(issues_dir.glob("ISSUE-*.json")):
+            d = json.loads(f.read_text(encoding="utf-8"))
+            rows.append(
+                f"| #{d['issue_id']} | {d['status']} | {d['title']} | {', '.join(d.get('labels', []))} | `{d['run_id']}` | `{d['order_id']}` | `{d.get('commit_sha') or '-'}` |"
+            )
+        (issues_dir / "INDEX.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    def commit_all(
+        self,
+        repo_dir: Path,
+        *,
+        stage: str,
+        summary: str,
+        issue_id: str,
+        run_id: str,
+        order_id: str,
+        product_id: str,
+        version: str,
+    ) -> str:
+        self._git(repo_dir, "add", "-A")
+        status = self._git(repo_dir, "status", "--porcelain").stdout.strip()
+        if not status:
+            return self.head_sha(repo_dir)
+        msg = (
+            f"{stage}: {summary}\n\n"
+            f"Issue: #{issue_id}\n"
+            f"Run: {run_id}\n"
+            f"Order: {order_id}\n"
+            f"Product: {product_id}\n"
+            f"Version: {version}\n"
+        )
+        self._git(repo_dir, "commit", "-m", msg)
+        return self.head_sha(repo_dir)
+
+    def head_sha(self, repo_dir: Path) -> str:
+        res = self._git(repo_dir, "rev-parse", "HEAD", check=False)
+        return res.stdout.strip() if res.returncode == 0 else ""
+
+    def preserve_failed_and_reset(
+        self,
+        repo_dir: Path,
+        live_sha: str,
+        order_id: str,
+        *,
+        restore_remote: bool = False,
+        product_id: str = "",
+        release_tag: str = "",
+        rejected_sha: str = "",
+    ) -> list[str]:
+        """Preserve a rejected change commit on `failed/<order_id>`, reset local `main` back to `live_sha`,
+        delete the rejected local/remote release tag, and safely restore ONLY remote refs that still point
+        to the rejected commit via strict `--force-with-lease=<ref>:<rejected_sha>` (never blind `--force`).
+        Returns any non-fatal rollback warnings.
+        """
+        warnings: list[str] = []
+        if not live_sha:
+            return warnings
+        cur = self.head_sha(repo_dir)
+        failed_sha = rejected_sha or cur
+        if cur and cur != live_sha:
+            branch = f"failed/{order_id}"
+            self._git(repo_dir, "branch", "-f", branch, cur, check=False)
+        self._git(repo_dir, "reset", "--hard", live_sha, check=False)
+        self._git(repo_dir, "clean", "-fd", check=False)
+        if release_tag:
+            self._git(repo_dir, "tag", "-d", release_tag, check=False)
+
+        if restore_remote and self.config.git_remote.strip():
+            # Inspect remote heads so we ONLY touch refs that actually hold `failed_sha` (never clobbering
+            # independent updates or another product's `main` on a shared remote).
+            ls_heads = self._git(repo_dir, "ls-remote", "--heads", "origin", check=False)
+            if ls_heads.returncode != 0:
+                warnings.append(
+                    f"remote heads lookup failed during rollback: {redact_secrets_in_text(ls_heads.stderr.strip())}"
+                )
+            else:
+                remote_heads: dict[str, str] = {}
+                for line in ls_heads.stdout.splitlines():
+                    parts = line.split("\t", 1)
+                    if len(parts) == 2:
+                        remote_heads[parts[1].strip()] = parts[0].strip()
+
+                pushed_ref = getattr(self, "_last_pushed_ref", {}).get(failed_sha, "")
+                candidate_refs: list[str] = []
+                if pushed_ref:
+                    candidate_refs.append(pushed_ref)
+                for ref in ("refs/heads/main", f"refs/heads/{product_id}" if product_id else ""):
+                    if ref and ref not in candidate_refs:
+                        candidate_refs.append(ref)
+
+                for ref in candidate_refs:
+                    rem_sha = remote_heads.get(ref)
+                    if not rem_sha or rem_sha == live_sha:
+                        continue
+                    if failed_sha and rem_sha == failed_sha:
+                        res = self._git(
+                            repo_dir,
+                            "push",
+                            f"--force-with-lease={ref}:{failed_sha}",
+                            "origin",
+                            f"{live_sha}:{ref}",
+                            check=False,
+                        )
+                        if res.returncode != 0:
+                            warnings.append(
+                                f"remote {ref} leased restore failed (left intact): {redact_secrets_in_text(res.stderr.strip())}"
+                            )
+                    elif ref == pushed_ref or (not pushed_ref and ref == "refs/heads/main"):
+                        warnings.append(
+                            f"remote {ref} moved independently to {rem_sha[:10]} (expected rejected {failed_sha[:10]}); refused blind force-overwrite"
+                        )
+
+            # Delete any published release tag for the rejected version; NEVER swallow lookup or delete failures
+            if release_tag:
+                ls_tag = self._git(repo_dir, "ls-remote", "--tags", "origin", f"refs/tags/{release_tag}", check=False)
+                if ls_tag.returncode != 0:
+                    res_tag = self._git(repo_dir, "push", "origin", f":refs/tags/{release_tag}", check=False)
+                    if res_tag.returncode != 0:
+                        warnings.append(
+                            f"remote tag {release_tag} lookup failed ({redact_secrets_in_text(ls_tag.stderr.strip())}) "
+                            f"and cleanup failed ({redact_secrets_in_text(res_tag.stderr.strip())})"
+                        )
+                    else:
+                        warnings.append(
+                            f"remote tag {release_tag} lookup failed ({redact_secrets_in_text(ls_tag.stderr.strip())}); attempted direct tag delete"
+                        )
+                elif ls_tag.stdout.strip():
+                    res_tag = self._git(repo_dir, "push", "origin", f":refs/tags/{release_tag}", check=False)
+                    if res_tag.returncode != 0:
+                        warnings.append(
+                            f"remote tag {release_tag} cleanup failed: {redact_secrets_in_text(res_tag.stderr.strip())}"
+                        )
+        return warnings
+
+    def tag_release(self, repo_dir: Path, product_id: str, version: str) -> str:
+        tag = f"{product_id}-{version}"
+        self._git(repo_dir, "tag", "-f", tag, check=True)
+        return tag
+
+    def export_commit_snapshot(self, repo_dir: Path, commit_sha: str, dest_dir: Path) -> Path:
+        """Extract the exact committed tree of `commit_sha` via `git archive` (no working-tree drift)."""
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(suffix=".tar", dir=str(self.config.tmp_dir), delete=True) as tf:
+            subprocess.run(
+                ["git", "archive", "--format=tar", "-o", tf.name, commit_sha],
+                cwd=str(repo_dir),
+                check=True,
+                capture_output=True,
+            )
+            with tarfile.open(tf.name, "r") as tar:
+                tar.extractall(path=dest_dir, filter="data")
+        return dest_dir
+
+    def push_to_remote(self, repo_dir: Path, product_id: str, version: str, commit_sha: str) -> str:
+        """Push product repo to SIMHOURS_GIT_REMOTE and verify commit_sha is present on the remote."""
+        remote_url = self.config.git_remote.strip()
+        if not remote_url:
+            return f"file://{repo_dir}"
+
+        safe_url = redact_git_url(remote_url)
+        existing = self._git(repo_dir, "remote", "get-url", "origin", check=False)
+        if existing.returncode == 0:
+            res_set = self._git(repo_dir, "remote", "set-url", "origin", remote_url, check=False)
+            if res_set.returncode != 0:
+                raise RuntimeError(f"Failed to configure remote {safe_url}: {redact_secrets_in_text(res_set.stderr.strip())}")
+        else:
+            res_add = self._git(repo_dir, "remote", "add", "origin", remote_url, check=False)
+            if res_add.returncode != 0:
+                raise RuntimeError(f"Failed to add remote {safe_url}: {redact_secrets_in_text(res_add.stderr.strip())}")
+
+        tag = self.tag_release(repo_dir, product_id, version)
+        if not hasattr(self, "_last_pushed_ref"):
+            self._last_pushed_ref: dict[str, str] = {}
+        push_main = self._git(repo_dir, "push", "-u", "origin", "HEAD:refs/heads/main", check=False)
+        if push_main.returncode == 0:
+            self._last_pushed_ref[commit_sha] = "refs/heads/main"
+        else:
+            push_branch = self._git(
+                repo_dir, "push", "-u", "origin", f"HEAD:refs/heads/{product_id}", check=False
+            )
+            if push_branch.returncode != 0:
+                raise RuntimeError(
+                    f"Failed to push {product_id}@{version} ({commit_sha}) to {safe_url}: "
+                    f"main_err={redact_secrets_in_text(push_main.stderr.strip())} | "
+                    f"branch_err={redact_secrets_in_text(push_branch.stderr.strip())}"
+                )
+            self._last_pushed_ref[commit_sha] = f"refs/heads/{product_id}"
+
+        push_tag = self._git(repo_dir, "push", "-f", "origin", f"refs/tags/{tag}", check=False)
+        if push_tag.returncode != 0:
+            raise RuntimeError(
+                f"Failed to push release tag '{tag}' to {safe_url}: {redact_secrets_in_text(push_tag.stderr.strip())}"
+            )
+
+        # Verify commit_sha actually landed on the remote!
+        ls_res = self._git(repo_dir, "ls-remote", "origin", check=False)
+        if ls_res.returncode != 0 or commit_sha not in ls_res.stdout:
+            raise RuntimeError(
+                f"Git remote {safe_url} verification failed: commit {commit_sha} not found in ls-remote output"
+            )
+        return safe_url

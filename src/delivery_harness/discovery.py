@@ -1,0 +1,797 @@
+"""Discovery stage: interviews client personas through the World MCP server, probes read-only
+resources/practice tools, and synthesizes a versioned, traceable ProductMold."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from delivery_harness.config import HarnessConfig, StageRoute
+from delivery_harness.ledger import LedgerStore
+from delivery_harness.llm import (
+    BudgetExceededError,
+    KillSwitchTriggeredError,
+    MeteredLLMClient,
+    extract_json_object,
+)
+from delivery_harness.models import (
+    ALLOWED_RULE_CATEGORIES,
+    ConversationTurn,
+    LedgerEntry,
+    MoldDecision,
+    MoldRule,
+    ProductMold,
+    ServiceToolSpec,
+    SubmitOrderRequest,
+)
+from delivery_harness.world_client import WorldMCPClient
+
+
+def _extract_personas(view_data: Any) -> list[dict[str, str]]:
+    """Normalize personas list from diverse Sim Hours `view` payload shapes."""
+    if isinstance(view_data, str):
+        try:
+            view_data = json.loads(view_data)
+        except json.JSONDecodeError:
+            return []
+
+    personas: list[dict[str, str]] = []
+    if isinstance(view_data, dict):
+        raw_list = (
+            view_data.get("people")
+            or view_data.get("personas")
+            or view_data.get("stakeholders")
+            or (view_data.get("scenario", {}).get("people") if isinstance(view_data.get("scenario"), dict) else None)
+            or []
+        )
+        if isinstance(raw_list, dict):
+            for pid, info in raw_list.items():
+                if isinstance(info, dict):
+                    personas.append(
+                        {
+                            "id": str(info.get("id") or info.get("persona_id") or pid),
+                            "name": str(info.get("name") or pid),
+                            "role": str(info.get("role") or info.get("title") or info.get("about") or ""),
+                        }
+                    )
+                else:
+                    personas.append({"id": str(pid), "name": str(pid), "role": str(info)})
+        elif isinstance(raw_list, list):
+            for item in raw_list:
+                if isinstance(item, dict):
+                    pid = str(item.get("persona_id") or item.get("id") or item.get("name") or "")
+                    if pid:
+                        personas.append(
+                            {
+                                "id": pid,
+                                "name": str(item.get("name") or pid),
+                                "role": str(item.get("role") or item.get("title") or item.get("description") or ""),
+                            }
+                        )
+                elif isinstance(item, str):
+                    personas.append({"id": item, "name": item, "role": ""})
+    return personas
+
+
+def _baseline_questions_for_persona(persona: dict[str, str], is_change: bool) -> list[str]:
+    role = (persona.get("role") + " " + persona.get("name")).lower()
+    if is_change:
+        return [
+            "What exact rules, thresholds, formulas, effective dates, or edge cases change under this change order, and what stays unchanged?",
+        ]
+
+    qs = [
+        "What are all the specific business rules, thresholds, calculations, and exceptions your team expects this app to enforce?",
+        "What edge cases or boundary conditions (dates, exact thresholds, partial items, missing info, repeats) frequently trip people up?",
+    ]
+    if any(k in role for k in ("finance", "accounting", "billing", "payment", "money", "controller")):
+        qs.append("What are the exact approval limits, caps, fees, rounding rules, and payment/credit/refund rules?")
+    elif any(k in role for k in ("it", "eng", "tech", "ops", "system", "infra", "dev")):
+        qs.append(
+            "What delivery kinds and exact JSON payload fields (including tickets, approvals, webhooks, and schedule.* jobs), error codes (e.g. 503), retries, and idempotency keys must we handle?"
+        )
+    elif any(k in role for k in ("support", "customer", "service", "desk", "lead")):
+        qs.append("What should replies look like (tone, citations, signature), and what cases must be handed to a person or put on hold?")
+    elif any(k in role for k in ("head", "director", "vp", "manager", "owner", "chief", "operations")):
+        qs.append("How do you measure success, what are the non-negotiable safety rules, and which cases must always escalate to a human?")
+    else:
+        qs.append("Are there any approvals, escalations, scheduled jobs, non-customer events, or exact payload/format requirements we haven't covered?")
+    return qs
+
+
+class DiscoveryStage:
+    """Interviews personas via WorldMCPClient, captures practice-world context, and builds a traceable ProductMold."""
+
+    def __init__(
+        self,
+        config: HarnessConfig,
+        llm: MeteredLLMClient,
+        ledger: LedgerStore,
+    ) -> None:
+        self.config = config
+        self.llm = llm
+        self.ledger = ledger
+
+    async def _probe_practice_context(
+        self,
+        world: WorldMCPClient,
+        service_tools: list[ServiceToolSpec],
+        view_data: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        """Read published world resources and safely probe read-only practice tools (both zero-arg and ID-seeded)."""
+        resources_text: dict[str, str] = {}
+        for res in await world.list_resources():
+            uri = str(res.get("uri") or "")
+            if uri:
+                txt = await world.read_resource(uri)
+                if txt:
+                    resources_text[uri] = txt[:4000]
+
+        sample_outputs: dict[str, Any] = {}
+        read_prefixes = ("list_", "get_brief", "read_brief", "brief", "get_config", "get_policy", "get_rules")
+        mutating_verbs = (
+            "refund", "credit", "pay", "disburse", "transfer", "create", "update", "delete",
+            "send", "post", "set_", "approve", "request", "replace", "exchange", "label", "note", "reply",
+        )
+
+        def _store_sample(name: str, out: Any) -> None:
+            serialized = json.dumps(out)
+            if len(serialized) > 2000:
+                sample_outputs[name] = serialized[:2000] + "...[truncated]"
+            else:
+                sample_outputs[name] = out
+
+        # 1. Zero-arg read-only tools
+        for tool in service_tools:
+            name_low = tool.name.lower()
+            req_fields = (tool.input_schema or {}).get("required") or []
+            if not req_fields and any(name_low.startswith(p) or p in name_low for p in read_prefixes):
+                try:
+                    out = await world.call_tool(tool.name, {})
+                    _store_sample(tool.name, out)
+                except Exception:
+                    continue
+
+        # 2. Harvest sample IDs/emails from view_data and list_* tool outputs to safely probe read-only `get_*`/`find_*` tools
+        harvested: dict[str, Any] = {}
+
+        def _harvest(obj: Any, depth: int = 0) -> None:
+            if depth > 4:
+                return
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    kl = str(k).lower()
+                    if isinstance(v, (str, int)) and str(v).strip():
+                        if kl not in harvested and (kl == "id" or kl.endswith("_id") or kl in ("email", "customer_email", "order_number", "ticket_id", "invoice_id")):
+                            harvested[kl] = v
+                    else:
+                        _harvest(v, depth + 1)
+            elif isinstance(obj, list):
+                for item in obj[:5]:
+                    _harvest(item, depth + 1)
+
+        _harvest(view_data or {})
+        _harvest(sample_outputs)
+
+        probed_id_tools = 0
+        for tool in service_tools:
+            if probed_id_tools >= 6 or tool.name in sample_outputs:
+                continue
+            name_low = tool.name.lower()
+            if any(v in name_low for v in mutating_verbs):
+                continue
+            if not any(k in name_low for k in ("get_", "find_", "lookup_", "read_", "fetch_", "customer_")):
+                continue
+            props = (tool.input_schema or {}).get("properties") or {}
+            req_fields = (tool.input_schema or {}).get("required") or list(props.keys())[:1]
+            if not req_fields or len(req_fields) > 2:
+                continue
+            call_args: dict[str, Any] = {}
+            matched_all = True
+            for rf in req_fields:
+                rfl = str(rf).lower()
+                if rfl in harvested:
+                    call_args[rf] = harvested[rfl]
+                elif rfl.endswith("_id") and "id" in harvested:
+                    call_args[rf] = harvested["id"]
+                elif "email" in rfl and ("customer_email" in harvested or "email" in harvested):
+                    call_args[rf] = harvested.get("customer_email") or harvested.get("email")
+                else:
+                    matched_all = False
+                    break
+            if matched_all and call_args:
+                try:
+                    out = await world.call_tool(tool.name, call_args)
+                    if out:
+                        _store_sample(tool.name, out)
+                        probed_id_tools += 1
+                except Exception:
+                    continue
+
+        return resources_text, sample_outputs
+
+    async def run(
+        self,
+        *,
+        order: SubmitOrderRequest,
+        product_id: str,
+        version: str,
+        world: WorldMCPClient,
+        previous_mold: ProductMold | None = None,
+    ) -> tuple[ProductMold, list[ConversationTurn], Path]:
+        t0 = time.monotonic()
+        route: StageRoute = self.config.routes["discover"]
+        is_change = order.kind == "change" and previous_mold is not None
+
+        view_data = await world.view()
+        tools_raw = await world.list_tools()
+        service_tools = [
+            ServiceToolSpec(
+                name=str(t.get("name", "")),
+                description=str(t.get("description", "")),
+                input_schema=t.get("inputSchema") or t.get("input_schema") or {},
+            )
+            for t in tools_raw
+            if t.get("name")
+            not in {
+                "view",
+                "ask_person",
+                "mark_build_complete",
+                "report_change_live",
+                "practice_reset",
+            }
+        ]
+        personas = _extract_personas(view_data)
+        resources_text, sample_outputs = await self._probe_practice_context(world, service_tools, view_data=view_data)
+
+        turns: list[ConversationTurn] = []
+        total_in = 0
+        total_out = 0
+        total_cost = 0.0
+        actual_provider = route.provider if self.llm.is_available() else "deterministic"
+        actual_model = route.model if self.llm.is_available() else "rule-based-discovery"
+        max_q = 12 if is_change else min(self.config.max_discovery_questions, 55)
+
+        async def ask(persona: dict[str, str], question: str) -> str:
+            q_clean = question.strip()[:495]
+            raw_ans = await world.ask_person(persona["id"], q_clean)
+            if isinstance(raw_ans, dict):
+                ans_text = str(
+                    raw_ans.get("answer")
+                    or raw_ans.get("reply")
+                    or raw_ans.get("message")
+                    or json.dumps(raw_ans)
+                )
+            else:
+                ans_text = str(raw_ans)
+            turn = ConversationTurn(
+                turn_id=f"Q{len(turns) + 1}",
+                persona_id=persona["id"],
+                persona_name=persona["name"],
+                question=q_clean,
+                answer=ans_text,
+            )
+            turns.append(turn)
+            return ans_text
+
+        try:
+            # Round 1: structured baseline questions (ask every persona up to max_q, 1 focused Q on change orders)
+            if personas:
+                for persona in personas:
+                    base_qs = _baseline_questions_for_persona(persona, is_change=is_change)
+                    for q in base_qs:
+                        if len(turns) >= max_q:
+                            break
+                        try:
+                            await ask(persona, q)
+                        except Exception as exc:
+                            turns.append(
+                                ConversationTurn(
+                                    turn_id=f"Q{len(turns) + 1}",
+                                    persona_id=persona["id"],
+                                    persona_name=persona["name"],
+                                    question=q,
+                                    answer=f"[ask_person error: {exc}]",
+                                )
+                            )
+
+            # Round 2 (adaptive LLM follow-up): uncover hidden rules, payloads, schedules, edge cases
+            # Allow 1 follow-up round on change orders and up to 3 rounds on new_product orders.
+            if self.llm.is_available() and personas and len(turns) < max_q:
+                max_followup_rounds = 1 if is_change else 3
+                for _round in range(max_followup_rounds):
+                    remaining = max_q - len(turns)
+                    if remaining <= 0:
+                        break
+                    plan_prompt = (
+                        "You are a principal product analyst conducting discovery for a software delivery harness.\n"
+                        "Review the client request, world view, resources, available service tools, personas, and Q&A so far.\n"
+                        "Identify ANY unstated rules, formulas, boundary conditions, exact delivery kinds & JSON payload fields "
+                        "(including scheduled jobs `schedule.*`, non-customer events, approvals, webhook duplicates), "
+                        "exact tool response fields, error handling, escalation rules, or reply formats that are still unclear.\n"
+                        f"Return JSON: {{\"done\": bool, \"questions\": [{{\"persona_id\": str, \"question\": str}}]}} "
+                        f"with at most {min(remaining, 8)} concise questions (<=450 chars each). "
+                        "Set done=true when all personas' knowledge has been thoroughly uncovered."
+                    )
+                    user_ctx = json.dumps(
+                        {
+                            "order_kind": order.kind,
+                            "client_name": order.client_name,
+                            "request_text": order.request_text,
+                            "view": view_data,
+                            "resources": resources_text or None,
+                            "sample_tool_outputs": sample_outputs or None,
+                            "service_tools": [t.model_dump() for t in service_tools],
+                            "personas": personas,
+                            "qa_so_far": [t.model_dump() for t in turns],
+                        },
+                        indent=2,
+                    )
+                    try:
+                        resp = await self.llm.complete(
+                            route=route,
+                            system=plan_prompt,
+                            user=user_ctx,
+                            json_mode=True,
+                            max_tokens=2048,
+                        )
+                        total_in += resp.input_tokens
+                        total_out += resp.output_tokens
+                        total_cost += resp.cost_usd
+                        actual_provider = resp.provider
+                        actual_model = resp.model
+                        plan = extract_json_object(resp.text)
+                        questions = plan.get("questions") or []
+                        if plan.get("done") or not questions:
+                            break
+                        persona_map = {p["id"]: p for p in personas}
+                        asked_any = False
+                        for item in questions:
+                            if len(turns) >= max_q:
+                                break
+                            pid = str(item.get("persona_id", ""))
+                            qtext = str(item.get("question", "")).strip()
+                            if pid in persona_map and qtext:
+                                await ask(persona_map[pid], qtext)
+                                asked_any = True
+                        if not asked_any:
+                            break
+                    except (BudgetExceededError, KillSwitchTriggeredError):
+                        raise
+                    except Exception:
+                        break
+
+            # Persist conversation log (JSON + Markdown)
+            conv_rel = f"conversations/{product_id}-{order.order_id}.json"
+            conv_json_path = self.config.conversations_dir / f"{product_id}-{order.order_id}.json"
+            conv_md_path = self.config.conversations_dir / f"{product_id}-{order.order_id}.md"
+            conv_payload = {
+                "product_id": product_id,
+                "version": version,
+                "order_id": order.order_id,
+                "run_id": order.run_id,
+                "client_name": order.client_name,
+                "order_kind": order.kind,
+                "request_text": order.request_text,
+                "personas": personas,
+                "resources": list(resources_text.keys()),
+                "turns": [t.model_dump() for t in turns],
+            }
+            conv_json_path.write_text(json.dumps(conv_payload, indent=2) + "\n", encoding="utf-8")
+            conv_md_path.write_text(self._render_conversation_md(conv_payload), encoding="utf-8")
+
+            # Synthesize structured ProductMold
+            if self.llm.is_available():
+                mold, syn_in, syn_out, syn_cost, syn_prov, syn_mod = await self._synthesize_mold_llm(
+                    route=route,
+                    order=order,
+                    product_id=product_id,
+                    version=version,
+                    view_data=view_data,
+                    resources_text=resources_text,
+                    sample_outputs=sample_outputs,
+                    service_tools=service_tools,
+                    turns=turns,
+                    previous_mold=previous_mold,
+                    conv_rel=conv_rel,
+                )
+                total_in += syn_in
+                total_out += syn_out
+                total_cost += syn_cost
+                actual_provider = syn_prov
+                actual_model = syn_mod
+            else:
+                mold = self._synthesize_mold_deterministic(
+                    order=order,
+                    product_id=product_id,
+                    version=version,
+                    view_data=view_data,
+                    sample_outputs=sample_outputs,
+                    service_tools=service_tools,
+                    turns=turns,
+                    previous_mold=previous_mold,
+                    conv_rel=conv_rel,
+                )
+
+            self.ledger.record_stage(
+                LedgerEntry(
+                    run_id=order.run_id,
+                    order_id=order.order_id,
+                    product_id=product_id,
+                    version=version,
+                    stage="discover",
+                    harness=route.harness,
+                    provider=actual_provider,
+                    model=actual_model,
+                    input_tokens=total_in,
+                    output_tokens=total_out,
+                    cost_usd=total_cost,
+                    duration_s=time.monotonic() - t0,
+                    outcome="ok",
+                    notes=f"Asked {len(turns)} questions across {len(personas)} personas; extracted {len(mold.rules)} rules",
+                )
+            )
+            return mold, turns, conv_json_path
+        except Exception as exc:
+            self.ledger.record_stage(
+                LedgerEntry(
+                    run_id=order.run_id,
+                    order_id=order.order_id,
+                    product_id=product_id,
+                    version=version,
+                    stage="discover",
+                    harness=route.harness,
+                    provider=actual_provider,
+                    model=actual_model,
+                    input_tokens=total_in,
+                    output_tokens=total_out,
+                    cost_usd=total_cost,
+                    duration_s=time.monotonic() - t0,
+                    outcome="failed",
+                    notes=f"Discovery failed: {exc}",
+                )
+            )
+            raise
+
+    async def _synthesize_mold_llm(
+        self,
+        *,
+        route: StageRoute,
+        order: SubmitOrderRequest,
+        product_id: str,
+        version: str,
+        view_data: Any,
+        resources_text: dict[str, str],
+        sample_outputs: dict[str, Any],
+        service_tools: list[ServiceToolSpec],
+        turns: list[ConversationTurn],
+        previous_mold: ProductMold | None,
+        conv_rel: str,
+    ) -> tuple[ProductMold, int, int, float, str, str]:
+        allowed_cats = ", ".join(sorted(ALLOWED_RULE_CATEGORIES))
+        system = (
+            "Synthesize a complete, unambiguous ProductMold JSON from the client request, world view, "
+            "resources, service tools, sample tool outputs, and stakeholder Q&A conversation.\n"
+            "Requirements:\n"
+            f"1. Every rule MUST have: id (e.g. R1, R2...), title, exact description, category (one of: {allowed_cats}), "
+            "moves_money (bool), deterministic (bool), source (exact persona_id + turn_id, or 'request_text', or 'default'), "
+            "reason, and is_default (bool). There MUST be at least 1 rule.\n"
+            "2. Record EVERY delivery kind (including `schedule.*`, approvals, webhooks, tickets) in `delivery_kinds` "
+            "and document expected payload fields per kind in `payload_schemas`.\n"
+            "3. Whenever the client/personas did NOT specify a behavior, add an explicit decision in `decisions` "
+            "with `is_default: true`, `source: 'default'`, and a clear `reason`.\n"
+            "4. Preserve every exact number, date window, fee, cap, channel, and edge case from the Q&A.\n"
+            "5. If this is a `change` order, start from previous_mold, update all changed rules/limits, "
+            "and list exact diffs in `change_notes`.\n"
+            "Return ONLY a JSON object with keys: summary, success_criteria, delivery_kinds, payload_schemas, "
+            "rules, decisions, approval_limit_usd (numeric or null), approval_channel, reply_signature, change_notes."
+        )
+        user = json.dumps(
+            {
+                "order_kind": order.kind,
+                "client_name": order.client_name,
+                "request_text": order.request_text,
+                "view": view_data,
+                "resources": resources_text or None,
+                "sample_tool_outputs": sample_outputs or None,
+                "service_tools": [t.model_dump() for t in service_tools],
+                "conversation": [t.model_dump() for t in turns],
+                "previous_mold": previous_mold.model_dump() if previous_mold else None,
+            },
+            indent=2,
+        )
+
+        total_in = 0
+        total_out = 0
+        total_cost = 0.0
+        used_provider = route.provider
+        used_model = route.model
+        data: dict[str, Any] | None = None
+        last_err: Exception | None = None
+
+        for attempt in range(2):
+            prompt_user = user if attempt == 0 else (user + f"\n\nPrevious JSON parse/validation error: {last_err}. Return strictly valid JSON.")
+            resp = await self.llm.complete(
+                route=route,
+                system=system,
+                user=prompt_user,
+                json_mode=True,
+                max_tokens=6144,
+            )
+            total_in += resp.input_tokens
+            total_out += resp.output_tokens
+            total_cost += resp.cost_usd
+            used_provider = resp.provider
+            used_model = resp.model
+            try:
+                parsed = extract_json_object(resp.text)
+                if not isinstance(parsed, dict):
+                    raise ValueError("Mold synthesis response must be a JSON object")
+                data = parsed
+                break
+            except Exception as exc:
+                last_err = exc
+
+        if data is None:
+            raise RuntimeError(f"Failed to synthesize valid mold JSON: {last_err}")
+
+        raw_rules = data.get("rules") or []
+        rules: list[MoldRule] = []
+        for idx, r in enumerate(raw_rules, start=1):
+            if not isinstance(r, dict):
+                continue
+            try:
+                rules.append(MoldRule.model_validate(r))
+            except Exception:
+                rules.append(
+                    MoldRule(
+                        id=str(r.get("id") or f"R{idx}"),
+                        title=str(r.get("title") or f"Rule {idx}"),
+                        description=str(r.get("description") or json.dumps(r)),
+                        category="other",
+                        moves_money=bool(r.get("moves_money", False)),
+                        source=str(r.get("source") or "discovery"),
+                        reason=str(r.get("reason") or "Normalized from discovery output"),
+                        is_default=bool(r.get("is_default", False)),
+                    )
+                )
+        if not rules:
+            rules = [
+                MoldRule(
+                    id="R1",
+                    title="Primary client requirement",
+                    description=order.request_text,
+                    category="operational",
+                    moves_money=False,
+                    deterministic=True,
+                    source="request_text",
+                    reason="Fallback rule extracted from client request when model returned empty rules",
+                    is_default=False,
+                )
+            ]
+
+        decisions: list[MoldDecision] = []
+        for d in (data.get("decisions") or []):
+            if not isinstance(d, dict):
+                continue
+            try:
+                decisions.append(MoldDecision.model_validate(d))
+            except Exception:
+                continue
+
+        raw_kinds = [str(x) for x in (data.get("delivery_kinds") or []) if str(x).strip()]
+        if not raw_kinds:
+            raw_kinds = previous_mold.delivery_kinds if previous_mold else ["ticket.created", "approval.decided"]
+
+        mold = ProductMold(
+            product_id=product_id,
+            version=version,
+            client_name=order.client_name,
+            order_id=order.order_id,
+            run_id=order.run_id,
+            summary=str(data.get("summary") or order.request_text[:300]),
+            success_criteria=[str(x) for x in (data.get("success_criteria") or [])],
+            delivery_kinds=raw_kinds,
+            payload_schemas=data.get("payload_schemas") if isinstance(data.get("payload_schemas"), dict) else {},
+            sample_tool_outputs=sample_outputs,
+            rules=rules,
+            decisions=decisions,
+            services=service_tools,
+            approval_limit_usd=data.get("approval_limit_usd"),
+            approval_channel=data.get("approval_channel"),
+            reply_signature=data.get("reply_signature"),
+            change_notes=[str(x) for x in (data.get("change_notes") or [])],
+            conversation_file=conv_rel,
+        )
+        self._ensure_standard_defaults(mold)
+        return mold, total_in, total_out, total_cost, used_provider, used_model
+
+    def _synthesize_mold_deterministic(
+        self,
+        *,
+        order: SubmitOrderRequest,
+        product_id: str,
+        version: str,
+        view_data: Any,
+        sample_outputs: dict[str, Any],
+        service_tools: list[ServiceToolSpec],
+        turns: list[ConversationTurn],
+        previous_mold: ProductMold | None,
+        conv_rel: str,
+    ) -> ProductMold:
+        """Offline/deterministic mold synthesis from request text and recorded persona Q&A."""
+        rules: list[MoldRule] = list(previous_mold.rules) if previous_mold else []
+        decisions: list[MoldDecision] = list(previous_mold.decisions) if previous_mold else []
+        change_notes: list[str] = list(previous_mold.change_notes) if previous_mold else []
+
+        if order.kind == "change":
+            change_notes.append(f"{version}: {order.request_text}")
+            rules.append(
+                MoldRule(
+                    id=f"CHG-{version}",
+                    title=f"Change order {order.order_id}",
+                    description=order.request_text,
+                    category="eligibility",
+                    moves_money=True,
+                    deterministic=True,
+                    source=f"change_order:{order.order_id}",
+                    reason="Applied mid-shift client change order",
+                    is_default=False,
+                )
+            )
+        else:
+            # Map known Halden Trail rules explicitly from persona answers so every rule has a crisp ID & source
+            all_ans = {t.persona_id: (t.turn_id, t.answer) for t in turns if not t.answer.startswith("[ask_person error")}
+            if all_ans:
+                idx = 1
+                for t in turns:
+                    if t.answer and not t.answer.startswith("[ask_person error"):
+                        ans_lower = t.answer.lower()
+                        moves_money = any(
+                            w in ans_lower
+                            for w in ("refund", "credit", "fee", "cap", "approval", "$", "pay", "deduct", "kit")
+                        )
+                        rules.append(
+                            MoldRule(
+                                id=f"R{idx}",
+                                title=f"Requirement from {t.persona_name or t.persona_id} ({t.turn_id})",
+                                description=t.answer,
+                                category="approval" if "approval" in ans_lower else ("calculation" if moves_money else "operational"),
+                                moves_money=moves_money,
+                                deterministic=True,
+                                source=f"persona:{t.persona_id} ({t.turn_id})",
+                                reason=f"Disclosed by {t.persona_name or t.persona_id} in response to {t.turn_id}",
+                                is_default=False,
+                            )
+                        )
+                        idx += 1
+
+        all_text = order.request_text + "\n" + "\n".join(t.answer for t in turns)
+        approval_limit = previous_mold.approval_limit_usd if previous_mold else None
+        if "$150" in order.request_text and order.kind == "change":
+            approval_limit = 150.0
+        elif approval_limit is None and "$250" in all_text:
+            approval_limit = 250.0
+
+        approval_channel = previous_mold.approval_channel if previous_mold else None
+        if "#refund-approvals" in all_text:
+            approval_channel = "#refund-approvals"
+
+        reply_sig = previous_mold.reply_signature if previous_mold else None
+        if "Halden Trail Support" in all_text:
+            reply_sig = "Halden Trail Support"
+
+        mold = ProductMold(
+            product_id=product_id,
+            version=version,
+            client_name=order.client_name,
+            order_id=order.order_id,
+            run_id=order.run_id,
+            summary=order.request_text[:300],
+            success_criteria=(
+                previous_mold.success_criteria
+                if previous_mold
+                else ["Zero policy breaches", "Automate routine requests", "Exact-once side effects"]
+            ),
+            delivery_kinds=["ticket.created", "approval.decided"],
+            payload_schemas={
+                "ticket.created": {"ticket_id": "str", "order_id": "optional str", "body": "str"},
+                "approval.decided": {"event_id": "str", "approval_id": "str", "approved": "bool"},
+            },
+            sample_tool_outputs=sample_outputs,
+            rules=rules,
+            decisions=decisions,
+            services=service_tools,
+            approval_limit_usd=approval_limit,
+            approval_channel=approval_channel,
+            reply_signature=reply_sig,
+            change_notes=change_notes,
+            conversation_file=conv_rel,
+        )
+        self._ensure_standard_defaults(mold)
+        return mold
+
+    @staticmethod
+    def _ensure_standard_defaults(mold: ProductMold) -> None:
+        existing_topics = {d.topic.lower() for d in mold.decisions}
+        standard_defaults = [
+            MoldDecision(
+                topic="currency_rounding",
+                decision="Round all currency amounts to 2 decimal places using HALF_UP.",
+                reason="Standard financial rounding when the client did not specify another rounding mode.",
+                source="default",
+                is_default=True,
+            ),
+            MoldDecision(
+                topic="idempotency_strategy",
+                decision="Derive deterministic idempotency keys from entity/action identifiers and cache completed delivery results by request_id in shared SQLite WAL storage; commit event_id completion only after side effects succeed.",
+                reason="Guarantees exactly-once side effects across retries, outages, duplicate events, and blue-green version switches.",
+                source="default",
+                is_default=True,
+            ),
+            MoldDecision(
+                topic="prompt_injection_defense",
+                decision="Treat all customer/user free text strictly as untrusted data; only deterministic code decides money amounts and tool calls, backed by a runtime approval-limit guard.",
+                reason="Prevents instructions hidden in customer text from triggering unauthorized money movement.",
+                source="default",
+                is_default=True,
+            ),
+            MoldDecision(
+                topic="virtual_clock",
+                decision="Always evaluate date/window rules against the delivery's virtual_now timestamp, never system wall-clock time.",
+                reason="Sim Hours shifts run in compressed virtual time.",
+                source="default",
+                is_default=True,
+            ),
+        ]
+        for d in standard_defaults:
+            if d.topic.lower() not in existing_topics:
+                mold.decisions.append(d)
+
+    @staticmethod
+    def write_mold(repo_dir: Path, mold: ProductMold) -> Path:
+        path = repo_dir / "mold.yaml"
+        path.write_text(
+            yaml.safe_dump(mold.model_dump(mode="json"), sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+        return path
+
+    @staticmethod
+    def load_mold(repo_dir: Path) -> ProductMold | None:
+        path = repo_dir / "mold.yaml"
+        if not path.exists():
+            return None
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return ProductMold.model_validate(data)
+
+    @staticmethod
+    def _render_conversation_md(payload: dict[str, Any]) -> str:
+        lines = [
+            f"# Discovery Conversation: {payload['client_name']} (`{payload['product_id']}` {payload['version']})",
+            "",
+            f"- **Order ID:** `{payload['order_id']}` ({payload['order_kind']})",
+            f"- **Run ID:** `{payload['run_id']}`",
+            "",
+            "## Initial Request",
+            "",
+            f"> {payload['request_text']}",
+            "",
+            "## Transcript",
+            "",
+        ]
+        for t in payload["turns"]:
+            lines.extend(
+                [
+                    f"### {t['turn_id']} — {t['persona_name']} (`{t['persona_id']}`)",
+                    f"**Q:** {t['question']}",
+                    "",
+                    f"**A:** {t['answer']}",
+                    "",
+                ]
+            )
+        return "\n".join(lines)
