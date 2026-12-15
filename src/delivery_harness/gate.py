@@ -7,6 +7,8 @@ from __future__ import annotations
 import ast
 import copy
 import json
+import math
+import os
 import re
 import shutil
 import subprocess
@@ -18,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from delivery_harness.builder import minimal_subprocess_env
+from delivery_harness.builder import minimal_subprocess_env, sandbox_staging_parent
 from delivery_harness.config import HarnessConfig
 from delivery_harness.ledger import LedgerStore
 from delivery_harness.models import (
@@ -242,10 +244,12 @@ class ReleaseGate:
             junit_path = Path(jf.name)
         cmd.append(f"--junitxml={junit_path}")
 
+        stage_parent = sandbox_staging_parent(self.config.state_dir / "sandbox_staging")
         env = minimal_subprocess_env(
             {
                 "PRODUCT_APP_DIR": str(candidate_dir.resolve()),
                 "PYTHONPATH": str(checks_dir.resolve()),
+                "HARNESS_SANDBOX_STAGING_DIR": str(stage_parent),
             }
         )
 
@@ -386,6 +390,7 @@ class ReleaseGate:
         commit_sha: str,
         examiner_commit_sha: str = "",
         attempt: int = 1,
+        report_suffix: str = "",
         max_mutants: int = 5,
     ) -> GateReport:
         """Evaluate the exact committed tree of `commit_sha` synchronously (call via asyncio.to_thread)."""
@@ -423,9 +428,27 @@ class ReleaseGate:
                 if not verified_coverage[rule.id]:
                     uncovered.append(rule.id)
 
+            # Map failing test names back to rule IDs ONLY so holdout test names NEVER leak to builder feedback!
+            test_to_rules: dict[str, list[str]] = {}
+            for r_id, mapped_tests in rule_coverage.items():
+                for mt in (mapped_tests or []):
+                    bt = _base_test_name(str(mt))
+                    if bt:
+                        test_to_rules.setdefault(bt, [])
+                        if r_id not in test_to_rules[bt]:
+                            test_to_rules[bt].append(r_id)
+
             failure_summary: list[str] = []
+            failed_rule_msgs: list[str] = []
             for fn in failed_names:
-                failure_summary.append(f"Holdout failed: {fn}")
+                r_ids = test_to_rules.get(fn)
+                if r_ids:
+                    msg = f"Holdout check failed for rule(s): {', '.join(sorted(r_ids))}"
+                else:
+                    msg = "Holdout contract check failed (unmapped rule)"
+                if msg not in failed_rule_msgs:
+                    failed_rule_msgs.append(msg)
+            failure_summary.extend(failed_rule_msgs)
             failure_summary.extend(diags)
             if uncovered:
                 failure_summary.append(f"Uncovered mold rules (no passing holdout test): {', '.join(uncovered)}")
@@ -465,11 +488,11 @@ class ReleaseGate:
                 repeats = 0
                 if missing_baseline_money:
                     failure_summary.append(
-                        f"Declared money test(s) did not pass on baseline run (skipped/xfail/missing): {', '.join(missing_baseline_money)}"
+                        f"{len(missing_baseline_money)} declared money check(s) did not pass on baseline run (skipped/xfail/missing)"
                     )
                 if non_passing_baseline_money:
                     failure_summary.append(
-                        f"Declared money test case(s) skipped or xfailed on baseline run: {', '.join(non_passing_baseline_money)}"
+                        f"{len(non_passing_baseline_money)} declared money check case(s) skipped or xfailed on baseline run"
                     )
             elif declared_money_tests and expected_money_nodes:
                 money_pass_k = True
@@ -488,9 +511,14 @@ class ReleaseGate:
                     missing_nodes = [n for n in expected_money_nodes if n not in rep_nodes]
                     if not ok_rep or missing_nodes or rep_non_passing:
                         money_pass_k = False
-                        reason = ", ".join(rep_fails or rep_diags or [f"skipped/xfail/missing nodes: {missing_nodes or rep_non_passing}"])
+                        rep_rules = sorted({r for f in rep_fails for r in test_to_rules.get(f, [])})
+                        detail = (
+                            f"rules {', '.join(rep_rules)}"
+                            if rep_rules
+                            else (", ".join(rep_diags) if rep_diags else "skipped/xfail/missing money check")
+                        )
                         failure_summary.append(
-                            f"pass^{repeats} repeat #{run_idx + 2} failed: {reason}"
+                            f"pass^{repeats} repeat #{run_idx + 2} failed ({detail})"
                         )
                         break
             elif has_money_rules and not declared_money_tests:
@@ -518,6 +546,13 @@ class ReleaseGate:
             valid_total = killed + survived
             kill_rate: float | None = round(killed / valid_total, 4) if valid_total > 0 else None
 
+            # Score policy (`rules.py`) mutants SEPARATELY from idempotency mutants so an easy idempotency
+            # kill can NEVER carry a candidate whose policy/threshold/money mutants all survived!
+            policy_muts = [m for m in mutation_results if m.target_rule != "idempotency"]
+            policy_killed = sum(1 for m in policy_muts if m.status == "killed")
+            policy_survived = sum(1 for m in policy_muts if m.status == "survived")
+            policy_valid = policy_killed + policy_survived
+
             mutation_ok = True
             if ok_main:
                 if valid_total == 0:
@@ -528,6 +563,13 @@ class ReleaseGate:
                     failure_summary.append(
                         f"Mutation kill rate {kill_rate:.0%} below threshold {self.config.min_mutation_kill_rate:.0%}"
                     )
+                elif policy_valid > 0:
+                    required_policy_kills = max(1, math.ceil(policy_valid * self.config.min_mutation_kill_rate))
+                    if policy_killed < required_policy_kills:
+                        mutation_ok = False
+                        failure_summary.append(
+                            f"Policy mutation kill count {policy_killed}/{policy_valid} below required {required_policy_kills}/{policy_valid}"
+                        )
 
             gate_passed = ok_main and money_pass_k and len(uncovered) == 0 and mutation_ok
 
@@ -559,9 +601,15 @@ class ReleaseGate:
             failure_summary=failure_summary,
         )
 
-        # Preserve every attempt's gate report AND keep {product_id}-{version}.json as the latest report
+        # Preserve every attempt's gate report (and distinct reconciliation reports) while keeping
+        # {product_id}-{version}.json as the latest report. Restrict gate_reports_dir to 0o700 so
+        # unprivileged candidate/deployed subprocesses cannot read gate reports.
+        try:
+            os.chmod(self.config.gate_reports_dir, 0o700)
+        except OSError:
+            pass
         report_json = report.model_dump_json(indent=2) + "\n"
-        attempt_path = self.config.gate_reports_dir / f"{mold.product_id}-{mold.version}.attempt-{attempt}.json"
+        attempt_path = self.config.gate_reports_dir / f"{mold.product_id}-{mold.version}.attempt-{attempt}{report_suffix}.json"
         attempt_path.write_text(report_json, encoding="utf-8")
         out_path = self.config.gate_reports_dir / f"{mold.product_id}-{mold.version}.json"
         out_path.write_text(report_json, encoding="utf-8")
@@ -620,6 +668,10 @@ class ReleaseGate:
         )
         if ok:
             status = "survived"
+            caught = False
+        elif had_infra_error:
+            # Any infrastructure/fixture/startup/collection error invalidates the mutant even if another test failed
+            status = "invalid"
             caught = False
         elif failed_names:
             status = "killed"

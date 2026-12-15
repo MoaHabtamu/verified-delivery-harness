@@ -248,7 +248,8 @@ def test_money(case):
     rep = gate.evaluate(order=order, mold=mold, product_dir=prod_dir, checks_dir=checks_dir, commit_sha=sha, max_mutants=0)
     assert rep.money_checks_pass_k is False
     assert rep.passed is False
-    assert any("test_money[boundary]" in f for f in rep.failure_summary)
+    assert any("skipped or xfailed" in f.lower() for f in rep.failure_summary)
+    assert not any("test_money[boundary]" in f for f in rep.failure_summary)
 
     # 3. _run_pytest handles TimeoutExpired cleanly
     orig_run = subprocess.run

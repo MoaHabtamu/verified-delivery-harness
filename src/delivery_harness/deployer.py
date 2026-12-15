@@ -10,6 +10,8 @@ LLM usage metadata.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
 import socket
 import subprocess
 import sys
@@ -20,7 +22,11 @@ from typing import Any
 
 import httpx
 
-from delivery_harness.builder import minimal_subprocess_env
+from delivery_harness.builder import (
+    drop_to_nobody_kwargs,
+    minimal_subprocess_env,
+    sandbox_staging_parent,
+)
 from delivery_harness.config import HarnessConfig
 from delivery_harness.models import DeliverRequest, DeliverResponse
 from delivery_harness.repo_manager import RepoManager
@@ -85,13 +91,50 @@ class BlueGreenDeployer:
         health_timeout_s: float = 25.0,
     ) -> DeployedVersion:
         """Export exact `commit_sha`, start candidate subprocess with minimal env, and verify `/health`."""
-        snapshot_dir = self.config.state_dir / "releases" / product_id / f"{version}-{commit_sha[:8]}"
+        drop_kw: dict[str, Any] = {}
+        is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+        if is_root:
+            drop_kw = drop_to_nobody_kwargs()
+            sb_parent = sandbox_staging_parent(self.config.state_dir / "sandbox_live")
+            if sb_parent == Path("/tmp"):
+                state_tag = hashlib.sha256(str(self.config.state_dir.resolve()).encode("utf-8")).hexdigest()[:12]
+                live_root = sb_parent / f"dh-live-{state_tag}"
+                live_root.mkdir(parents=True, exist_ok=True)
+                os.chmod(live_root, 0o755)
+            else:
+                live_root = sb_parent
+            rel_base = live_root / "releases"
+            rel_base.mkdir(parents=True, exist_ok=True)
+            os.chmod(rel_base, 0o755)
+            prod_rel = rel_base / product_id
+            prod_rel.mkdir(parents=True, exist_ok=True)
+            os.chmod(prod_rel, 0o755)
+            snapshot_dir = prod_rel / f"{version}-{commit_sha[:8]}"
+            state_parent = live_root / "product_state"
+            state_parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(state_parent, 0o755)
+            prod_state_dir = state_parent / product_id
+            prod_state_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(prod_state_dir, 0o777)
+            state_db = prod_state_dir / f"{product_id}.sqlite"
+        else:
+            snapshot_dir = self.config.state_dir / "releases" / product_id / f"{version}-{commit_sha[:8]}"
+            state_db = self.config.state_dir / f"{product_id}.sqlite"
+
         await asyncio.to_thread(
             self.repos.export_commit_snapshot, product_repo_dir, commit_sha, snapshot_dir
         )
+        if is_root:
+            for root, _dirs, files in os.walk(snapshot_dir):
+                os.chmod(root, 0o755)
+                for fn in files:
+                    os.chmod(Path(root) / fn, 0o644)
+            for suffix in ("", "-wal", "-shm"):
+                sf = state_db.parent / (state_db.name + suffix)
+                if sf.exists():
+                    os.chmod(sf, 0o666)
 
         port = _allocate_free_port()
-        state_db = self.config.state_dir / f"{product_id}.sqlite"
         log_path = self.config.state_dir / "logs" / f"{product_id}-{version}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -101,6 +144,7 @@ class BlueGreenDeployer:
             "WORLD_MCP_URL": world_mcp_url,
             "WORLD_APP_TOKEN": world_app_token,
             "PRODUCT_VERSION": version,
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
         if approval_limit_usd is not None:
             app_env["APP_APPROVAL_LIMIT_USD"] = str(approval_limit_usd)
@@ -112,6 +156,7 @@ class BlueGreenDeployer:
             proc = subprocess.Popen(
                 [
                     sys.executable,
+                    "-B",
                     "-m",
                     "uvicorn",
                     "app:app",
@@ -127,6 +172,7 @@ class BlueGreenDeployer:
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
                 text=True,
+                **drop_kw,
             )
 
         candidate = DeployedVersion(
@@ -152,15 +198,23 @@ class BlueGreenDeployer:
         self,
         candidate: DeployedVersion,
         notify_coro: Any,
+        *,
+        notify_timeout_s: float | None = None,
     ) -> DeployedVersion | None:
-        """Hold the per-product switch lock across world notification + pointer swap so:
-        - ZERO deliveries ever touch a rejected candidate if notification fails; and
-        - ZERO post-notification deliveries ever hit the superseded version!
+        """Hold the per-product switch lock across bounded world notification + pointer swap so:
+        - ZERO deliveries ever touch a rejected candidate if notification fails;
+        - ZERO post-notification deliveries ever hit the superseded version; and
+        - Notification is strictly time-bounded so live traffic is never stalled indefinitely.
         """
+        cap = (
+            notify_timeout_s
+            if notify_timeout_s is not None
+            else min(12.0, max(2.0, self.config.delivery_timeout_seconds * 0.4))
+        )
         async with self._lock_for(candidate.product_id):
             previous = self._active.get(candidate.product_id)
             try:
-                await notify_coro()
+                await asyncio.wait_for(notify_coro(), timeout=cap)
             except Exception:
                 await asyncio.to_thread(self._terminate_process, candidate)
                 raise
@@ -242,24 +296,34 @@ class BlueGreenDeployer:
             resp = await self._inflight_requests[cache_key]
             return resp, True, {}
 
-        # Read active target under switch lock so deliveries pause briefly during atomic world-notify + cutover
-        # (never routing to a rejected v2 AND never routing post-report_change_live traffic to v1!).
-        async with self._lock_for(req.product_id):
-            dep = self._active.get(req.product_id)
-        if dep is None:
-            raise KeyError(f"No live deployment found for product '{req.product_id}'")
-
+        # Start delivery deadline and register in-flight coalescing BEFORE waiting on the switch lock
+        # so concurrent same-ID deliveries NEVER both forward AND switch wait counts against the deadline!
+        deadline = time.monotonic() + self.config.delivery_timeout_seconds
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[DeliverResponse] = loop.create_future()
         self._inflight_requests[cache_key] = fut
-        deadline = time.monotonic() + self.config.delivery_timeout_seconds
 
         try:
+            lock = self._lock_for(req.product_id)
+            wait_budget = deadline - time.monotonic()
+            if wait_budget <= 0.05:
+                raise httpx.ReadTimeout("Delivery deadline exhausted before cutover lock")
+            try:
+                await asyncio.wait_for(lock.acquire(), timeout=wait_budget)
+            except asyncio.TimeoutError as exc:
+                raise httpx.ReadTimeout("Delivery deadline exhausted while waiting on cutover lock") from exc
+            try:
+                dep = self._active.get(req.product_id)
+            finally:
+                lock.release()
+            if dep is None:
+                raise KeyError(f"No live deployment found for product '{req.product_id}'")
+
             body: dict[str, Any] | None = None
             served_dep = dep
             for attempt in range(2):
                 remaining = deadline - time.monotonic()
-                if remaining <= 0.5:
+                if remaining <= 0.2:
                     raise httpx.ReadTimeout("Delivery deadline exhausted")
                 target_dep = self._active.get(req.product_id) or dep
                 served_dep = target_dep
@@ -289,13 +353,16 @@ class BlueGreenDeployer:
 
             assert body is not None
             usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+            is_transient = bool(body.get("transient", False))
             resp = DeliverResponse(
                 request_id=req.request_id,
                 status=body.get("status", "handled"),
                 served_by_version=body.get("served_by_version", served_dep.version),
                 summary=body.get("summary", ""),
             )
-            self._delivery_cache[cache_key] = resp
+            # NEVER cache transient outage deferrals so Sim Hours retries execute cleanly once upstream recovers!
+            if not is_transient:
+                self._delivery_cache[cache_key] = resp
             if not fut.done():
                 fut.set_result(resp)
             return resp, False, usage

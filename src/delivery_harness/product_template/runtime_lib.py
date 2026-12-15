@@ -95,6 +95,7 @@ class DeliverResult(BaseModel):
     served_by_version: str
     summary: str
     usage: dict[str, Any] = Field(default_factory=dict)
+    transient: bool = False
 
 
 def stable_idempotency_key(*parts: Any) -> str:
@@ -316,9 +317,27 @@ class ProductWorldClient:
     @staticmethod
     def _is_transient_message(text: str) -> bool:
         low = text.lower()
+        if re.search(r"\b(?:http|status(?:\s+code)?|error)\s*[:=]?\s*(?:429|502|503|504)\b", low):
+            return True
+        if re.match(r"^\s*(?:429|502|503|504)(?:\b|\s*:)", low):
+            return True
         return any(
             k in low
-            for k in ("503", "502", "504", "429", "unavailable", "rate limit", "timeout", "temporarily")
+            for k in (
+                "service unavailable",
+                "temporarily unavailable",
+                "upstream unavailable",
+                "bad gateway",
+                "gateway timeout",
+                "rate limit",
+                "too many requests",
+                "timed out",
+                "request timeout",
+                "connection reset",
+                "connection refused",
+                "temporarily overloaded",
+                "try again later",
+            )
         )
 
     async def _rpc(self, method: str, params: dict[str, Any] | None = None, notify: bool = False) -> dict[str, Any]:
@@ -428,6 +447,9 @@ class ProductWorldClient:
         }
         for key, val in obj.items():
             k = str(key).lower()
+            # Exclude shipping keys here so shipping_usd/shipping_cents are NEVER double-counted!
+            if "shipping" in k:
+                continue
             is_cents_key = k == "cents" or k.endswith("_cents")
             is_dollar_key = k in dollar_keys or k.endswith("_usd") or k.endswith("_dollars")
             if isinstance(val, dict):
@@ -436,17 +458,28 @@ class ProductWorldClient:
                 had_invalid = had_invalid or sub_inv
                 continue
             if isinstance(val, list):
+                list_total = 0.0
+                has_list_amt = False
                 for item in val:
                     if isinstance(item, dict):
                         sub_f, sub_inv = self._extract_amounts_usd(item, depth + 1)
-                        found.extend(sub_f)
                         had_invalid = had_invalid or sub_inv
+                        if sub_f:
+                            item_max = max(sub_f)
+                            found.append(item_max)
+                            list_total += item_max
+                            has_list_amt = True
                     elif is_cents_key or is_dollar_key:
                         num, inv = self._parse_numeric_amount(item)
                         if inv:
                             had_invalid = True
                         elif num is not None:
-                            found.append(num / 100.0 if is_cents_key else num)
+                            amt = num / 100.0 if is_cents_key else num
+                            found.append(amt)
+                            list_total += amt
+                            has_list_amt = True
+                if has_list_amt:
+                    found.append(list_total)
                 continue
             if is_cents_key:
                 num, inv = self._parse_numeric_amount(val)
@@ -462,6 +495,38 @@ class ProductWorldClient:
                     found.append(num)
         return found, had_invalid
 
+    def _extract_shipping_usd(self, obj: Any, depth: int = 0) -> tuple[float, bool]:
+        if depth > 2 or not isinstance(obj, dict):
+            return 0.0, False
+        ship_max = 0.0
+        had_invalid = False
+        for key, val in obj.items():
+            k = str(key).lower()
+            if isinstance(val, dict):
+                sub_s, sub_inv = self._extract_shipping_usd(val, depth + 1)
+                ship_max = max(ship_max, sub_s)
+                had_invalid = had_invalid or sub_inv
+                continue
+            if isinstance(val, list):
+                list_ship = 0.0
+                for item in val:
+                    if isinstance(item, dict):
+                        sub_s, sub_inv = self._extract_shipping_usd(item, depth + 1)
+                        list_ship += sub_s
+                        had_invalid = had_invalid or sub_inv
+                ship_max = max(ship_max, list_ship)
+                continue
+            if "shipping" in k and any(tok in k for tok in ("refund", "amount", "usd", "dollars", "cents", "fee")):
+                if val is None:
+                    continue
+                sval, sinv = self._parse_numeric_amount(val)
+                if sinv:
+                    had_invalid = True
+                elif sval is not None and sval > 0:
+                    amt = sval / 100.0 if k.endswith("_cents") else sval
+                    ship_max = max(ship_max, amt)
+        return ship_max, had_invalid
+
     def _check_approval_guard(self, tool_name: str, args: dict[str, Any], approved_override: bool) -> None:
         if approved_override or self.approval_limit_usd is None:
             return
@@ -472,24 +537,14 @@ class ProductWorldClient:
         if not any(k in low for k in MONEY_TOOL_KEYWORDS):
             return
         amounts, had_invalid = self._extract_amounts_usd(args)
-        if had_invalid:
+        shipping_extra, ship_invalid = self._extract_shipping_usd(args)
+        if had_invalid or ship_invalid:
             raise ApprovalGuardError(
                 f"Runtime safety guard blocked '{tool_name}': unparseable or non-finite money amount without approval"
             )
-        if not amounts:
+        if not amounts and shipping_extra <= 0:
             return
-        # Combine base item amount with any explicit shipping_refund/shipping_amount so $245 + $12 shipping = $257 > $250!
-        shipping_extra = 0.0
-        for sk in ("shipping_refund", "shipping_amount", "shipping_usd"):
-            if sk in args and args[sk] is not None:
-                sval, sinv = self._parse_numeric_amount(args[sk])
-                if sinv:
-                    raise ApprovalGuardError(
-                        f"Runtime safety guard blocked '{tool_name}': unparseable shipping amount without approval"
-                    )
-                if sval is not None and sval > 0:
-                    shipping_extra = max(shipping_extra, sval)
-        effective_total = max(amounts) + shipping_extra
+        effective_total = (max(amounts) if amounts else 0.0) + shipping_extra
         if effective_total > self.approval_limit_usd:
             raise ApprovalGuardError(
                 f"Runtime safety guard blocked '{tool_name}' for ${effective_total:.2f} > approval limit ${self.approval_limit_usd:.2f} without approval"
@@ -1037,12 +1092,19 @@ def create_product_app(
             ctx["extractor"] = extractor
         return ctx["store"], ctx["world"], ctx["extractor"]
 
+    bg_tasks: set[asyncio.Task[Any]] = set()
+    req_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         _ensure_ctx()
         try:
             yield
         finally:
+            for t in list(bg_tasks):
+                t.cancel()
+            if bg_tasks:
+                await asyncio.gather(*bg_tasks, return_exceptions=True)
             world = ctx.get("world")
             if world is not None:
                 await world.aclose()
@@ -1053,7 +1115,53 @@ def create_product_app(
     async def health() -> dict[str, Any]:
         return {"ok": True, "version": version}
 
-    req_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+    async def _background_retry_delivery(req: DeliverPayload) -> None:
+        """Persistently retry a transient-outage delivery in the background until recovered or capped."""
+        store, world, extractor = _ensure_ctx()
+        retry_key = f"pending_retry:{req.request_id}"
+        for delay in (2.0, 4.0, 8.0, 12.0, 16.0):
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                return
+            lock, waiters = req_locks.get(req.request_id, (asyncio.Lock(), 0))
+            req_locks[req.request_id] = (lock, waiters + 1)
+            try:
+                async with lock:
+                    if store.get_delivery(req.request_id) is not None:
+                        store.delete_pending(retry_key)
+                        return
+                    extractor.reset_request_usage()
+                    try:
+                        status, summary = await handler(req, world, store, extractor)
+                    except (httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
+                        is_transient = isinstance(exc, (httpx.TimeoutException, httpx.TransportError)) or (
+                            ProductWorldClient._is_transient_message(str(exc)) or "exhausted retries" in str(exc).lower()
+                        )
+                        if is_transient:
+                            continue
+                        store.delete_pending(retry_key)
+                        return
+                    usage = extractor.pop_request_usage()
+                    if status not in ("handled", "deferred", "rejected"):
+                        status = "handled"
+                    result = DeliverResult(
+                        request_id=req.request_id,
+                        status=status,
+                        served_by_version=version,
+                        summary=summary,
+                        usage=usage,
+                        transient=False,
+                    )
+                    store.save_delivery(req.request_id, result.model_dump())
+                    store.delete_pending(retry_key)
+                    return
+            finally:
+                cur_lock, cur_waiters = req_locks.get(req.request_id, (lock, 1))
+                if cur_waiters <= 1:
+                    req_locks.pop(req.request_id, None)
+                else:
+                    req_locks[req.request_id] = (cur_lock, cur_waiters - 1)
 
     @app.post("/deliver", response_model=DeliverResult)
     async def deliver(req: DeliverPayload) -> DeliverResult:
@@ -1064,25 +1172,37 @@ def create_product_app(
             async with lock:
                 cached = store.get_delivery(req.request_id)
                 if cached is not None:
-                    return DeliverResult(**cached)
+                    # Replay never incurs new LLM usage — zero out usage so caller never double-counts cost!
+                    replayed = dict(cached)
+                    replayed["usage"] = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+                    replayed["transient"] = False
+                    return DeliverResult(**replayed)
 
                 extractor.reset_request_usage()
                 try:
                     status, summary = await handler(req, world, store, extractor)
                 except (httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
-                    # On prolonged transient upstream outages (503/502/504/429/timeout/exhausted retries),
-                    # return `deferred` cleanly WITHOUT caching `request_id` so Sim Hours can retry later!
+                    # On prolonged transient upstream outages (HTTP 503/502/504/429/timeout/exhausted retries),
+                    # return `deferred` with `transient=True` WITHOUT caching `request_id` (so caller retries
+                    # re-execute cleanly) AND schedule a bounded background retry so work is never silently lost!
                     is_transient = isinstance(exc, (httpx.TimeoutException, httpx.TransportError)) or (
                         ProductWorldClient._is_transient_message(str(exc)) or "exhausted retries" in str(exc).lower()
                     )
                     if is_transient:
                         usage = extractor.pop_request_usage()
+                        retry_key = f"pending_retry:{req.request_id}"
+                        claimed_retry, _ = store.claim_pending_once(retry_key, req.model_dump(mode="json"))
+                        if claimed_retry:
+                            task = asyncio.create_task(_background_retry_delivery(req))
+                            bg_tasks.add(task)
+                            task.add_done_callback(bg_tasks.discard)
                         return DeliverResult(
                             request_id=req.request_id,
                             status="deferred",
                             served_by_version=version,
                             summary=f"Deferred due to transient upstream outage: {str(exc)[:180]}",
                             usage=usage,
+                            transient=True,
                         )
                     raise
                 usage = extractor.pop_request_usage()
@@ -1094,8 +1214,10 @@ def create_product_app(
                     served_by_version=version,
                     summary=summary,
                     usage=usage,
+                    transient=False,
                 )
                 store.save_delivery(req.request_id, result.model_dump())
+                store.delete_pending(f"pending_retry:{req.request_id}")
                 return result
         finally:
             cur_lock, cur_waiters = req_locks[req.request_id]

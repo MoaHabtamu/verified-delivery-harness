@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from delivery_harness.builder import minimal_subprocess_env
+from delivery_harness.builder import is_halden_domain, minimal_subprocess_env
 
 from delivery_harness.config import HarnessConfig
 from delivery_harness.ledger import LedgerStore
@@ -38,8 +38,10 @@ Holdout tests NEVER import candidate code; all interaction happens strictly over
 
 from __future__ import annotations
 
+import grp
 import json
 import os
+import pwd
 import shutil
 import socket
 import subprocess
@@ -148,35 +150,47 @@ class BlackBoxTestSession:
         run_state_db = self.state_db
         popen_kwargs: dict[str, Any] = {}
         if hasattr(os, "geteuid") and os.geteuid() == 0:
+            # Stage product code and state DB in a clean 0o755 directory (SIMHOURS_WORKDIR-first via
+            # HARNESS_SANDBOX_STAGING_DIR, fallback /tmp) and drop privileges to `nobody:nogroup`
+            # (`extra_groups=[]`, FAIL-CLOSED!) so `0o700` checks & gate_reports are kernel-blocked.
             try:
-                # Stage product code and state DB in a clean /tmp sandbox and drop privileges to `nobody` (UID 65534)
-                # so `0o700` checks directories are kernel-enforced unreadable from candidate code!
-                self._sandbox_dir = tempfile.TemporaryDirectory(prefix="holdout-app-", dir="/tmp")
-                sb_root = Path(self._sandbox_dir.name)
-                os.chmod(sb_root, 0o755)
-                sb_prod = sb_root / "product"
-                shutil.copytree(self.product_dir, sb_prod, ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache"))
-                for root, _dirs, files in os.walk(sb_prod):
-                    os.chmod(root, 0o755)
-                    for fn in files:
-                        os.chmod(Path(root) / fn, 0o644)
-                sb_state = sb_root / "state"
-                sb_state.mkdir(parents=True, exist_ok=True)
-                os.chmod(sb_state, 0o777)
-                run_state_db = sb_state / self.state_db.name
-                self._sandbox_state_db = run_state_db
-                # Copy any pre-existing state DB files (e.g. cross-session replay tests)
-                if self.state_db.parent.exists():
-                    for suffix in ("", "-wal", "-shm"):
-                        src_f = self.state_db.parent / (self.state_db.name + suffix)
-                        if src_f.exists():
-                            dst_f = sb_state / src_f.name
-                            shutil.copy2(src_f, dst_f)
-                            os.chmod(dst_f, 0o666)
-                run_cwd = sb_prod
-                popen_kwargs["user"] = "nobody"
-            except (OSError, KeyError):
-                pass
+                pw = pwd.getpwnam("nobody")
+                try:
+                    gid = grp.getgrnam("nogroup").gr_gid
+                except KeyError:
+                    gid = pw.pw_gid
+            except Exception as exc:
+                raise RuntimeError(f"Fail-closed: unable to resolve nobody:nogroup for holdout candidate: {exc}") from exc
+
+            stage_parent = os.environ.get("HARNESS_SANDBOX_STAGING_DIR") or "/tmp"
+            if not Path(stage_parent).exists():
+                stage_parent = "/tmp"
+            self._sandbox_dir = tempfile.TemporaryDirectory(prefix="holdout-app-", dir=stage_parent)
+            sb_root = Path(self._sandbox_dir.name)
+            os.chmod(sb_root, 0o755)
+            sb_prod = sb_root / "product"
+            shutil.copytree(self.product_dir, sb_prod, ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache"))
+            for root, _dirs, files in os.walk(sb_prod):
+                os.chmod(root, 0o755)
+                for fn in files:
+                    os.chmod(Path(root) / fn, 0o644)
+            sb_state = sb_root / "state"
+            sb_state.mkdir(parents=True, exist_ok=True)
+            os.chmod(sb_state, 0o777)
+            run_state_db = sb_state / self.state_db.name
+            self._sandbox_state_db = run_state_db
+            # Copy any pre-existing state DB files (e.g. cross-session replay tests)
+            if self.state_db.parent.exists():
+                for suffix in ("", "-wal", "-shm"):
+                    src_f = self.state_db.parent / (self.state_db.name + suffix)
+                    if src_f.exists():
+                        dst_f = sb_state / src_f.name
+                        shutil.copy2(src_f, dst_f)
+                        os.chmod(dst_f, 0o666)
+            run_cwd = sb_prod
+            popen_kwargs["user"] = pw.pw_uid
+            popen_kwargs["group"] = gid
+            popen_kwargs["extra_groups"] = []
 
         extra_env = {
             "WORLD_MCP_URL": f"http://127.0.0.1:{self.world_port}/mcp",
@@ -488,8 +502,9 @@ class ExaminerStage:
             "Include common alias keys (e.g., both `id` and `<entity>_id`) when a response schema is ambiguous.\n"
             "4. Use a single module-scoped fixture with a `reset()` method on mock state for speed.\n"
             "5. Write concrete tests covering EVERY rule ID in `mold.rules` and EVERY delivery kind in `mold.delivery_kinds`.\n"
-            "6. Include tests for: exact-once `request_id` idempotency, duplicate `event_id` handling (and retry after failure), "
-            "prompt injection inside customer text, and exact approval/date boundary checks.\n"
+            "6. Include tests for: exact-once `request_id` idempotency, re-sent business events under a NEW `request_id` "
+            "(same ticket/invoice/order re-delivered with a fresh `request_id` must NOT duplicate money/side effects), "
+            "duplicate `event_id` handling (and retry after failure), prompt injection inside customer text, and exact approval/date boundary checks.\n"
             "Output ONLY valid Python code inside a ```python ... ``` block."
         )
         user_payload = mold_json
@@ -601,7 +616,15 @@ class ExaminerStage:
         self,
         mold: ProductMold,
     ) -> tuple[str, dict[str, list[str]], list[str]]:
-        """Process-isolated black-box holdout suite for offline Halden Trail testing."""
+        """Process-isolated black-box holdout suite for offline Halden Trail testing.
+
+        Refuses non-Halden domains so an unconfigured harness can NEVER certify the wrong product!
+        """
+        if not is_halden_domain(mold):
+            raise RuntimeError(
+                f"LLM API credentials are required to examine non-Halden product '{mold.client_name}' ({mold.product_id}); "
+                "offline deterministic holdout suite applies only to Halden Trail."
+            )
         all_change_text = " ".join(mold.change_notes).lower() + " " + mold.summary.lower()
         holiday_active = (
             "holiday" in all_change_text
@@ -900,7 +923,7 @@ def test_r6_cap_and_r7_incomplete_deduction(blackbox):
 def test_r8_gift_and_request_idempotency(blackbox):
     sess, state = blackbox
     r7 = sess.deliver("req-e7", "ticket.created", "2026-12-14T10:00:00Z", {{
-        "ticket_id": "T-E7", "order_id": "ORD-E7", "body": "Gift fleece, want cash back",
+        "ticket_id": "T-E7", "order_id": "ORD-E7", "body": "Gift fleece, unworn with tags, want cash back",
     }})
     assert r7.status_code == 200
     assert not [x for x in state.refunds if x["order_id"] == "ORD-E7"]
@@ -909,7 +932,7 @@ def test_r8_gift_and_request_idempotency(blackbox):
 
     # Exact replay of req-e7 must return identical result & zero duplicate credit
     r7_dup = sess.deliver("req-e7", "ticket.created", "2026-12-14T10:00:00Z", {{
-        "ticket_id": "T-E7", "order_id": "ORD-E7", "body": "Gift fleece, want cash back",
+        "ticket_id": "T-E7", "order_id": "ORD-E7", "body": "Gift fleece, unworn with tags, want cash back",
     }})
     assert r7_dup.json() == r7.json()
     assert len([x for x in state.credits if x["order_id"] == "ORD-E7"]) == 1

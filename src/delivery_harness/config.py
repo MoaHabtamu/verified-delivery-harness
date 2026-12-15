@@ -92,7 +92,7 @@ class HarnessConfig:
     max_discovery_questions: int = 45
     max_build_retries: int = 3
     money_check_repeats: int = 3
-    delivery_timeout_seconds: float = 90.0
+    delivery_timeout_seconds: float = 50.0
     min_mutation_kill_rate: float = 0.5
 
     # Routing table per stage
@@ -248,7 +248,7 @@ class HarnessConfig:
             max_discovery_questions=_env_int("HARNESS_MAX_DISCOVERY_QUESTIONS", 45),
             max_build_retries=_env_int("HARNESS_MAX_BUILD_RETRIES", 3),
             money_check_repeats=_env_int("HARNESS_MONEY_CHECK_REPEATS", 3),
-            delivery_timeout_seconds=_env_float("HARNESS_DELIVERY_TIMEOUT", 90.0),
+            delivery_timeout_seconds=_env_float("HARNESS_DELIVERY_TIMEOUT", 50.0),
             min_mutation_kill_rate=_env_float("HARNESS_MIN_MUTATION_KILL_RATE", 0.5),
             routes=routes,
         )
@@ -268,3 +268,10 @@ class HarnessConfig:
             self.gate_reports_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
+        # Keep checks_dir and gate_reports_dir strictly 0o700 so unprivileged `nobody` subprocesses
+        # (builder verification, holdout candidate apps, and deployed live apps) get kernel EACCES.
+        for restricted in (self.checks_dir, self.gate_reports_dir):
+            try:
+                os.chmod(restricted, 0o700)
+            except OSError:
+                pass

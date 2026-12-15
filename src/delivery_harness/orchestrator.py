@@ -211,10 +211,33 @@ class HarnessOrchestrator:
     def _llm_for_order(self, order: SubmitOrderRequest) -> MeteredLLMClient:
         if order.run_id not in self._run_llms:
             run_hash = hashlib.sha256(order.run_id.encode("utf-8")).hexdigest()[:8]
-            budget_db = self.config.state_dir / f"budget_{_slugify(order.run_id)}_{run_hash}.sqlite"
-            self._run_llms[order.run_id] = MeteredLLMClient(
+            import os
+            from delivery_harness.builder import sandbox_staging_parent
+
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                sb_parent = sandbox_staging_parent(self.config.state_dir / "shared_budget")
+                if sb_parent == Path("/tmp"):
+                    state_tag = hashlib.sha256(str(self.config.state_dir.resolve()).encode("utf-8")).hexdigest()[:12]
+                    budget_dir = sb_parent / f"dh-budget-{state_tag}"
+                else:
+                    budget_dir = sb_parent
+                budget_dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(budget_dir, 0o777)
+                budget_db = budget_dir / f"budget_{_slugify(order.run_id)}_{run_hash}.sqlite"
+            else:
+                budget_db = self.config.state_dir / f"budget_{_slugify(order.run_id)}_{run_hash}.sqlite"
+            client = MeteredLLMClient(
                 self.config, model_gateway=order.model_gateway, budget_db_path=budget_db
             )
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                for suffix in ("", "-wal", "-shm"):
+                    sf = budget_db.parent / (budget_db.name + suffix)
+                    if sf.exists():
+                        try:
+                            os.chmod(sf, 0o666)
+                        except OSError:
+                            pass
+            self._run_llms[order.run_id] = client
         elif order.model_gateway:
             self._run_llms[order.run_id].update_gateway(order.model_gateway)
         return self._run_llms[order.run_id]
@@ -265,6 +288,8 @@ class HarnessOrchestrator:
             fallback_reason = ""
 
             try:
+                # Enforce persisted kill switch BEFORE any stage runs (including offline/no-model orders!)
+                llm.check_kill_switch()
                 product_dir = await asyncio.to_thread(
                     self.repos.ensure_product_repo, product_id, order.client_name
                 )
@@ -307,7 +332,7 @@ class HarnessOrchestrator:
 
                 # 4 & 5. Examiner + Build/Gate loop (retry Examiner once before failing stage)
                 sanitized_feedback: list[str] | None = None
-                max_mutants = 3 if order.kind == "change" else 5
+                max_mutants = 5
                 parallel_attempt1_ok = False
                 checks_sha = ""
 
@@ -349,6 +374,9 @@ class HarnessOrchestrator:
                     if isinstance(imp_res, BaseException):
                         sanitized_feedback = [f"Build error on parallel attempt 1: {imp_res}"]
                         parallel_attempt1_ok = False
+                    elif getattr(builder, "last_verify_errors", None):
+                        sanitized_feedback = list(builder.last_verify_errors)
+                        parallel_attempt1_ok = False
                     else:
                         commit_sha = imp_res
                         parallel_attempt1_ok = True
@@ -381,7 +409,11 @@ class HarnessOrchestrator:
                         except Exception as build_exc:
                             sanitized_feedback = [f"Build error on attempt {attempt}: {build_exc}"]
                             continue
+                        if getattr(builder, "last_verify_errors", None):
+                            sanitized_feedback = list(builder.last_verify_errors)
+                            continue
 
+                    llm.check_kill_switch()
                     tracker.state = "testing"
                     tracker.stage = f"evaluate (attempt {attempt})"
                     tracker.note = "Running process-isolated holdouts, pass^k repeats, and AST mutation tests"
@@ -415,6 +447,7 @@ class HarnessOrchestrator:
                                 commit_sha=commit_sha,
                                 examiner_commit_sha=checks_sha,
                                 attempt=attempt,
+                                report_suffix="-reconciled",
                                 max_mutants=max_mutants,
                             )
                             if gate_report.passed:

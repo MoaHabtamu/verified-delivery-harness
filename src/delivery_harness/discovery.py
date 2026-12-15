@@ -560,26 +560,57 @@ class DiscoveryStage:
         if data is None:
             raise RuntimeError(f"Failed to synthesize valid mold JSON: {last_err}")
 
+        valid_turn_ids = {t.turn_id for t in turns}
+        prev_sources: set[str] = set()
+        if previous_mold is not None:
+            for pr in previous_mold.rules:
+                prev_sources.update(re.findall(r"\bQ\d+\b", pr.source or ""))
+            for pd in previous_mold.decisions:
+                prev_sources.update(re.findall(r"\bQ\d+\b", pd.source or ""))
+
+        def _verify_source(src: str, reason: str, is_def: bool) -> tuple[str, str, bool]:
+            cited_qs = re.findall(r"\bQ\d+\b", src or "")
+            if cited_qs and any(q not in valid_turn_ids and q not in prev_sources for q in cited_qs):
+                return (
+                    "default",
+                    f"{reason} (unverified turn citation {src!r} downgraded to default)",
+                    True,
+                )
+            if str(src or "").strip().lower() == "default":
+                return src, reason, True
+            return src, reason, is_def
+
         raw_rules = data.get("rules") or []
         rules: list[MoldRule] = []
+        seen_rule_ids: set[str] = set()
         for idx, r in enumerate(raw_rules, start=1):
             if not isinstance(r, dict):
                 continue
             try:
-                rules.append(MoldRule.model_validate(r))
+                rule = MoldRule.model_validate(r)
             except Exception:
-                rules.append(
-                    MoldRule(
-                        id=str(r.get("id") or f"R{idx}"),
-                        title=str(r.get("title") or f"Rule {idx}"),
-                        description=str(r.get("description") or json.dumps(r)),
-                        category="other",
-                        moves_money=bool(r.get("moves_money", False)),
-                        source=str(r.get("source") or "discovery"),
-                        reason=str(r.get("reason") or "Normalized from discovery output"),
-                        is_default=bool(r.get("is_default", False)),
-                    )
+                rule = MoldRule(
+                    id=str(r.get("id") or f"R{idx}"),
+                    title=str(r.get("title") or f"Rule {idx}"),
+                    description=str(r.get("description") or json.dumps(r)),
+                    category="other",
+                    moves_money=bool(r.get("moves_money", False)),
+                    source=str(r.get("source") or "discovery"),
+                    reason=str(r.get("reason") or "Normalized from discovery output"),
+                    is_default=bool(r.get("is_default", False)),
                 )
+            # Disambiguate duplicate rule IDs so gate coverage indexing never collapses two rules into one
+            base_id = rule.id.strip() or f"R{idx}"
+            if base_id in seen_rule_ids:
+                suffix = 2
+                while f"{base_id}_{suffix}" in seen_rule_ids:
+                    suffix += 1
+                rule.id = f"{base_id}_{suffix}"
+            else:
+                rule.id = base_id
+            seen_rule_ids.add(rule.id)
+            rule.source, rule.reason, rule.is_default = _verify_source(rule.source, rule.reason, rule.is_default)
+            rules.append(rule)
         # Preserve prior rules on change orders if the model omitted unchanged rules
         if previous_mold is not None:
             new_ids = {r.id for r in rules}
@@ -606,7 +637,9 @@ class DiscoveryStage:
             if not isinstance(d, dict):
                 continue
             try:
-                decisions.append(MoldDecision.model_validate(d))
+                dec = MoldDecision.model_validate(d)
+                dec.source, dec.reason, dec.is_default = _verify_source(dec.source, dec.reason, dec.is_default)
+                decisions.append(dec)
             except Exception:
                 continue
 
@@ -626,6 +659,26 @@ class DiscoveryStage:
                     )
                 )
 
+        payload_schemas = dict(data.get("payload_schemas")) if isinstance(data.get("payload_schemas"), dict) else {}
+        for kind in raw_kinds:
+            if kind not in payload_schemas or not payload_schemas.get(kind):
+                if previous_mold and previous_mold.payload_schemas.get(kind):
+                    payload_schemas[kind] = previous_mold.payload_schemas[kind]
+                else:
+                    payload_schemas[kind] = {
+                        "note": "Default schema inferred from delivery kind; exact fields not returned by model synthesis",
+                        "fields": ["id", "event_id", "payload"],
+                    }
+                    decisions.append(
+                        MoldDecision(
+                            topic=f"payload_schema:{kind}",
+                            decision=f"Recorded fallback payload schema for delivery kind '{kind}'",
+                            source="default",
+                            reason="Model synthesis omitted payload schema for this delivery kind",
+                            is_default=True,
+                        )
+                    )
+
         approval_limit = data.get("approval_limit_usd")
         if approval_limit is None and previous_mold is not None:
             approval_limit = previous_mold.approval_limit_usd
@@ -639,7 +692,7 @@ class DiscoveryStage:
             summary=str(data.get("summary") or order.request_text[:300]),
             success_criteria=[str(x) for x in (data.get("success_criteria") or [])],
             delivery_kinds=raw_kinds,
-            payload_schemas=data.get("payload_schemas") if isinstance(data.get("payload_schemas"), dict) else {},
+            payload_schemas=payload_schemas,
             sample_tool_outputs=sample_outputs,
             rules=rules,
             decisions=decisions,

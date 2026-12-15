@@ -203,7 +203,7 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
                     "request_id": "req-e7",
                     "kind": "ticket.created",
                     "virtual_now": "2026-12-14T09:20:00Z",
-                    "payload": {"ticket_id": "T-E7", "order_id": "ORD-E7", "body": "Gift fleece, want cash back"},
+                    "payload": {"ticket_id": "T-E7", "order_id": "ORD-E7", "body": "Gift fleece, unworn with tags, want cash back"},
                 })
                 assert len(sim.credits) == 1
                 assert sim.credits[0]["amount"] == pytest.approx(82.00)

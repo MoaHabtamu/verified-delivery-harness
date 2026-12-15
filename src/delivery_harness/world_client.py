@@ -90,6 +90,7 @@ class WorldMCPClient:
         *,
         is_notification: bool = False,
         retries: int | None = None,
+        timeout_override: float | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
         if not is_notification:
@@ -99,8 +100,9 @@ class WorldMCPClient:
 
         attempts = (self.max_retries if retries is None else retries) + 1
         last_exc: Exception | None = None
+        req_timeout = timeout_override if timeout_override is not None else self.timeout_seconds
 
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+        async with httpx.AsyncClient(timeout=req_timeout) as client:
             for attempt in range(attempts):
                 try:
                     resp = await client.post(
@@ -217,13 +219,22 @@ class WorldMCPClient:
         except Exception:
             return ""
 
-    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        retries: int | None = None,
+        timeout_override: float | None = None,
+    ) -> Any:
         await self.ensure_initialized()
-        attempts = self.max_retries + 1
+        attempts = (self.max_retries if retries is None else retries) + 1
         for attempt in range(attempts):
             result = await self._rpc(
                 "tools/call",
                 {"name": name, "arguments": arguments or {}},
+                retries=retries,
+                timeout_override=timeout_override,
             )
             if result.get("isError"):
                 text = self._extract_text(result)
@@ -268,10 +279,20 @@ class WorldMCPClient:
             {"order_id": order_id, "release": release},
         )
 
-    async def report_change_live(self, order_id: str, version: str, commit_sha: str) -> Any:
+    async def report_change_live(
+        self,
+        order_id: str,
+        version: str,
+        commit_sha: str,
+        *,
+        timeout_s: float = 8.0,
+    ) -> Any:
+        # Bounded timeout + single retry so cutover notification never stalls live traffic past delivery deadline
         return await self.call_tool(
             "report_change_live",
             {"order_id": order_id, "version": version, "commit_sha": commit_sha},
+            retries=1,
+            timeout_override=timeout_s,
         )
 
     async def practice_reset(self) -> Any:

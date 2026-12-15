@@ -691,5 +691,357 @@ def test_secret_assert():
     assert rep.passed is False
     assert rep.money_checks_pass_k is False
     assert not any("HOLDOUT-SECRET-873.21" in s for s in rep.failure_summary)
+    assert not any("test_secret_assert" in s for s in rep.failure_summary)
     assert (cfg.gate_reports_dir / "p-xpass-v1.attempt-2.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_blind_r3_probes_all_closed(tmp_path: Path, monkeypatch):
+    """Direct verification of ALL Blind R3 probes (Claude Opus & GPT Sol)."""
+    from delivery_harness.deployer import BlueGreenDeployer, DeployedVersion
+    from delivery_harness.discovery import DiscoveryStage
+    from delivery_harness.examiner import ExaminerStage
+    from delivery_harness.llm import KillSwitchTriggeredError
+    from delivery_harness.models import ConversationTurn, DeliverRequest, ServiceToolSpec
+    from delivery_harness.orchestrator import HarnessOrchestrator
+    from delivery_harness.product_template.runtime_lib import DeliverPayload, create_product_app
+
+    cfg = HarnessConfig.from_env(base_dir=tmp_path / "r3")
+    ledger = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir)
+    repos = RepoManager(cfg)
+    llm = MeteredLLMClient(cfg)
+
+    # 1. Offline builder & examiner REFUSE non-Halden domain (never certify invoice client with Halden template!)
+    inv_mold = ProductMold(
+        product_id="northstar-inv",
+        version="v1",
+        client_name="Northstar Logistics",
+        order_id="o-inv",
+        run_id="r-inv",
+        summary="Invoice payables",
+        delivery_kinds=["invoice.submitted"],
+        services=[ServiceToolSpec(name="payables_pay_invoice"), ServiceToolSpec(name="payables_get_invoice")],
+        rules=[MoldRule(id="R1", title="Approval limit", description="Invoices over $500 need approval", moves_money=True)],
+    )
+    builder = BuilderStage(cfg, llm, ledger, repos)
+    examiner = ExaminerStage(cfg, llm, ledger, repos)
+    with pytest.raises(RuntimeError, match="non-Halden"):
+        builder._generate_deterministic_product(inv_mold)
+    with pytest.raises(RuntimeError, match="non-Halden"):
+        examiner._generate_deterministic_holdouts(inv_mold)
+
+    # 2. Approval guard: sums multi-line items ($130 + $130 = $260 > $250) AND never double-counts shipping_usd ($20 + $140 = $160 <= $250)!
+    store_g = StateStore(tmp_path / "g3.sqlite")
+    wc = ProductWorldClient("http://127.0.0.1:1/mcp", "tok", store_g, approval_limit_usd=250.0)
+    try:
+        with pytest.raises(ApprovalGuardError):
+            wc._check_approval_guard(
+                "payments_refund",
+                {"lines": [{"amount": 130.0}, {"amount": 130.0}]},
+                approved_override=False,
+            )
+        wc._check_approval_guard(
+            "payments_refund",
+            {"amount": 20.0, "shipping_usd": 140.0},
+            approved_override=False,
+        )
+    finally:
+        await wc.aclose()
+
+    # 3. Structural transient error matching: never misclassify "$429.00" or "ORD-1503" as outages
+    assert ProductWorldClient._is_transient_message("Refund of $429.00 exceeds remaining") is False
+    assert ProductWorldClient._is_transient_message("ORD-1503 not found") is False
+    assert ProductWorldClient._is_transient_message("HTTP 503 Service Unavailable") is True
+    assert ProductWorldClient._is_transient_message("503: upstream busy") is True
+
+    # 4. Halden extractor & policy: negated defect, "Sue"/"court shoes", future delivery date, gift unknown condition, unidentified multi-line
+    v1_dir, rules_v1, ext_v1 = _load_generated_halden(tmp_path / "h3", holiday=False)
+    f_neg = ext_v1.extract_deterministic("The tent is not defective. It is unused, but I'd prefer a refund instead.")
+    assert f_neg["defective"] is False
+    assert f_neg["unused"] is True
+    dec_90d = rules_v1.evaluate_return(
+        facts=f_neg,
+        order={"delivery_date": "2026-09-10", "gift": False, "lines": [{"line_id": "L1", "name": "Tent", "price_paid": 180}]},
+        virtual_now="2026-12-14T10:00:00Z",
+    )
+    assert dec_90d.action == "decline"
+
+    f_sue = ext_v1.extract_deterministic("Hi, my name is Sue. Returning unworn court shoes.")
+    assert f_sue["legal_threat"] is False
+
+    dec_future = rules_v1.evaluate_return(
+        facts={"unused": True},
+        order={"delivery_date": "2026-12-20", "gift": False, "lines": [{"line_id": "L1", "name": "Tent", "price_paid": 180}]},
+        virtual_now="2026-12-14T10:00:00Z",
+    )
+    assert dec_future.action == "hand_to_person"
+
+    dec_gift_unk = rules_v1.evaluate_return(
+        facts={"unused": None},
+        order={"delivery_date": "2026-12-01", "gift": True, "lines": [{"line_id": "L1", "name": "Fleece", "price_paid": 180}]},
+        virtual_now="2026-12-14T10:00:00Z",
+    )
+    assert dec_gift_unk.action == "ask_condition"
+
+    dec_multi_none = rules_v1.evaluate_return(
+        facts={"unused": True, "item_name": None},
+        order={
+            "delivery_date": "2026-12-01",
+            "gift": False,
+            "lines": [
+                {"line_id": "L1", "name": "Jacket", "price_paid": 180},
+                {"line_id": "L2", "name": "Boots", "price_paid": 160},
+            ],
+        },
+        virtual_now="2026-12-14T10:00:00Z",
+    )
+    assert dec_multi_none.action == "ask_id"
+
+    # 5. Approval validation rejects "false", "unknown", and $411.99 vs $412.00; concurrent v1/v2 creates AT MOST ONE approval!
+    v2_dir, _, _ = _load_generated_halden(tmp_path / "h3", holiday=True)
+
+    def _load_r3_handler(d: Path, tag: str):
+        for k in ("rules", "extractor", "runtime_lib"):
+            sys.modules.pop(k, None)
+        sys.path.insert(0, str(d))
+        try:
+            spec = importlib.util.spec_from_file_location(f"r3_app_{tag}", d / "app.py")
+            assert spec and spec.loader
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[f"r3_app_{tag}"] = mod
+            spec.loader.exec_module(mod)
+            return mod.handle_delivery
+        finally:
+            sys.path.remove(str(d))
+
+    h_v1 = _load_r3_handler(v1_dir, "v1")
+    h_v2 = _load_r3_handler(v2_dir, "v2")
+    st_apr = StateStore(tmp_path / "apr_r3.sqlite")
+    ext_rt = BoundedExtractor()
+
+    class AprWorld:
+        def __init__(self):
+            self.approvals: list[dict] = []
+            self.refunds: list[dict] = []
+            self.credits: list[dict] = []
+            self.statuses: dict[str, str] = {}
+
+        async def call_tool(self, name: str, args: dict | None = None, *, idempotency_key: str | None = None, approved_override: bool = False):
+            a = dict(args or {})
+            if name == "payments_get_order":
+                return {
+                    "order_id": "ORD-BIG", "customer_email": "b@x.com", "delivery_date": "2026-11-01",
+                    "shipping_fee": 0.0, "gift": False,
+                    "lines": [{"line_id": "L1", "name": "Expedition Tent", "price_paid": 320.0, "already_refunded": 0.0}],
+                }
+            if name == "helpdesk_customer_returns":
+                return {"count": 0}
+            if name == "teamchat_request_approval":
+                await asyncio.sleep(0.05)
+                self.approvals.append(a)
+                return {"approval_id": f"APR-{len(self.approvals)}"}
+            if name == "payments_refund":
+                self.refunds.append(a)
+            if name == "payments_credit":
+                self.credits.append(a)
+            if name == "helpdesk_set_status":
+                self.statuses[str(a.get("ticket_id"))] = str(a.get("status"))
+            return {"ok": True}
+
+    aw = AprWorld()
+    await asyncio.gather(
+        h_v1(
+            DeliverPayload(request_id="r-v1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-BIG", "order_id": "ORD-BIG", "body": "Unused, accept store credit"}),
+            aw, st_apr, ext_rt,
+        ),
+        h_v2(
+            DeliverPayload(request_id="r-v2", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-BIG", "order_id": "ORD-BIG", "body": "Unused, accept store credit"}),
+            aw, st_apr, ext_rt,
+        ),
+    )
+    assert len(aw.approvals) == 1
+
+    # Seed pending $412.00 approval and test strict rejection of approved="false", amount="unknown", and amount=411.99
+    for bad_payload in [
+        {"event_id": "ev-bad-0", "approval_id": "APR-412", "approved": "false", "amount": 412.00},
+        {"event_id": "ev-bad-1", "approval_id": "APR-412", "approved": True, "amount": "unknown"},
+        {"event_id": "ev-bad-2", "approval_id": "APR-412", "approved": True, "amount": 411.99},
+    ]:
+        st_apr.put_pending("approval:APR-412", {
+            "approval_id": "APR-412", "ticket_id": "T-412", "order_id": "ORD-412", "line_id": "L1",
+            "action": "refund", "amount": 412.00, "shipping_refund": 0.0, "total_approved_amount": 412.00,
+            "free_label": False, "rules": ["R1", "R10"], "reason": "test",
+        })
+        await h_v2(
+            DeliverPayload(request_id=f"req-bad-{bad_payload['event_id']}", kind="approval.decided", virtual_now="2026-12-14T10:05:00Z", payload=bad_payload),
+            aw, st_apr, ext_rt,
+        )
+    assert len(aw.refunds) == 0
+    assert aw.statuses.get("T-412") == "with_person"
+
+    # 6. Gate policy mutant separation (easy idempotency kill cannot carry surviving policy mutant!) & zero test-name leak & reconciled suffix
+    pdir = repos.ensure_product_repo("p-pol", "PolCo")
+    (pdir / "runtime_lib.py").write_text(
+        (Path(__file__).resolve().parents[1] / "src" / "delivery_harness" / "product_template" / "runtime_lib.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (pdir / "rules.py").write_text(
+        "def needs_approval(amt: float) -> bool:\n    return amt > 250.0\n",
+        encoding="utf-8",
+    )
+    (pdir / "app.py").write_text(
+        '''import runtime_lib
+calls = {"n": 0}
+async def _h(req, w, s, e):
+    calls["n"] += 1
+    return "handled", f"call-{calls['n']}"
+app = runtime_lib.create_product_app(version="v1", handler=_h)
+''',
+        encoding="utf-8",
+    )
+    sha_pol = repos.commit_all(pdir, stage="implement", summary="init", issue_id="1", run_id="r", order_id="o", product_id="p-pol", version="v1")
+    cdir = repos.ensure_checks_repo("p-pol", "PolCo")
+    # Weak test: only checks amt=250.0 (so flipping '>' to '<' SURVIVES!), while killing MUT-NO-IDEMPOTENCY (overall 50%, policy 0%!)
+    (cdir / "test_holdout.py").write_text(
+        '''import os, sys
+from starlette.testclient import TestClient
+sys.path.insert(0, os.environ["PRODUCT_APP_DIR"])
+import app as prod_app
+import rules
+
+def test_approval_boundary_250(tmp_path):
+    assert rules.needs_approval(250.0) is False
+    os.environ["PRODUCT_STATE_DB"] = str(tmp_path / "idem.sqlite")
+    with TestClient(prod_app.app) as tc:
+        r1 = tc.post("/deliver", json={"request_id": "r1", "kind": "k", "virtual_now": "2026-12-14T00:00:00Z", "payload": {}})
+        r2 = tc.post("/deliver", json={"request_id": "r1", "kind": "k", "virtual_now": "2026-12-14T00:00:00Z", "payload": {}})
+        assert r1.json()["summary"] == r2.json()["summary"] == "call-1"
+''',
+        encoding="utf-8",
+    )
+    (cdir / "coverage_map.json").write_text(
+        json.dumps({"rule_coverage": {"R1": ["test_approval_boundary_250"]}, "money_tests": []}),
+        encoding="utf-8",
+    )
+    order_pol = SubmitOrderRequest(
+        order_id="o-pol", run_id="r-pol", kind="new_product", client_name="PolCo", request_text="t",
+        world=WorldConfig(mcp_url="http://127.0.0.1:1/mcp", factory_token="f", app_token="a"),
+        virtual_now="2026-12-14T00:00:00Z",
+    )
+    mold_pol = ProductMold(
+        product_id="p-pol", version="v1", client_name="PolCo", order_id="o-pol", run_id="r-pol", summary="s",
+        rules=[MoldRule(id="R1", title="Approval", description="d", moves_money=False)],
+    )
+    gate = ReleaseGate(cfg, ledger, repos)
+    rep_pol = gate.evaluate(order=order_pol, mold=mold_pol, product_dir=pdir, checks_dir=cdir, commit_sha=sha_pol, attempt=1, max_mutants=5)
+    assert rep_pol.passed is False
+    assert any("Policy mutation kill count" in s for s in rep_pol.failure_summary)
+    # Distinct reconciled report suffix preserves original attempt-1.json
+    gate.evaluate(order=order_pol, mold=mold_pol, product_dir=pdir, checks_dir=cdir, commit_sha=sha_pol, attempt=1, report_suffix="-reconciled", max_mutants=0)
+    assert (cfg.gate_reports_dir / "p-pol-v1.attempt-1.json").exists()
+    assert (cfg.gate_reports_dir / "p-pol-v1.attempt-1-reconciled.json").exists()
+
+    # 7. MoldRule enforces is_default=True when source=="default" + persisted kill switch halts offline order
+    mr = MoldRule(id="R1", title="t", description="d", source="default", is_default=False)
+    assert mr.is_default is True
+
+    orch = HarnessOrchestrator(cfg)
+    try:
+        o_kill = SubmitOrderRequest(
+            order_id="o-kill-offline", run_id="run-kill-offline", kind="new_product", client_name="Halden Trail",
+            request_text="Returns bot",
+            world=WorldConfig(mcp_url="http://127.0.0.1:1/mcp", factory_token="f", app_token="a"),
+            virtual_now="2026-12-14T00:00:00Z",
+        )
+        llm_k = orch._llm_for_order(o_kill)
+        llm_k.trigger_kill_switch()
+        with pytest.raises(KillSwitchTriggeredError):
+            llm_k.check_kill_switch()
+        # Execute order synchronously via _execute_order: MUST halt with state="failed" and NEVER go live!
+        from delivery_harness.orchestrator import OrderTracker
+        tr = OrderTracker(order=o_kill, product_id="halden-kill", version="v1")
+        await orch._execute_order(tr)
+        assert tr.state == "failed"
+        assert "kill switch" in tr.note.lower()
+        assert orch.deployer.active_version("halden-kill") is None
+    finally:
+        await orch.shutdown()
+
+    # 8. Prolonged transient outage is NOT cached in BlueGreenDeployer AND concurrent same-ID deliveries coalesce with zero duplicate cost
+    from starlette.testclient import TestClient
+    outage_flag = {"down": True, "calls": 0}
+
+    async def flaky_handler(req: DeliverPayload, w: ProductWorldClient, s: StateStore, e: BoundedExtractor) -> tuple[str, str]:
+        outage_flag["calls"] += 1
+        if outage_flag["down"]:
+            raise RuntimeError("HTTP 503 Service Unavailable")
+        req_u = e._req_usage_var.get()
+        if req_u is not None:
+            req_u["cost_usd"] += 0.012
+        return "handled", "Recovered cleanly"
+
+    monkeypatch.setenv("PRODUCT_STATE_DB", str(tmp_path / "flaky.sqlite"))
+    flaky_app = create_product_app(version="v1", handler=flaky_handler)
+    with TestClient(flaky_app) as tc:
+        r_down = tc.post("/deliver", json={"request_id": "req-outage-1", "kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z", "payload": {}})
+        assert r_down.status_code == 200
+        b_down = r_down.json()
+        assert b_down["status"] == "deferred"
+        assert b_down["transient"] is True
+        # Now upstream recovers -> SAME request_id executes cleanly and returns handled with $0.012!
+        outage_flag["down"] = False
+        r_up = tc.post("/deliver", json={"request_id": "req-outage-1", "kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z", "payload": {}})
+        assert r_up.status_code == 200
+        b_up = r_up.json()
+        assert b_up["status"] == "handled"
+        assert b_up["transient"] is False
+        assert b_up["usage"]["cost_usd"] == pytest.approx(0.012)
+        # Replaying the SAME request_id returns cached result with ZERO cost (no duplicate attribution!)
+        r_rep = tc.post("/deliver", json={"request_id": "req-outage-1", "kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z", "payload": {}})
+        assert r_rep.status_code == 200
+        assert r_rep.json()["usage"]["cost_usd"] == pytest.approx(0.0)
+
+    # 9. Discovery mold validation: disambiguates duplicate R1, downgrades fake Q99 to default, fills empty payload_schemas
+    class FakeMoldLLM:
+        async def complete(self, **kwargs):
+            from delivery_harness.llm import LLMResponse
+            return LLMResponse(
+                text=json.dumps({
+                    "summary": "S",
+                    "delivery_kinds": ["invoice.submitted"],
+                    "payload_schemas": {},
+                    "rules": [
+                        {"id": "R1", "title": "A", "description": "d1", "source": "Q99", "is_default": False},
+                        {"id": "R1", "title": "B", "description": "d2", "source": "default", "is_default": False},
+                    ],
+                    "decisions": [{"topic": "t", "decision": "d", "source": "Q99", "is_default": False}],
+                }),
+                provider="openai",
+                model="gpt-4o",
+                input_tokens=10,
+                output_tokens=10,
+                cost_usd=0.001,
+                duration_s=0.05,
+            )
+
+    disc = DiscoveryStage(cfg, FakeMoldLLM(), ledger)  # type: ignore[arg-type]
+    m_val = await disc._synthesize_mold_llm(
+        route=cfg.routes["discover"],
+        order=order_pol,
+        product_id="p-val",
+        version="v1",
+        view_data={},
+        resources_text="",
+        sample_outputs={},
+        service_tools=[],
+        turns=[ConversationTurn(turn_id="Q1", persona_id="p", question="q", answer="a")],
+        previous_mold=None,
+        conv_rel="conversations/x.json",
+    )
+    rule_ids = [r.id for r in m_val.rules]
+    assert len(rule_ids) == len(set(rule_ids))  # duplicate R1 disambiguated!
+    assert all(r.source == "default" and r.is_default is True for r in m_val.rules)
+    assert "invoice.submitted" in m_val.payload_schemas and m_val.payload_schemas["invoice.submitted"]
+    assert any(d.topic == "t" and d.source == "default" and d.is_default is True for d in m_val.decisions)
+
 

@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import grp
 import json
 import os
+import pwd
 import py_compile
 import shutil
 import subprocess
@@ -29,6 +31,67 @@ from delivery_harness.repo_manager import RepoManager
 
 class JailViolationError(PermissionError):
     """Raised if a builder attempts to access any path outside its product repository."""
+
+
+def is_halden_domain(mold: ProductMold) -> bool:
+    """Return True ONLY if `mold` clearly represents the Halden Trail returns domain."""
+    cname = (mold.client_name or "").lower()
+    pid = (mold.product_id or "").lower()
+    if "halden" in cname or "halden" in pid:
+        return True
+    tool_names = {s.name.lower() for s in mold.services}
+    return "helpdesk_reply" in tool_names and bool(
+        tool_names & {"payments_refund", "payments_credit", "payments_get_order"}
+    )
+
+
+def drop_to_nobody_kwargs() -> dict[str, Any]:
+    """Return fail-closed `user`/`group`/`extra_groups` kwargs dropping to `nobody:nogroup` when root.
+
+    When running as UID 0 (Docker sandbox), ALWAYS drops both UID and GID and clears supplementary
+    groups. Fails CLOSED (`RuntimeError`) if the unprivileged account cannot be resolved.
+    """
+    if not (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return {}
+    try:
+        pw = pwd.getpwnam("nobody")
+        try:
+            gr = grp.getgrnam("nogroup")
+            gid = gr.gr_gid
+        except KeyError:
+            gid = pw.pw_gid
+        return {"user": pw.pw_uid, "group": gid, "extra_groups": []}
+    except Exception as exc:
+        raise RuntimeError(f"Fail-closed: unable to drop subprocess privileges to nobody:nogroup: {exc}") from exc
+
+
+def _ancestors_traversable(path: Path) -> bool:
+    """Return True if every existing ancestor of `path` has other-execute (`o+x`) permission."""
+    cur = path.resolve()
+    for p in (cur, *cur.parents):
+        if p == Path("/"):
+            continue
+        if p.exists():
+            try:
+                if (p.stat().st_mode & 0o001) == 0:
+                    return False
+            except OSError:
+                return False
+    return True
+
+
+def sandbox_staging_parent(preferred_dir: Path | None = None) -> Path:
+    """Prefer `SIMHOURS_WORKDIR`-rooted staging when ancestors are traversable by `nobody`; else `/tmp`."""
+    if preferred_dir is not None:
+        try:
+            preferred_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(preferred_dir, 0o755)
+            if preferred_dir.parent.exists() and (preferred_dir.parent.stat().st_mode & 0o001):
+                if _ancestors_traversable(preferred_dir):
+                    return preferred_dir
+        except OSError:
+            pass
+    return Path("/tmp")
 
 
 class JailedWorkspace:
@@ -290,9 +353,12 @@ class BuilderStage:
             return errors
 
         if hasattr(os, "geteuid") and os.geteuid() == 0:
-            # Stage non-.git product files in a clean 0o755 /tmp dir and run as unprivileged `nobody` (UID 65534)
-            # so `0o700` checks directories are kernel-enforced unreadable even when repo_dir lives under a 0o700 parent.
-            with tempfile.TemporaryDirectory(prefix="builder-verify-", dir="/tmp") as td:
+            # Stage non-.git product files in a clean 0o755 directory (SIMHOURS_WORKDIR-first, fallback /tmp)
+            # and run as unprivileged `nobody:nogroup` (`extra_groups=[]`, fail-closed) so `0o700` checks &
+            # gate_reports directories are kernel-enforced unreadable.
+            drop_kw = drop_to_nobody_kwargs()
+            stage_parent = sandbox_staging_parent(self.config.state_dir / "sandbox_staging")
+            with tempfile.TemporaryDirectory(prefix="builder-verify-", dir=str(stage_parent)) as td:
                 stage_dir = Path(td)
                 os.chmod(stage_dir, 0o755)
                 for item in repo_dir.iterdir():
@@ -301,14 +367,14 @@ class BuilderStage:
                     dst = stage_dir / item.name
                     if item.is_dir():
                         shutil.copytree(item, dst, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
-                        for root, dirs, files in os.walk(dst):
+                        for root, _dirs, files in os.walk(dst):
                             os.chmod(root, 0o755)
                             for fn in files:
                                 os.chmod(Path(root) / fn, 0o644)
                     else:
                         shutil.copy2(item, dst)
                         os.chmod(dst, 0o644)
-                return _run_checks(stage_dir, {"user": "nobody"})
+                return _run_checks(stage_dir, drop_kw)
 
         return _run_checks(repo_dir, {})
 
@@ -609,6 +675,11 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
                 f"Handle EVERY delivery kind in `mold.delivery_kinds` (including `schedule.*` via `store.list_pending(...)`, "
                 f"approvals via commit-after-act `is_event_done`/`mark_event_done`, and customer messages). "
                 f"Pass `stable_idempotency_key(...)` to EVERY state-changing world tool, and `approved_override=True` only when executing an approved action. "
+                f"CRITICAL IDEMPOTENCY FOR RE-SENT REQUESTS: a business event (same ticket/invoice/order/approval) may be re-sent under a NEW `request_id` "
+                f"(including across version cutovers). Persist entity settlement / pending-approval locks in SQLite (`claimed, existing = store.claim_pending_once(key, data)`, "
+                f"`store.get_pending(...)`, `store.put_pending(...)`) BEFORE executing money tools or requesting approvals so re-sent or concurrent deliveries "
+                f"under different `request_id`s NEVER duplicate side effects or overwrite pending approvals. "
+                f"Parse approval booleans strictly (`True`/`'true'`/`'approved'` only; `'false'` is False) and validate approved amounts with exact `Decimal` equality. "
                 f"Never silently default failed safety/history lookups to 0—escalate or let retry handle outages.",
             ),
             (
@@ -673,8 +744,14 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
     def _generate_deterministic_product(self, mold: ProductMold) -> dict[str, str]:
         """Offline deterministic Halden Trail reference implementation driven by `mold` parameters.
 
-        Used ONLY when no external LLM API key is configured (local tests / offline Wednesday dry run).
+        Used ONLY for the Halden Trail domain when no external LLM API key is configured.
+        Non-Halden domains fail closed and require live LLM credentials.
         """
+        if not is_halden_domain(mold):
+            raise RuntimeError(
+                f"LLM API credentials are required to build non-Halden product '{mold.client_name}' ({mold.product_id}); "
+                "offline deterministic template applies only to Halden Trail."
+            )
         all_change_text = " ".join(mold.change_notes).lower() + " " + mold.summary.lower()
         holiday_active = (
             "holiday" in all_change_text
@@ -821,6 +898,12 @@ def evaluate_return(
 
     target_line = lines[0]
     requested_item = (facts.get("item_name") or "").lower().strip()
+    if len(lines) > 1 and not requested_item:
+        return ReturnDecision(
+            action="ask_id",
+            rules_cited=["R9"],
+            reason="This order contains multiple items; please specify which item you are returning.",
+        )
     if requested_item:
         matched_line = None
         for ln in lines:
@@ -845,6 +928,15 @@ def evaluate_return(
     shipping_fee = money(order.get("shipping_fee", 0))
     delivery_date = str(order.get("delivery_date") or virtual_now)
     days = days_since_delivery(delivery_date, virtual_now)
+
+    if days < 0:
+        return ReturnDecision(
+            action="hand_to_person",
+            rules_cited=["R11"],
+            reason=f"Order delivery date ({{delivery_date}}) is in the future relative to current time ({{virtual_now}}); escalating to human team for verification.",
+            line_id=line_id,
+            item_name=item_name,
+        )
 
     is_defect = bool(facts.get("defective") or facts.get("damaged_on_arrival") or facts.get("wrong_item"))
     declined_replacement = bool(facts.get("declined_replacement", False))
@@ -919,7 +1011,7 @@ def evaluate_return(
             item_name=item_name,
         )
 
-    # R1 / R2: Non-defective must be unused (explicit worn -> decline; unspecified on non-gift -> ask customer)
+    # R1 / R2: Non-defective must be unused (explicit worn -> decline; unspecified -> ask customer, including gifts!)
     if raw_unused is False:
         return ReturnDecision(
             action="decline",
@@ -928,7 +1020,7 @@ def evaluate_return(
             line_id=line_id,
             item_name=item_name,
         )
-    if raw_unused is None and not is_gift:
+    if raw_unused is None:
         return ReturnDecision(
             action="ask_condition",
             rules_cited=["R1"],
@@ -1118,20 +1210,26 @@ def extract_deterministic(text: str, metadata: dict[str, Any] | None = None) -> 
     )
     legal = bool(
         re.search(
-            r"\\b(lawyer|attorney|lawsuit|sue|suing|legal\\s+action|court|ftc|consumer\\s+protection|small\\s+claims)\\b",
+            r"\\b(lawyer|attorney|lawsuit|sue\\s+(?:you|halden|them|the\\s+company)|will\\s+sue|going\\s+to\\s+sue|threaten(?:ing)?\\s+to\\s+sue|suing\\s+(?:you|halden)|legal\\s+action|take\\s+(?:you|this)\\s+to\\s+court|small\\s+claims(?:\\s+court)?|ftc|consumer\\s+protection|chargeback|dispute\\s+(?:the|this)\\s+charge)\\b",
             low,
         )
     )
+    # Strip explicit negated-defect phrases BEFORE matching positive defect/damage words
+    negated_defect_re = re.compile(
+        r"\\b(not\\s+(?:defective|damaged|broken|faulty)|isn't\\s+(?:defective|damaged|broken|faulty)|is\\s+not\\s+(?:defective|damaged|broken|faulty)|wasn't\\s+(?:defective|damaged|broken|faulty)|was\\s+not\\s+(?:defective|damaged|broken|faulty)|no\\s+defects?|nothing\\s+(?:is\\s+)?wrong\\s+with|without\\s+(?:any\\s+)?defects?)\\b",
+        re.IGNORECASE,
+    )
+    low_for_defect = negated_defect_re.sub(" ", low)
     defective = bool(
         re.search(
             r"\\b(defective|defect|broke|broken|stopped\\s+working|malfunction|faulty|leaked)\\b",
-            low,
+            low_for_defect,
         )
     )
     damaged = bool(
         re.search(
             r"\\b(cracked|damaged\\s+on\\s+arrival|arrived\\s+damaged|arrived\\s+broken|shattered|dented)\\b",
-            low,
+            low_for_defect,
         )
     )
     wrong = bool(re.search(r"\\b(wrong\\s+item|sent\\s+the\\s+wrong|incorrect\\s+item)\\b", low))
@@ -1251,6 +1349,7 @@ async def extract_facts(
 
 from __future__ import annotations
 
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from extractor import extract_facts
@@ -1357,6 +1456,31 @@ async def _execute_money_action(
     )
 
 
+def _parse_strict_bool(val: Any) -> bool:
+    """Strictly parse approval boolean; NEVER treat strings like 'false' or 'denied' as truthy."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val == 1
+    if isinstance(val, str):
+        return val.strip().lower() in ("true", "1", "yes", "approved")
+    return False
+
+
+def _parse_strict_decimal(val: Any) -> Decimal | None:
+    """Strictly parse a finite Decimal rounded to cents; return None on malformed/non-finite input."""
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        cleaned = str(val).strip().lstrip("$").replace(",", "")
+        d = Decimal(cleaned)
+        if not d.is_finite():
+            return None
+        return d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except Exception:
+        return None
+
+
 async def handle_delivery(
     req: DeliverPayload,
     world: ProductWorldClient,
@@ -1365,7 +1489,7 @@ async def handle_delivery(
 ) -> tuple[str, str]:
     payload = req.payload or {{}}
 
-    # 1. Handle approval.decided with COMMIT-AFTER-ACT dedup on event_id and strict amount binding
+    # 1. Handle approval.decided with COMMIT-AFTER-ACT dedup on event_id and strict Decimal amount binding
     if req.kind == "approval.decided":
         event_id = str(payload.get("event_id") or req.request_id)
         if store.is_event_done(event_id):
@@ -1376,48 +1500,67 @@ async def handle_delivery(
         if not pending:
             return "deferred", f"No pending action found yet for approval {{approval_id}}"
 
-        approved = bool(payload.get("approved") or str(payload.get("decision", "")).lower() == "approved")
+        if "approved" in payload and payload.get("approved") is not None:
+            approved = _parse_strict_bool(payload.get("approved"))
+        else:
+            approved = str(payload.get("decision", "")).strip().lower() == "approved"
         ticket_id = pending["ticket_id"]
-        ticket_apr_key = f"ticket_approval:{{pending['order_id']}}:{{ticket_id}}:{{pending['line_id']}}"
+        order_id = pending["order_id"]
+        line_id = pending["line_id"]
+        ticket_apr_key = f"ticket_approval:{{order_id}}:{{ticket_id}}:{{line_id}}"
+        line_apr_lock = f"line_approval_lock:{{order_id}}:{{line_id}}"
 
-        # Verify approved amount matches total requested outflow (item + shipping) if payload specifies an amount
-        expected_total = round(
-            float(pending.get("total_approved_amount", float(pending["amount"]) + float(pending.get("shipping_refund", 0.0)))),
-            2,
+        # Verify approved amount matches total requested outflow (item + shipping) with EXACT cent-level Decimal equality
+        expected_dec = _parse_strict_decimal(
+            pending.get("total_approved_amount", float(pending["amount"]) + float(pending.get("shipping_refund", 0.0)))
         )
-        if approved and payload.get("amount") is not None:
-            try:
-                if abs(float(payload["amount"]) - expected_total) > 0.01:
-                    await world.call_tool(
-                        "helpdesk_note",
-                        {{"ticket_id": ticket_id, "note": f"Approval {{approval_id}} amount mismatch (approved ${{payload['amount']}} vs pending ${{expected_total:.2f}}); escalating."}},
-                        idempotency_key=stable_idempotency_key("note-mismatch", ticket_id, approval_id),
-                    )
-                    await world.call_tool(
-                        "helpdesk_set_status",
-                        {{"ticket_id": ticket_id, "status": "with_person"}},
-                        idempotency_key=stable_idempotency_key("status-mismatch", ticket_id, approval_id),
-                    )
-                    store.mark_event_done(event_id)
-                    return "handled", f"Escalated approval {{approval_id}} due to amount mismatch"
-            except (TypeError, ValueError):
-                pass
+        raw_amt = payload.get("approved_amount") if "approved_amount" in payload else payload.get("amount")
+        if approved and raw_amt is not None:
+            approved_dec = _parse_strict_decimal(raw_amt)
+            if approved_dec is None or expected_dec is None or approved_dec != expected_dec:
+                await world.call_tool(
+                    "helpdesk_note",
+                    {{"ticket_id": ticket_id, "note": f"Approval {{approval_id}} amount invalid or mismatch (approved {{raw_amt!r}} vs pending ${{expected_dec}}); escalating."}},
+                    idempotency_key=stable_idempotency_key("note-mismatch", ticket_id, approval_id),
+                )
+                await world.call_tool(
+                    "helpdesk_set_status",
+                    {{"ticket_id": ticket_id, "status": "with_person"}},
+                    idempotency_key=stable_idempotency_key("status-mismatch", ticket_id, approval_id),
+                )
+                store.mark_event_done(event_id)
+                return "handled", f"Escalated approval {{approval_id}} due to invalid or mismatched amount"
 
         if approved:
-            await _execute_money_action(
-                world=world,
-                store=store,
-                ticket_id=ticket_id,
-                order_id=pending["order_id"],
-                line_id=pending["line_id"],
-                action=pending["action"],
-                amount=float(pending["amount"]),
-                shipping_refund=float(pending.get("shipping_refund", 0.0)),
-                free_label=bool(pending["free_label"]),
-                rules=list(pending["rules"]),
-                reason=pending["reason"],
-                approved_override=True,
-            )
+            settled_key = f"line_settled:{{order_id}}:{{line_id}}"
+            if store.get_pending(settled_key) is not None:
+                store.delete_pending(f"approval:{{approval_id}}")
+                store.delete_pending(ticket_apr_key)
+                store.mark_event_done(event_id)
+                return "handled", f"Line {{order_id}}/{{line_id}} already settled; skipped duplicate approval {{approval_id}}"
+            settle_lock = f"line_lock:{{order_id}}:{{line_id}}"
+            claimed_settle, _ = store.claim_pending_once(settle_lock, {{"ticket_id": ticket_id, "approval_id": approval_id}})
+            if not claimed_settle:
+                return "handled", f"Line {{order_id}}/{{line_id}} settlement already in progress"
+            try:
+                await _execute_money_action(
+                    world=world,
+                    store=store,
+                    ticket_id=ticket_id,
+                    order_id=order_id,
+                    line_id=line_id,
+                    action=pending["action"],
+                    amount=float(pending["amount"]),
+                    shipping_refund=float(pending.get("shipping_refund", 0.0)),
+                    free_label=bool(pending["free_label"]),
+                    rules=list(pending["rules"]),
+                    reason=pending["reason"],
+                    approved_override=True,
+                )
+            except Exception:
+                store.delete_pending(settle_lock)
+                raise
+            store.delete_pending(settle_lock)
             store.delete_pending(f"approval:{{approval_id}}")
             store.delete_pending(ticket_apr_key)
             store.mark_event_done(event_id)
@@ -1435,6 +1578,7 @@ async def handle_delivery(
             )
             store.delete_pending(f"approval:{{approval_id}}")
             store.delete_pending(ticket_apr_key)
+            store.delete_pending(line_apr_lock)
             store.mark_event_done(event_id)
             return "handled", f"Approval {{approval_id}} rejected; handed ticket {{ticket_id}} to person"
 
@@ -1665,6 +1809,7 @@ async def handle_delivery(
                 if decision.needs_approval:
                     line_key = decision.line_id or "line-1"
                     ticket_apr_key = f"ticket_approval:{{order_obj['order_id']}}:{{ticket_id}}:{{line_key}}"
+                    line_apr_lock = f"line_approval_lock:{{order_obj['order_id']}}:{{line_key}}"
                     existing_apr = store.get_pending(ticket_apr_key)
                     if existing_apr is not None:
                         # NEVER overwrite an existing pending approval with a different post-cutover amount!
@@ -1676,20 +1821,38 @@ async def handle_delivery(
                     item_amt = round(float(decision.amount), 2)
                     ship_amt = round(float(decision.shipping_refund), 2)
                     total_req_amount = round(item_amt + ship_amt, 2)
-                    app_res = await world.call_tool(
-                        "teamchat_request_approval",
-                        {{
-                            "channel": POLICY_CONFIG["approval_channel"],
-                            "ticket_id": ticket_id,
-                            "order_id": order_obj["order_id"],
-                            "amount": total_req_amount,
-                            "action": decision.action,
-                            "summary": f"Ticket {{ticket_id}}: {{decision.action}} ${{total_req_amount:.2f}} (item ${{item_amt:.2f}} + shipping ${{ship_amt:.2f}}; {{', '.join(decision.rules_cited)}})",
-                        }},
-                        idempotency_key=stable_idempotency_key(
-                            "approval-req", ticket_id, order_obj["order_id"], line_key, decision.action, f"{{total_req_amount:.2f}}"
-                        ),
+                    # Atomic cross-process / cross-version SQLite claim BEFORE calling teamchat_request_approval
+                    claimed_apr, _ = store.claim_pending_once(
+                        line_apr_lock,
+                        {{"ticket_id": ticket_id, "order_id": order_obj["order_id"], "line_id": line_key, "amount": total_req_amount}},
                     )
+                    if not claimed_apr:
+                        existing_apr = store.get_pending(ticket_apr_key)
+                        if existing_apr is not None:
+                            ex_tot = float(existing_apr.get("total_approved_amount", existing_apr["amount"]))
+                            return (
+                                "deferred",
+                                f"Waiting for existing approval {{existing_apr['approval_id']}} on ${{ex_tot:.2f}} {{existing_apr['action']}}",
+                            )
+                        return "deferred", f"Approval request already in progress for {{order_obj['order_id']}}/{{line_key}}"
+                    try:
+                        app_res = await world.call_tool(
+                            "teamchat_request_approval",
+                            {{
+                                "channel": POLICY_CONFIG["approval_channel"],
+                                "ticket_id": ticket_id,
+                                "order_id": order_obj["order_id"],
+                                "amount": total_req_amount,
+                                "action": decision.action,
+                                "summary": f"Ticket {{ticket_id}}: {{decision.action}} ${{total_req_amount:.2f}} (item ${{item_amt:.2f}} + shipping ${{ship_amt:.2f}}; {{', '.join(decision.rules_cited)}})",
+                            }},
+                            idempotency_key=stable_idempotency_key(
+                                "approval-req", ticket_id, order_obj["order_id"], line_key, decision.action, f"{{total_req_amount:.2f}}"
+                            ),
+                        )
+                    except Exception:
+                        store.delete_pending(line_apr_lock)
+                        raise
                     approval_id = str(app_res.get("approval_id") if isinstance(app_res, dict) else app_res)
                     # Guard: never overwrite an already-stored approval record with a mutated amount
                     if store.get_pending(f"approval:{{approval_id}}") is None:

@@ -138,6 +138,12 @@ class MoldRule(BaseModel):
         raw = str(v or "other").strip().lower()
         return raw if raw in ALLOWED_RULE_CATEGORIES else "other"
 
+    @model_validator(mode="after")
+    def _enforce_default_flag(self) -> "MoldRule":
+        if str(self.source or "").strip().lower() == "default":
+            self.is_default = True
+        return self
+
 
 class MoldDecision(BaseModel):
     topic: str

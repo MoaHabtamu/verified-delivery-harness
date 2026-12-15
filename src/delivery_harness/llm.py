@@ -409,6 +409,12 @@ class MeteredLLMClient:
         self.killed = True
         self._budget_ledger.trigger_kill_switch()
 
+    def check_kill_switch(self) -> None:
+        """Raise KillSwitchTriggeredError if the in-memory or persisted run kill switch is active."""
+        if self.killed or self._budget_ledger.is_killed():
+            self.killed = True
+            raise KillSwitchTriggeredError("Run kill switch is active")
+
     def remaining_budget_usd(self) -> float:
         cap, spent, reserved = self._budget_ledger.snapshot()
         self.spent_usd = spent
