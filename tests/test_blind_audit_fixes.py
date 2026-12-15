@@ -1882,5 +1882,190 @@ async def test_blind_r6_probes_all_closed(tmp_path: Path, monkeypatch):
     assert llm_to.spent_usd > 0.0
 
 
+@pytest.mark.asyncio
+async def test_blind_r7_probes_all_closed(tmp_path: Path, monkeypatch):
+    """Direct verification of ALL Blind R7 probes (Opus, Sol, and Neon)."""
+    from delivery_harness.builder import is_halden_domain
+    from delivery_harness.discovery import DiscoveryStage, _extract_personas
+    from delivery_harness.llm import SharedBudgetLedger
+    from delivery_harness.models import ConversationTurn, ServiceToolSpec
+    from delivery_harness.product_template.runtime_lib import DeliverPayload
+
+    cfg = HarnessConfig.from_env(base_dir=tmp_path / "r7")
+    ledger = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir)
+
+    # 1. R11 escalation voids pending approval & open_dispute blocks payout; concurrent defective lines
+    #    refund shipping strictly ONCE; rejected approval pins ticket_decision; exact-name multi-line
+    #    disambiguation handles shared words ("Rain jacket" vs "Fleece jacket"); E3 & E4 follow-ups work!
+    v1_dir, _, _ = _load_generated_halden(tmp_path / "h7_v1", holiday=False)
+    for k in ("rules", "extractor", "runtime_lib"):
+        sys.modules.pop(k, None)
+    sys.path.insert(0, str(v1_dir))
+    try:
+        spec = importlib.util.spec_from_file_location("r7_app_v1", v1_dir / "app.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["r7_app_v1"] = mod
+        spec.loader.exec_module(mod)
+        h_v1 = mod.handle_delivery
+    finally:
+        sys.path.remove(str(v1_dir))
+
+    st7 = StateStore(tmp_path / "r7_halden.sqlite")
+    ext_rt = BoundedExtractor()
+
+    class R7World:
+        def __init__(self):
+            self.dispute_e2 = False
+            self.refunds: list[dict] = []
+            self.credits: list[dict] = []
+            self.replacements: list[dict] = []
+            self.approvals: list[dict] = []
+            self.statuses: dict[str, str] = {}
+
+        async def call_tool(self, name: str, args: dict | None = None, *, idempotency_key: str | None = None, approved_override: bool = False):
+            a = dict(args or {})
+            if name == "payments_get_order":
+                oid = a.get("order_id")
+                if oid == "ORD-E2-DISP":
+                    return {"order_id": oid, "customer_email": "e2@x.com", "delivery_date": "2026-12-01", "shipping_fee": 0.0, "gift": False, "open_dispute": self.dispute_e2, "lines": [{"line_id": "L1", "name": "Tent", "price_paid": 420.0}]}
+                if oid == "ORD-CONC-SHIP":
+                    return {
+                        "order_id": oid, "customer_email": "cs@x.com", "delivery_date": "2026-12-01", "shipping_fee": 6.95, "gift": False,
+                        "lines": [{"line_id": "L1", "name": "Stove", "price_paid": 60.0}, {"line_id": "L2", "name": "Lantern", "price_paid": 50.0}],
+                    }
+                if oid == "ORD-2JACKET":
+                    return {
+                        "order_id": oid, "customer_email": "j@x.com", "delivery_date": "2026-12-01", "shipping_fee": 0.0, "gift": False,
+                        "lines": [{"line_id": "L1", "name": "Rain jacket", "price_paid": 100.0}, {"line_id": "L2", "name": "Fleece jacket", "price_paid": 90.0}],
+                    }
+                if oid == "ORD-E4-FU":
+                    return {"order_id": oid, "customer_email": "e4@x.com", "delivery_date": "2026-12-10", "shipping_fee": 6.95, "gift": False, "lines": [{"line_id": "L1", "name": "Headlamp", "price_paid": 45.0}]}
+                if oid == "ORD-E3-FU":
+                    return {"order_id": oid, "customer_email": "e3@x.com", "delivery_date": "2026-10-20", "shipping_fee": 0.0, "gift": False, "lines": [{"line_id": "L1", "name": "Boots", "price_paid": 160.0}]}
+                if oid == "ORD-REJ":
+                    return {"order_id": oid, "customer_email": "r@x.com", "delivery_date": "2026-12-01", "shipping_fee": 0.0, "gift": False, "lines": [{"line_id": "L1", "name": "Tent", "price_paid": 420.0}]}
+            if name == "helpdesk_customer_returns":
+                return {"count": 0}
+            if name == "payments_replacement":
+                if a.get("order_id") == "ORD-CONC-SHIP":
+                    return {"out_of_stock": True}
+                self.replacements.append(a)
+                return {"ok": True, "out_of_stock": False}
+            if name == "payments_refund":
+                await asyncio.sleep(0.05)
+                self.refunds.append(a)
+                return {"ok": True}
+            if name == "payments_credit":
+                self.credits.append(a)
+                return {"ok": True}
+            if name == "teamchat_request_approval":
+                aid = f"APR-{len(self.approvals) + 1}"
+                self.approvals.append({**a, "approval_id": aid})
+                return {"approval_id": aid}
+            if name == "helpdesk_set_status":
+                self.statuses[str(a.get("ticket_id"))] = str(a.get("status"))
+            return {"ok": True}
+
+    rw7 = R7World()
+    # 1a. Pending $412 approval -> open_dispute + ticket.updated -> approval.decided MUST NOT pay $412!
+    s_a1, _ = await h_v1(DeliverPayload(request_id="r-d1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-DISP-APR", "order_id": "ORD-E2-DISP", "body": "Unused tent refund"}), rw7, st7, ext_rt)
+    assert s_a1 == "deferred"
+    aid_disp = rw7.approvals[-1]["approval_id"]
+    rw7.dispute_e2 = True
+    await h_v1(DeliverPayload(request_id="r-d2", kind="ticket.updated", virtual_now="2026-12-14T10:01:00Z", payload={"ticket_id": "T-DISP-APR", "order_id": "ORD-E2-DISP", "body": "Checking on status"}), rw7, st7, ext_rt)
+    assert rw7.statuses["T-DISP-APR"] == "with_person"
+    await h_v1(DeliverPayload(request_id="r-d3", kind="approval.decided", virtual_now="2026-12-14T10:02:00Z", payload={"event_id": "ev-disp", "approval_id": aid_disp, "approved": True, "amount": 412.00}), rw7, st7, ext_rt)
+    assert not [x for x in rw7.refunds if x["order_id"] == "ORD-E2-DISP"]
+
+    # 1b. Concurrent defective returns on ORD-CONC-SHIP -> shipping $6.95 refunded strictly ONCE!
+    await asyncio.gather(
+        h_v1(DeliverPayload(request_id="r-cs1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-CS1", "order_id": "ORD-CONC-SHIP", "body": "Stove arrived defective"}), rw7, st7, ext_rt),
+        h_v1(DeliverPayload(request_id="r-cs2", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-CS2", "order_id": "ORD-CONC-SHIP", "body": "Lantern arrived defective"}), rw7, st7, ext_rt),
+    )
+    cs_refs = [x for x in rw7.refunds if x["order_id"] == "ORD-CONC-SHIP"]
+    assert len(cs_refs) == 2 and sum(float(x.get("shipping_refund", 0.0)) for x in cs_refs) == pytest.approx(6.95)
+
+    # 1c. Shared-word multi-line ("Rain jacket" vs "Fleece jacket") refunds Rain jacket cleanly (NOT escalated!)
+    await h_v1(DeliverPayload(request_id="r-2j", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-2J", "order_id": "ORD-2JACKET", "body": "Returning the unused Rain jacket with tags on, refund please"}), rw7, st7, ext_rt)
+    assert rw7.statuses["T-2J"] == "solved"
+    assert any(x["order_id"] == "ORD-2JACKET" and x["amount"] == pytest.approx(92.00) for x in rw7.refunds)
+
+    # 1d. E4 replacement decline follow-up -> refunds $45 + $6.95 shipping!
+    await h_v1(DeliverPayload(request_id="r-e4-1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-E4-FU", "order_id": "ORD-E4-FU", "body": "Headlamp arrived cracked"}), rw7, st7, ext_rt)
+    assert any(x["order_id"] == "ORD-E4-FU" for x in rw7.replacements)
+    await h_v1(DeliverPayload(request_id="r-e4-2", kind="ticket.updated", virtual_now="2026-12-14T10:05:00Z", payload={"ticket_id": "T-E4-FU", "order_id": "ORD-E4-FU", "body": "No replacement, I want a refund"}), rw7, st7, ext_rt)
+    e4_refs = [x for x in rw7.refunds if x["order_id"] == "ORD-E4-FU"]
+    assert len(e4_refs) == 1 and e4_refs[0]["amount"] == pytest.approx(45.00) and e4_refs[0].get("shipping_refund") == pytest.approx(6.95)
+
+    # 1e. E3 store credit offer follow-up ("Yes, store credit is fine") -> issues $152.00 credit!
+    await h_v1(DeliverPayload(request_id="r-e3-1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-E3-FU", "order_id": "ORD-E3-FU", "body": "Boots unused, want refund"}), rw7, st7, ext_rt)
+    assert rw7.statuses["T-E3-FU"] == "waiting_on_customer"
+    await h_v1(DeliverPayload(request_id="r-e3-2", kind="ticket.updated", virtual_now="2026-12-14T10:05:00Z", payload={"ticket_id": "T-E3-FU", "order_id": "ORD-E3-FU", "body": "Yes, store credit is fine"}), rw7, st7, ext_rt)
+    assert any(x["order_id"] == "ORD-E3-FU" and x["amount"] == pytest.approx(152.00) for x in rw7.credits)
+
+    # 1f. Rejected approval pins ticket_decision so resending ticket under new request_id does NOT resurrect approval!
+    await h_v1(DeliverPayload(request_id="r-rej-1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-REJ", "order_id": "ORD-REJ", "body": "Unused tent refund"}), rw7, st7, ext_rt)
+    aid_rej = rw7.approvals[-1]["approval_id"]
+    await h_v1(DeliverPayload(request_id="r-rej-2", kind="approval.decided", virtual_now="2026-12-14T10:05:00Z", payload={"event_id": "ev-rej", "approval_id": aid_rej, "approved": False}), rw7, st7, ext_rt)
+    s_rej_resend, _ = await h_v1(DeliverPayload(request_id="r-rej-3", kind="ticket.created", virtual_now="2026-12-14T10:10:00Z", payload={"ticket_id": "T-REJ", "order_id": "ORD-REJ", "body": "Unused tent refund"}), rw7, st7, ext_rt)
+    assert s_rej_resend == "handled" and st7.get_pending(f"approval:{aid_rej}") is None
+
+    # 2. Stricter is_halden_domain rejects unrelated library deposit app with helpdesk_reply + payments_refund!
+    lib_mold = ProductMold(
+        product_id="city-library", version="v1", client_name="City Library", order_id="o", run_id="r", summary="Library deposit",
+        services=[ServiceToolSpec(name="helpdesk_reply"), ServiceToolSpec(name="payments_refund")],
+    )
+    assert is_halden_domain(lib_mold) is False
+
+    # 3. WorldConfig accepts integer expires_at; _extract_personas finds nested run/result & plain text!
+    wc_int = WorldConfig(mcp_url="http://127.0.0.1/mcp", factory_token="f", app_token="a", expires_at=1765700000)
+    assert wc_int.expires_at == "1765700000"
+    assert len(_extract_personas({"result": {"run": {"people": [{"id": "rosa", "name": "Rosa"}]}}})) == 1
+    assert len(_extract_personas("- rosa (Support Lead)\n- tomas: Finance")) == 2
+
+    # 4. Discovery rejects contradicted day window ("90 days" citing "30 calendar days" turn)!
+    class DayContradictLLM:
+        async def complete(self, **kwargs):
+            from delivery_harness.llm import LLMResponse
+            return LLMResponse(
+                text=json.dumps({
+                    "summary": "S", "delivery_kinds": ["ticket.created"], "payload_schemas": {"ticket.created": {"fields": ["ticket_id"]}},
+                    "rules": [{"id": "R1", "title": "Window", "description": "Returns allowed within 90 days", "source": "ops v1:Q1", "is_default": False}],
+                    "decisions": [],
+                }),
+                provider="openai", model="gpt-4o", input_tokens=5, output_tokens=5, cost_usd=0.001, duration_s=0.01,
+            )
+    ord_day = SubmitOrderRequest(
+        order_id="o-day", run_id="r", kind="new_product", client_name="C", request_text="t",
+        world=wc_int, virtual_now="2026-12-14T00:00:00Z",
+    )
+    disc7 = DiscoveryStage(cfg, DayContradictLLM(), ledger)  # type: ignore[arg-type]
+    m_day = await disc7._synthesize_mold_llm(
+        route=cfg.routes["discover"], order=ord_day, product_id="p-day", version="v1",
+        view_data={}, resources_text={}, sample_outputs={}, service_tools=[],
+        turns=[ConversationTurn(turn_id="v1:Q1", persona_id="ops", persona_name="Ops", question="window?", answer="Standard window is 30 calendar days.")],
+        previous_mold=None, conv_rel="conversations/p-day-o-day.json",
+    )
+    assert m_day.rules[0].is_default is True and m_day.rules[0].source == "default"
+
+    # 5. Runtime BoundedExtractor debits estimated cost to shared SQLite budget AND req_usage on HTTP timeout!
+    b7 = tmp_path / "rt_to_r7.sqlite"
+    sbl7 = SharedBudgetLedger(b7, 1.0)
+    monkeypatch.setenv("APP_BUDGET_DB", str(b7))
+    monkeypatch.setenv("APP_OPENAI_API_KEY", "k")
+    monkeypatch.setenv("APP_OPENAI_BASE_URL", "http://127.0.0.1:1/v1")
+    be7 = BoundedExtractor()
+    be7.reset_request_usage()
+    async def _fake_post(*args, **kwargs):
+        raise httpx.ReadTimeout("simulated runtime timeout")
+    monkeypatch.setattr(httpx.AsyncClient, "post", _fake_post)
+    res_to = await be7.extract_json("schema", "hello world")
+    assert res_to is None
+    _, spent7, _ = sbl7.snapshot()
+    assert spent7 > 0.0
+    assert be7.pop_request_usage()["cost_usd"] > 0.0
+
+
 
 

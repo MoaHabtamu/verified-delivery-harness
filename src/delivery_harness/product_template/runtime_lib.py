@@ -1088,8 +1088,11 @@ class BoundedExtractor:
             gw_cost: float | None = None
             raw = ""
             discovered_once = False
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                for attempt in range(3):
+            timeout_count = 0
+            # Bound extraction strictly well below the 36s handler cap (2 attempts x 6s <= 13s)
+            # so a hung model gateway ALWAYS falls back cleanly to deterministic regex extraction!
+            async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0)) as client:
+                for attempt in range(2):
                     # Re-check persisted kill switch before every retry/failover attempt!
                     if self._is_shared_budget_killed():
                         raise RuntimeError("Runtime extraction halted: persisted run kill switch active")
@@ -1191,18 +1194,26 @@ class BoundedExtractor:
                                 self.model = alt
                                 max_out = 2048 if new_is_r else 600
                                 continue
-                        if code in (429, 500, 502, 503, 504) and attempt < 2:
-                            await asyncio.sleep(0.3 * (2**attempt))
+                        if code in (429, 500, 502, 503, 504) and attempt < 1:
+                            await asyncio.sleep(0.3)
                             continue
                         raise
-                    except (httpx.TimeoutException, httpx.TransportError):
-                        if attempt < 2:
-                            await asyncio.sleep(0.3 * (2**attempt))
+                    except httpx.TimeoutException:
+                        timeout_count += 1
+                        if attempt < 1:
+                            await asyncio.sleep(0.3)
+                            continue
+                        raise
+                    except httpx.TransportError:
+                        if attempt < 1:
+                            await asyncio.sleep(0.3)
                             continue
                         raise
 
             actual_tok_est = _estimate_cost(self.model, in_tok, out_tok)
             cost = gw_cost if gw_cost is not None else actual_tok_est
+            if timeout_count > 0:
+                cost += max(0.0002, raw_est * 0.5) * timeout_count
             self.total_spent_usd += cost
             self._shared_budget_settle(
                 est_res,
@@ -1223,7 +1234,15 @@ class BoundedExtractor:
             return parsed if isinstance(parsed, dict) else None
         except BaseException:
             if not settled:
-                self._shared_budget_settle(est_res, 0.0, lease_id=lease_id)
+                if timeout_count > 0:
+                    est_billed = max(0.0002, raw_est * 0.5) * timeout_count
+                    self.total_spent_usd += est_billed
+                    self._shared_budget_settle(est_res, est_billed, lease_id=lease_id, raw_est_usd=raw_est)
+                    req_u = self._req_usage_var.get()
+                    if req_u is not None:
+                        req_u["cost_usd"] += est_billed
+                else:
+                    self._shared_budget_settle(est_res, 0.0, lease_id=lease_id)
             if not isinstance(sys.exc_info()[1], Exception):
                 raise
             return None

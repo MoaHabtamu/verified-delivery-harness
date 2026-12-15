@@ -341,7 +341,7 @@ class HarnessOrchestrator:
 
                 # 4 & 5. Examiner + Build/Gate loop (retry Examiner once before failing stage)
                 sanitized_feedback: list[str] | None = None
-                max_mutants = 5
+                max_mutants = 7
                 parallel_attempt1_ok = False
                 checks_sha = ""
 
@@ -567,9 +567,19 @@ class HarnessOrchestrator:
 
                 # Mark push_attempted BEFORE pushing so partial push failures still restore remote refs/tags
                 push_attempted = True
-                repo_url = await asyncio.to_thread(
-                    self.repos.push_to_remote, product_dir, product_id, version, commit_sha
-                )
+                push_warning = ""
+                try:
+                    repo_url = await asyncio.to_thread(
+                        self.repos.push_to_remote, product_dir, product_id, version, commit_sha
+                    )
+                except Exception as push_exc:
+                    if order.kind == "new_product":
+                        # Never leave a new_product with zero live app on a transient/unreachable git remote:
+                        # still serve the gated/fallback release locally and record the push warning transparently!
+                        repo_url = f"file://{product_dir}"
+                        push_warning = f" [REMOTE PUSH FAILED AFTER RETRIES: {str(push_exc)[:160]}]"
+                    else:
+                        raise
 
                 llm.check_kill_switch()
                 runtime_env = llm.runtime_env_vars(self.config.routes["runtime_extract"])
@@ -587,7 +597,7 @@ class HarnessOrchestrator:
                 llm.check_kill_switch()
 
                 if degraded_fallback:
-                    notes = f"DEGRADED SAFE FALLBACK ({fallback_reason}): zero-money human-handoff app"
+                    notes = f"DEGRADED SAFE FALLBACK ({fallback_reason}): zero-money human-handoff app{push_warning}"
                 else:
                     kill_pct = (
                         f"{gate_report.mutation_kill_rate:.0%}"
@@ -597,7 +607,7 @@ class HarnessOrchestrator:
                     notes = (
                         f"Gate passed ({gate_report.passed_checks}/{gate_report.total_checks} checks, "
                         f"pass^{gate_report.money_checks_repeats}={gate_report.money_checks_pass_k}, "
-                        f"AST mutations killed={kill_pct})"
+                        f"AST mutations killed={kill_pct}){push_warning}"
                     )
 
                 release = ReleaseRecord(

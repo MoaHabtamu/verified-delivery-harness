@@ -55,13 +55,22 @@ class RepoManager:
     def __init__(self, config: HarnessConfig) -> None:
         self.config = config
 
-    def _git(self, repo_dir: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def _git(
+        self,
+        repo_dir: Path,
+        *args: str,
+        check: bool = True,
+        timeout: float = 120.0,
+    ) -> subprocess.CompletedProcess[str]:
+        git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
         return subprocess.run(
             ["git", *args],
             cwd=str(repo_dir),
+            env=git_env,
             capture_output=True,
             text=True,
             check=check,
+            timeout=timeout,
         )
 
     def product_repo_dir(self, product_id: str) -> Path:
@@ -358,31 +367,44 @@ class RepoManager:
         tag = self.tag_release(repo_dir, product_id, version)
         if not hasattr(self, "_last_pushed_ref"):
             self._last_pushed_ref: dict[str, str] = {}
-        push_main = self._git(repo_dir, "push", remote_url, "HEAD:refs/heads/main", check=False)
-        if push_main.returncode == 0:
-            self._last_pushed_ref[commit_sha] = "refs/heads/main"
-        else:
-            push_branch = self._git(
-                repo_dir, "push", remote_url, f"HEAD:refs/heads/{product_id}", check=False
-            )
-            if push_branch.returncode != 0:
-                raise RuntimeError(
-                    f"Failed to push {product_id}@{version} ({commit_sha}) to {safe_url}: "
-                    f"main_err={redact_secrets_in_text(push_main.stderr.strip())} | "
-                    f"branch_err={redact_secrets_in_text(push_branch.stderr.strip())}"
-                )
-            self._last_pushed_ref[commit_sha] = f"refs/heads/{product_id}"
 
-        push_tag = self._git(repo_dir, "push", "-f", remote_url, f"refs/tags/{tag}", check=False)
-        if push_tag.returncode != 0:
-            raise RuntimeError(
-                f"Failed to push release tag '{tag}' to {safe_url}: {redact_secrets_in_text(push_tag.stderr.strip())}"
-            )
+        last_err = ""
+        for push_attempt in range(3):
+            if push_attempt > 0:
+                import time
+                time.sleep(min(1.0 * (2 ** (push_attempt - 1)), 4.0))
+            try:
+                push_main = self._git(repo_dir, "push", remote_url, "HEAD:refs/heads/main", check=False)
+                if push_main.returncode == 0:
+                    self._last_pushed_ref[commit_sha] = "refs/heads/main"
+                else:
+                    push_branch = self._git(
+                        repo_dir, "push", remote_url, f"HEAD:refs/heads/{product_id}", check=False
+                    )
+                    if push_branch.returncode != 0:
+                        last_err = (
+                            f"Failed to push {product_id}@{version} ({commit_sha}) to {safe_url}: "
+                            f"main_err={redact_secrets_in_text(push_main.stderr.strip())} | "
+                            f"branch_err={redact_secrets_in_text(push_branch.stderr.strip())}"
+                        )
+                        continue
+                    self._last_pushed_ref[commit_sha] = f"refs/heads/{product_id}"
 
-        # Verify commit_sha actually landed on the remote!
-        ls_res = self._git(repo_dir, "ls-remote", remote_url, check=False)
-        if ls_res.returncode != 0 or commit_sha not in ls_res.stdout:
-            raise RuntimeError(
-                f"Git remote {safe_url} verification failed: commit {commit_sha} not found in ls-remote output"
-            )
-        return safe_url
+                push_tag = self._git(repo_dir, "push", "-f", remote_url, f"refs/tags/{tag}", check=False)
+                if push_tag.returncode != 0:
+                    last_err = (
+                        f"Failed to push release tag '{tag}' to {safe_url}: {redact_secrets_in_text(push_tag.stderr.strip())}"
+                    )
+                    continue
+
+                # Verify commit_sha actually landed on the remote!
+                ls_res = self._git(repo_dir, "ls-remote", remote_url, check=False)
+                if ls_res.returncode != 0 or commit_sha not in ls_res.stdout:
+                    last_err = (
+                        f"Git remote {safe_url} verification failed: commit {commit_sha} not found in ls-remote output"
+                    )
+                    continue
+                return safe_url
+            except subprocess.TimeoutExpired as exc:
+                last_err = f"Git push to {safe_url} timed out after {exc.timeout}s"
+        raise RuntimeError(last_err or f"Failed to push {product_id}@{version} ({commit_sha}) to {safe_url}")

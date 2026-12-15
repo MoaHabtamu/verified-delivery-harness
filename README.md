@@ -24,7 +24,9 @@ Expose `http://127.0.0.1:$PORT/mcp` over HTTPS (e.g., via Cloudflare Tunnel, ngr
 
 ```bash
 docker build --platform linux/amd64 -t verified-delivery-harness:latest .
+mkdir -p ./simhours-evidence
 docker run --rm -p 8080:8080 \
+  -v "$PWD/simhours-evidence:/simhours-work" \
   -e PORT=8080 \
   -e SIMHOURS_REGISTRATION_SECRET="..." \
   -e SIMHOURS_MODEL_OPENAI_BASE_URL="..." \
@@ -32,7 +34,7 @@ docker run --rm -p 8080:8080 \
   -e SIMHOURS_MODEL_API_KEY="..." \
   -e SIMHOURS_BUDGET_USD="10" \
   -e SIMHOURS_GIT_REMOTE="..." \
-  -e SIMHOURS_WORKDIR="/tmp/simhours-work" \
+  -e SIMHOURS_WORKDIR="/simhours-work" \
   verified-delivery-harness:latest
 ```
 

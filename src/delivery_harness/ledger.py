@@ -120,26 +120,33 @@ class LedgerStore:
         return out
 
     def write_releases_md(self) -> Path:
-        releases = self.load_releases()
-        lines = [
-            "# Releases",
-            "",
-            "Generated directly from `ledger/releases.jsonl`.",
-            "",
-            "| Product | Version | Commit SHA | Timestamp (UTC) | Sim Hours Run | Order ID | Notes |",
-            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
-        ]
-        for r in releases:
-            lines.append(
-                f"| `{r.product_id}` | `{r.version}` | `{r.commit_sha}` | {r.timestamp} | `{r.run_id}` | `{r.order_id}` | {r.notes} |"
-            )
-        if not releases:
-            lines.append("| *(none yet)* | - | - | - | - | - | - |")
-        out_path = self.base_dir / "RELEASES.md"
-        out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return out_path
+        with self._lock:
+            releases = self.load_releases()
+            lines = [
+                "# Releases",
+                "",
+                "Generated directly from `ledger/releases.jsonl`.",
+                "",
+                "| Product | Version | Commit SHA | Timestamp (UTC) | Sim Hours Run | Order ID | Notes |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+            ]
+            for r in releases:
+                lines.append(
+                    f"| `{r.product_id}` | `{r.version}` | `{r.commit_sha}` | {r.timestamp} | `{r.run_id}` | `{r.order_id}` | {r.notes} |"
+                )
+            if not releases:
+                lines.append("| *(none yet)* | - | - | - | - | - | - |")
+            out_path = self.base_dir / "RELEASES.md"
+            tmp_path = out_path.with_suffix(".md.tmp")
+            tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tmp_path.replace(out_path)
+            return out_path
 
     def write_results_md(self) -> Path:
+        with self._lock:
+            return self._write_results_md_locked()
+
+    def _write_results_md_locked(self) -> Path:
         stages = self.load_stages()
         releases = self.load_releases()
         deliveries = self.load_deliveries()
@@ -280,8 +287,7 @@ class LedgerStore:
 
         out_path = self.base_dir / "RESULTS.md"
         content = "\n".join(lines) + "\n"
-        with self._lock:
-            tmp_path = out_path.with_suffix(".md.tmp")
-            tmp_path.write_text(content, encoding="utf-8")
-            tmp_path.replace(out_path)
+        tmp_path = out_path.with_suffix(".md.tmp")
+        tmp_path.write_text(content, encoding="utf-8")
+        tmp_path.replace(out_path)
         return out_path

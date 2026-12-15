@@ -31,7 +31,14 @@ class WorldConfig(BaseModel):
     mcp_url: str
     factory_token: str
     app_token: str
-    expires_at: str | None = None
+    expires_at: str | int | float | None = None
+
+    @field_validator("expires_at", mode="before")
+    @classmethod
+    def _coerce_expires_at(cls, v: Any) -> str | None:
+        if v is None or v == "":
+            return None
+        return str(v)
 
 
 class SubmitOrderRequest(BaseModel):

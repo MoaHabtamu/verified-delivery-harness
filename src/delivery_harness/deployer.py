@@ -218,22 +218,32 @@ class BlueGreenDeployer:
         return candidate
 
     async def _trigger_activate(self, dep: DeployedVersion) -> None:
-        """Inject live world token & runtime LLM creds into a promoted candidate ONLY after promotion."""
+        """Inject live world token & runtime LLM creds into a promoted candidate ONLY after promotion (with localhost retries)."""
         if not dep.pending_world_token and not dep.pending_extra_env:
             return
         headers = {"X-Harness-Internal-Secret": dep.internal_secret} if dep.internal_secret else {}
-        r = await self._http.post(
-            f"{dep.base_url}/_activate",
-            headers=headers,
-            json={
-                "world_app_token": dep.pending_world_token,
-                "extra_env": dep.pending_extra_env,
-            },
-            timeout=5.0,
-        )
-        r.raise_for_status()
-        dep.pending_world_token = ""
-        dep.pending_extra_env = {}
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                r = await self._http.post(
+                    f"{dep.base_url}/_activate",
+                    headers=headers,
+                    json={
+                        "world_app_token": dep.pending_world_token,
+                        "extra_env": dep.pending_extra_env,
+                    },
+                    timeout=5.0,
+                )
+                r.raise_for_status()
+                dep.pending_world_token = ""
+                dep.pending_extra_env = {}
+                return
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 2:
+                    await asyncio.sleep(0.2 * (attempt + 1))
+        if last_exc is not None:
+            raise last_exc
 
     async def atomic_switch_with_notify(
         self,
@@ -244,8 +254,8 @@ class BlueGreenDeployer:
     ) -> DeployedVersion | None:
         """Hold the per-product switch lock across bounded world notification + credential injection + pointer swap so:
         - ZERO deliveries and ZERO live credentials ever touch a rejected candidate if notification fails;
-        - ZERO post-notification deliveries ever hit the superseded version; and
-        - Notification is strictly time-bounded so live traffic is never stalled indefinitely.
+        - Once world acknowledges v2 (`notified=True`), the front door ALWAYS swaps to v2 (retrying `/_activate`
+          and falling back to lazy activation on first delivery if localhost hiccups), never diverging with v1!
         """
         cap = (
             notify_timeout_s
@@ -254,13 +264,20 @@ class BlueGreenDeployer:
         )
         async with self._lock_for(candidate.product_id):
             previous = self._active.get(candidate.product_id)
+            notified = False
             try:
                 await asyncio.wait_for(notify_coro(), timeout=cap)
-                await self._trigger_activate(candidate)
+                notified = True
             except Exception:
                 await asyncio.to_thread(self._terminate_process, candidate)
                 raise
+            # World acknowledged v2: swap active pointer unconditionally and inject credentials (lazy retry on /deliver if hiccup)
             self._active[candidate.product_id] = candidate
+            if notified:
+                try:
+                    await self._trigger_activate(candidate)
+                except Exception:
+                    pass
             return previous
 
     async def activate_candidate(self, candidate: DeployedVersion) -> DeployedVersion | None:
@@ -408,6 +425,8 @@ class BlueGreenDeployer:
                     raise httpx.ReadTimeout("Delivery deadline exhausted")
                 target_dep = self._active.get(req.product_id) or dep
                 served_dep = target_dep
+                if target_dep.pending_world_token or target_dep.pending_extra_env:
+                    await self._trigger_activate(target_dep)
                 target_dep.in_flight += 1
                 try:
                     headers = (

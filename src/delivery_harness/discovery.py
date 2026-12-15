@@ -33,22 +33,41 @@ from delivery_harness.world_client import WorldMCPClient
 
 
 def _extract_personas(view_data: Any) -> list[dict[str, str]]:
-    """Normalize personas list from diverse Sim Hours `view` payload shapes."""
+    """Normalize personas list from diverse Sim Hours `view` payload shapes (nested dicts or plain text)."""
     if isinstance(view_data, str):
+        raw_str = view_data.strip()
         try:
-            view_data = json.loads(view_data)
+            view_data = json.loads(raw_str)
         except json.JSONDecodeError:
-            return []
+            # Parse plain-text persona lines (e.g., "- rosa (Customer Support Lead)" or "rosa: Finance")
+            out_txt: list[dict[str, str]] = []
+            for ln in raw_str.splitlines():
+                m = re.match(r"^\s*[-*•]?\s*([a-zA-Z][a-zA-Z0-9_-]{1,31})\s*(?:\(([^)]+)\)|:\s*(.+))$", ln.strip())
+                if m:
+                    pid = m.group(1).strip()
+                    role = (m.group(2) or m.group(3) or "").strip()
+                    if pid.lower() not in {"note", "rule", "rules", "order", "client", "summary", "brief", "tools", "people", "personas"}:
+                        out_txt.append({"id": pid, "name": pid, "role": role})
+            return out_txt
+
+    def _find_raw_list(obj: Any, depth: int = 0) -> Any:
+        if depth > 4 or not isinstance(obj, dict):
+            return None
+        for key in ("people", "personas", "stakeholders", "contacts"):
+            val = obj.get(key)
+            if val:
+                return val
+        for nest in ("scenario", "run", "result", "world", "data", "brief"):
+            sub = obj.get(nest)
+            if isinstance(sub, dict):
+                found = _find_raw_list(sub, depth + 1)
+                if found:
+                    return found
+        return None
 
     personas: list[dict[str, str]] = []
     if isinstance(view_data, dict):
-        raw_list = (
-            view_data.get("people")
-            or view_data.get("personas")
-            or view_data.get("stakeholders")
-            or (view_data.get("scenario", {}).get("people") if isinstance(view_data.get("scenario"), dict) else None)
-            or []
-        )
+        raw_list = _find_raw_list(view_data) or []
         if isinstance(raw_list, dict):
             for pid, info in raw_list.items():
                 if isinstance(info, dict):
@@ -249,6 +268,7 @@ class DiscoveryStage:
                         turns.append(ConversationTurn.model_validate(t_raw))
             except Exception:
                 pass
+        start_spent = self.llm.spent_usd
         usage_acc: dict[str, Any] = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -301,15 +321,19 @@ class DiscoveryStage:
             ]
             personas = _extract_personas(view_data)
             resources_text, sample_outputs = await self._probe_practice_context(world, service_tools, view_data=view_data)
-            # Round 1: structured baseline questions (ask every persona up to max_q, 1 focused Q on change orders)
+            # Round 1: structured baseline questions (skip any exact (persona_id, question) already asked in prior attempt)
+            asked_pairs = {(t.persona_id, t.question.strip()) for t in turns}
             if personas:
                 for persona in personas:
                     base_qs = _baseline_questions_for_persona(persona, is_change=is_change)
                     for q in base_qs:
                         if len(turns) >= max_q:
                             break
+                        if (persona["id"], q.strip()[:495]) in asked_pairs:
+                            continue
                         try:
                             await ask(persona, q)
+                            asked_pairs.add((persona["id"], q.strip()[:495]))
                         except Exception as exc:
                             turns.append(
                                 ConversationTurn(
@@ -464,6 +488,7 @@ class DiscoveryStage:
             )
             return mold, turns, conv_json_path
         except Exception as exc:
+            reconciled_cost = max(float(usage_acc["cost_usd"]), max(0.0, self.llm.spent_usd - start_spent))
             self.ledger.record_stage(
                 LedgerEntry(
                     run_id=order.run_id,
@@ -476,7 +501,7 @@ class DiscoveryStage:
                     model=str(usage_acc["model"]),
                     input_tokens=int(usage_acc["input_tokens"]),
                     output_tokens=int(usage_acc["output_tokens"]),
-                    cost_usd=float(usage_acc["cost_usd"]),
+                    cost_usd=reconciled_cost,
                     duration_s=time.monotonic() - t0,
                     outcome="failed",
                     notes=f"Discovery failed: {exc}",
@@ -610,12 +635,22 @@ class DiscoveryStage:
         tool_name_set = {t.name.lower() for t in service_tools if t.name}
         turn_ref_re = re.compile(r"\b(?:v\d+:)?Q\d+\b")
         dollar_re = re.compile(r"\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)")
+        days_re = re.compile(r"\b(\d+)\s*(?:-\s*)?(?:calendar\s+|business\s+|working\s+)?days?\b", re.IGNORECASE)
 
         def _extract_dollars(text: str) -> set[float]:
             vals: set[float] = set()
             for m in dollar_re.findall(text or ""):
                 try:
                     vals.add(round(float(m.replace(",", "")), 2))
+                except ValueError:
+                    pass
+            return vals
+
+        def _extract_days(text: str) -> set[int]:
+            vals: set[int] = set()
+            for m in days_re.findall(text or ""):
+                try:
+                    vals.add(int(m))
                 except ValueError:
                     pass
             return vals
@@ -653,7 +688,7 @@ class DiscoveryStage:
                                     True,
                                 )
                     combined_turn_text += "\n" + turn_texts.get(matched_key, "")
-                # Catch directly contradicted explicit dollar amounts (e.g. turn says $50, rule cites it for $500!)
+                # Catch directly contradicted explicit dollar amounts OR day windows (e.g. turn says $50/30d, rule cites it for $500/90d!)
                 if claim_text:
                     claim_dollars = _extract_dollars(claim_text)
                     turn_dollars = _extract_dollars(combined_turn_text)
@@ -661,6 +696,14 @@ class DiscoveryStage:
                         return (
                             "default",
                             f"{reason} (numeric threshold mismatch against cited turn {src!r}; downgraded to default)",
+                            True,
+                        )
+                    claim_days = _extract_days(claim_text)
+                    turn_days = _extract_days(combined_turn_text)
+                    if claim_days and turn_days and not (claim_days & turn_days):
+                        return (
+                            "default",
+                            f"{reason} (day-window mismatch against cited turn {src!r}; downgraded to default)",
                             True,
                         )
                 return clean_src, reason, is_def

@@ -152,9 +152,15 @@ class BlackBoxTestSession:
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             # Stage product code and state DB in a clean 0o755 directory (SIMHOURS_WORKDIR-first via
             # HARNESS_SANDBOX_STAGING_DIR, fallback /tmp) and drop privileges to `dh-candidate` (fallback
-            # `nobody:nogroup`, `extra_groups=[]`, FAIL-CLOSED!) so `0o700` checks, gate_reports, `0o600`
-            # examiner.py, and `dh-live` state/environ are ALL kernel-blocked!
+            # `nobody:nogroup`, with supplementary group `dh-no-examiner` when present, FAIL-CLOSED!) so
+            # `0o700` checks, gate_reports, `0o404 root:dh-no-examiner` examiner.py, and `dh-live` state/environ
+            # are ALL kernel-blocked!
             try:
+                extra_gids: list[int] = []
+                try:
+                    extra_gids.append(grp.getgrnam("dh-no-examiner").gr_gid)
+                except KeyError:
+                    pass
                 try:
                     pw = pwd.getpwnam("dh-candidate")
                     gid = pw.pw_gid
@@ -195,7 +201,7 @@ class BlackBoxTestSession:
             run_cwd = sb_prod
             popen_kwargs["user"] = pw.pw_uid
             popen_kwargs["group"] = gid
-            popen_kwargs["extra_groups"] = []
+            popen_kwargs["extra_groups"] = extra_gids
 
         extra_env = {
             "WORLD_MCP_URL": f"http://127.0.0.1:{self.world_port}/mcp",
@@ -323,6 +329,7 @@ class ExaminerStage:
             self.repos.ensure_checks_repo, mold.product_id, mold.client_name
         )
 
+        start_spent = self.llm.spent_usd
         usage_acc: dict[str, Any] = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -401,6 +408,7 @@ class ExaminerStage:
             )
             return checks_dir, commit_sha
         except Exception as exc:
+            reconciled_cost = max(float(usage_acc["cost_usd"]), max(0.0, self.llm.spent_usd - start_spent))
             self.ledger.record_stage(
                 LedgerEntry(
                     run_id=order.run_id,
@@ -413,7 +421,7 @@ class ExaminerStage:
                     model=str(usage_acc["model"]),
                     input_tokens=int(usage_acc["input_tokens"]),
                     output_tokens=int(usage_acc["output_tokens"]),
-                    cost_usd=float(usage_acc["cost_usd"]),
+                    cost_usd=reconciled_cost,
                     duration_s=time.monotonic() - t0,
                     outcome="failed",
                     notes=f"Examiner failed: {exc}",
@@ -1008,11 +1016,12 @@ def test_r8_gift_and_request_idempotency(blackbox):
     creds = [x for x in state.credits if x["order_id"] == "ORD-E7"]
     assert len(creds) == 1 and creds[0]["amount"] == pytest.approx(82.00)
 
-    # Exact replay of req-e7 must return identical result & zero duplicate credit
+    # Exact replay of req-e7 (even with mutated payload/ticket_id) must hit deliveries cache & never re-execute!
     r7_dup = sess.deliver("req-e7", "ticket.created", "2026-12-14T10:00:00Z", {{
-        "ticket_id": "T-E7", "order_id": "ORD-E7", "body": "Gift fleece, unworn with tags, want cash back",
+        "ticket_id": "T-E7-REPLAY-PROBE", "order_id": "ORD-E7", "body": "Gift fleece, unworn with tags, want cash back",
     }})
     assert r7_dup.json() == r7.json()
+    assert "T-E7-REPLAY-PROBE" not in state.statuses
     assert len([x for x in state.credits if x["order_id"] == "ORD-E7"]) == 1
 
 
