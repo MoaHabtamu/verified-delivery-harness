@@ -45,24 +45,30 @@ def is_halden_domain(mold: ProductMold) -> bool:
     )
 
 
-def drop_to_nobody_kwargs() -> dict[str, Any]:
-    """Return fail-closed `user`/`group`/`extra_groups` kwargs dropping to `nobody:nogroup` when root.
+def drop_to_nobody_kwargs(role: str = "candidate") -> dict[str, Any]:
+    """Return fail-closed `user`/`group`/`extra_groups` kwargs dropping privileges when root.
 
-    When running as UID 0 (Docker sandbox), ALWAYS drops both UID and GID and clears supplementary
-    groups. Fails CLOSED (`RuntimeError`) if the unprivileged account cannot be resolved.
+    Uses distinct unprivileged accounts in Docker (`dh-candidate` for builder verification / holdouts,
+    `dh-live` for deployed live apps) so candidate code can never read live app tokens or SQLite state,
+    falling back to `nobody:nogroup` if dedicated accounts are absent. Fails CLOSED (`RuntimeError`) if
+    no unprivileged account can be resolved when running as root.
     """
     if not (hasattr(os, "geteuid") and os.geteuid() == 0):
         return {}
+    preferred = "dh-live" if role == "live" else "dh-candidate"
     try:
-        pw = pwd.getpwnam("nobody")
         try:
-            gr = grp.getgrnam("nogroup")
-            gid = gr.gr_gid
+            pw = pwd.getpwnam(preferred)
+            return {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": []}
         except KeyError:
-            gid = pw.pw_gid
-        return {"user": pw.pw_uid, "group": gid, "extra_groups": []}
+            pw = pwd.getpwnam("nobody")
+            try:
+                gid = grp.getgrnam("nogroup").gr_gid
+            except KeyError:
+                gid = pw.pw_gid
+            return {"user": pw.pw_uid, "group": gid, "extra_groups": []}
     except Exception as exc:
-        raise RuntimeError(f"Fail-closed: unable to drop subprocess privileges to nobody:nogroup: {exc}") from exc
+        raise RuntimeError(f"Fail-closed: unable to drop subprocess privileges for role '{role}': {exc}") from exc
 
 
 def _ancestors_traversable(path: Path) -> bool:
@@ -950,11 +956,21 @@ def evaluate_return(
     returned_part = (facts.get("returned_kit_part") or "").lower()
     if kit_parts and returned_part:
         sum_list = sum((money(p.get("list_price", 0)) for p in kit_parts), Decimal("0.00"))
+        matched_part = False
         for part in kit_parts:
             if returned_part in str(part.get("name", "")).lower():
                 base_price = compute_kit_part_price(price_paid, money(part.get("list_price", 0)), sum_list)
                 rules.append("R12")
+                matched_part = True
                 break
+        if not matched_part:
+            return ReturnDecision(
+                action="hand_to_person",
+                rules_cited=["R12"],
+                reason=f"Requested kit part '{{returned_part}}' does not match any catalog part on this kit; escalating to human team.",
+                line_id=line_id,
+                item_name=item_name,
+            )
 
     # R3: Defects / Halden Trail errors (covered 1 year, overrides final sale and worn status)
     if is_defect:
@@ -1214,19 +1230,24 @@ def extract_deterministic(text: str, metadata: dict[str, Any] | None = None) -> 
             low,
         )
     )
-    # Strip explicit negated-defect phrases BEFORE matching positive defect/damage words
+    # Strip explicit negated-defect AND customer-caused accidental damage phrases BEFORE matching warranty defects!
     negated_defect_re = re.compile(
         r"\\b(not\\s+(?:defective|damaged|broken|faulty)|isn't\\s+(?:defective|damaged|broken|faulty)|is\\s+not\\s+(?:defective|damaged|broken|faulty)|wasn't\\s+(?:defective|damaged|broken|faulty)|was\\s+not\\s+(?:defective|damaged|broken|faulty)|no\\s+defects?|nothing\\s+(?:is\\s+)?wrong\\s+with|without\\s+(?:any\\s+)?defects?)\\b",
         re.IGNORECASE,
     )
+    customer_caused_re = re.compile(
+        r"\\b(i\\s+(?:accidentally\\s+)?(?:dropped|broke|tore|ripped|cracked|shattered|damaged|stepped\\s+on|ran\\s+over)|dropped\\s+(?:it|the\\s+\\w+|this)\\s+(?:from|off|on|onto)|broke\\s+(?:it|the\\s+\\w+)\\s+(?:by\\s+)?dropping|my\\s+(?:dog|cat|pet)\\s+(?:chewed|ate|ripped)|accidentally\\s+(?:broke|dropped|damaged|tore)|my\\s+fault\\s+(?:it\\s+)?broke)\\b",
+        re.IGNORECASE,
+    )
+    is_customer_caused = bool(customer_caused_re.search(low))
     low_for_defect = negated_defect_re.sub(" ", low)
-    defective = bool(
+    defective = (not is_customer_caused) and bool(
         re.search(
             r"\\b(defective|defect|broke|broken|stopped\\s+working|malfunction|faulty|leaked)\\b",
             low_for_defect,
         )
     )
-    damaged = bool(
+    damaged = (not is_customer_caused) and bool(
         re.search(
             r"\\b(cracked|damaged\\s+on\\s+arrival|arrived\\s+damaged|arrived\\s+broken|shattered|dented)\\b",
             low_for_defect,
@@ -1385,6 +1406,24 @@ async def _execute_money_action(
     reason: str,
     approved_override: bool = False,
 ) -> None:
+    # Persist in-flight settlement record BEFORE calling money tools so if reply/status fails with 503
+    # after refund/credit succeeds, retrying the ticket resumes this settlement cleanly instead of hitting R6!
+    in_flight_key = f"line_in_flight_settlement:{{order_id}}:{{line_id}}"
+    store.put_pending(
+        in_flight_key,
+        {{
+            "ticket_id": ticket_id,
+            "order_id": order_id,
+            "line_id": line_id,
+            "action": action,
+            "amount": round(amount, 2),
+            "shipping_refund": round(shipping_refund, 2),
+            "free_label": free_label,
+            "rules": list(rules),
+            "reason": reason,
+            "approved_override": approved_override,
+        }},
+    )
     if action == "refund":
         refund_args: dict[str, Any] = {{
             "order_id": order_id,
@@ -1454,6 +1493,7 @@ async def _execute_money_action(
         f"line_settled:{{order_id}}:{{line_id}}",
         {{"ticket_id": ticket_id, "action": action, "amount": round(amount, 2), "shipping_refund": round(shipping_refund, 2)}},
     )
+    store.delete_pending(in_flight_key)
 
 
 def _parse_strict_bool(val: Any) -> bool:
@@ -1584,8 +1624,8 @@ async def handle_delivery(
 
     # 2. Handle customer ticket deliveries
     if req.kind in ("ticket.created", "ticket.updated", "customer.message"):
-        ticket_id = str(payload.get("ticket_id") or payload.get("id") or req.request_id)
         ticket = payload.get("ticket") if isinstance(payload.get("ticket"), dict) else payload
+        ticket_id = str(payload.get("ticket_id") or ticket.get("ticket_id") or payload.get("id") or ticket.get("id") or req.request_id)
         if not ticket.get("body") and not ticket.get("message"):
             fetched = await world.call_tool("helpdesk_get_ticket", {{"ticket_id": ticket_id}})
             if isinstance(fetched, dict):
@@ -1598,6 +1638,7 @@ async def handle_delivery(
 
         # Look up order via order_number or customer_email (propagate outages instead of fabricating 'not found')
         order_obj: dict[str, Any] | None = None
+        ambiguous_orders = False
         if facts.get("order_number"):
             res = await world.call_tool("payments_get_order", {{"order_id": facts["order_number"]}})
             if isinstance(res, dict) and res.get("order_id"):
@@ -1605,12 +1646,23 @@ async def handle_delivery(
 
         if order_obj is None and facts.get("customer_email"):
             found = await world.call_tool("payments_find_orders", {{"email": facts["customer_email"]}})
-            if isinstance(found, dict):
-                orders_list = found.get("orders") or []
-                if orders_list:
-                    order_obj = orders_list[0]
-            elif isinstance(found, list) and found:
-                order_obj = found[0]
+            orders_list = (found.get("orders") or []) if isinstance(found, dict) else (found if isinstance(found, list) else [])
+            if len(orders_list) == 1:
+                order_obj = orders_list[0]
+            elif len(orders_list) > 1:
+                low_txt = full_text.lower()
+                matched_orders = [
+                    o for o in orders_list
+                    if any(
+                        str(ln.get("name") or "").strip().lower() in low_txt
+                        for ln in (o.get("lines") or [])
+                        if str(ln.get("name") or "").strip()
+                    )
+                ]
+                if len(matched_orders) == 1:
+                    order_obj = matched_orders[0]
+                else:
+                    ambiguous_orders = True
 
         # Deterministic multi-line item_name matching against order lines when extractor didn't populate it
         if order_obj and not facts.get("item_name"):
@@ -1627,15 +1679,20 @@ async def handle_delivery(
             # Fail safe: do NOT silently default to 0 if returns history fails!
             ret_info = await world.call_tool(
                 "helpdesk_customer_returns",
-                {{"email": cust_email, "days": 90, "virtual_now": req.virtual_now}},
+                {{"email": cust_email, "days": 90}},
             )
             if isinstance(ret_info, dict):
-                recent_returns = int(ret_info.get("count", 0))
+                if "count" in ret_info:
+                    recent_returns = int(ret_info.get("count", 0))
+                elif isinstance(ret_info.get("returns"), list):
+                    recent_returns = len(ret_info["returns"])
+            elif isinstance(ret_info, list):
+                recent_returns = len(ret_info)
             elif isinstance(ret_info, int):
                 recent_returns = ret_info
 
-        # Check already-settled status BEFORE evaluate_return so re-sent tickets get a consistent answer
-        # (never a contradictory "Declined (R6)") while allowing in-progress retries of the SAME ticket to complete!
+        # Check already-settled AND in-flight settlement status BEFORE evaluate_return so re-sent or recovered
+        # tickets NEVER get a contradictory "Declined (R6)" after a partial refund + 503 reply failure!
         if order_obj and not facts.get("returned_kit_part"):
             cand_lines = order_obj.get("lines") or []
             cand_line_id = str((cand_lines[0].get("line_id") or cand_lines[0].get("id") or "line-1")) if cand_lines else "line-1"
@@ -1645,6 +1702,23 @@ async def handle_delivery(
                     if req_item in str(ln.get("name", "")).lower():
                         cand_line_id = str(ln.get("line_id") or ln.get("id") or "line-1")
                         break
+            in_flight_rec = store.get_pending(f"line_in_flight_settlement:{{order_obj['order_id']}}:{{cand_line_id}}")
+            if in_flight_rec and in_flight_rec.get("ticket_id") == ticket_id:
+                await _execute_money_action(
+                    world=world,
+                    store=store,
+                    ticket_id=ticket_id,
+                    order_id=in_flight_rec["order_id"],
+                    line_id=in_flight_rec["line_id"],
+                    action=in_flight_rec["action"],
+                    amount=float(in_flight_rec["amount"]),
+                    shipping_refund=float(in_flight_rec.get("shipping_refund", 0.0)),
+                    free_label=bool(in_flight_rec.get("free_label", False)),
+                    rules=list(in_flight_rec.get("rules") or []),
+                    reason=str(in_flight_rec.get("reason") or ""),
+                    approved_override=bool(in_flight_rec.get("approved_override", False)),
+                )
+                return "handled", f"Resumed and completed {{in_flight_rec['action']}} of ${{in_flight_rec['amount']:.2f}} for ticket {{ticket_id}}"
             settled_rec = store.get_pending(f"line_settled:{{order_obj['order_id']}}:{{cand_line_id}}")
             if settled_rec:
                 if settled_rec.get("ticket_id") == ticket_id:
@@ -1893,10 +1967,9 @@ async def handle_delivery(
                     approved_override=False,
                 )
                 return "handled", f"Completed {{decision.action}} of ${{decision.amount:.2f}} for ticket {{ticket_id}}"
-        except Exception:
+        finally:
             if line_lock_key:
                 store.delete_pending(line_lock_key)
-            raise
 
     return "handled", f"Acknowledged delivery kind {{req.kind}}"
 

@@ -151,16 +151,21 @@ class BlackBoxTestSession:
         popen_kwargs: dict[str, Any] = {}
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             # Stage product code and state DB in a clean 0o755 directory (SIMHOURS_WORKDIR-first via
-            # HARNESS_SANDBOX_STAGING_DIR, fallback /tmp) and drop privileges to `nobody:nogroup`
-            # (`extra_groups=[]`, FAIL-CLOSED!) so `0o700` checks & gate_reports are kernel-blocked.
+            # HARNESS_SANDBOX_STAGING_DIR, fallback /tmp) and drop privileges to `dh-candidate` (fallback
+            # `nobody:nogroup`, `extra_groups=[]`, FAIL-CLOSED!) so `0o700` checks, gate_reports, `0o600`
+            # examiner.py, and `dh-live` state/environ are ALL kernel-blocked!
             try:
-                pw = pwd.getpwnam("nobody")
                 try:
-                    gid = grp.getgrnam("nogroup").gr_gid
-                except KeyError:
+                    pw = pwd.getpwnam("dh-candidate")
                     gid = pw.pw_gid
+                except KeyError:
+                    pw = pwd.getpwnam("nobody")
+                    try:
+                        gid = grp.getgrnam("nogroup").gr_gid
+                    except KeyError:
+                        gid = pw.pw_gid
             except Exception as exc:
-                raise RuntimeError(f"Fail-closed: unable to resolve nobody:nogroup for holdout candidate: {exc}") from exc
+                raise RuntimeError(f"Fail-closed: unable to resolve dh-candidate/nobody for holdout candidate: {exc}") from exc
 
             stage_parent = os.environ.get("HARNESS_SANDBOX_STAGING_DIR") or "/tmp"
             if not Path(stage_parent).exists():

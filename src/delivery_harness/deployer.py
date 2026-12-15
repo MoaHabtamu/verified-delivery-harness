@@ -94,7 +94,9 @@ class BlueGreenDeployer:
         drop_kw: dict[str, Any] = {}
         is_root = hasattr(os, "geteuid") and os.geteuid() == 0
         if is_root:
-            drop_kw = drop_to_nobody_kwargs()
+            drop_kw = drop_to_nobody_kwargs(role="live")
+            live_uid = int(drop_kw["user"])
+            live_gid = int(drop_kw["group"])
             sb_parent = sandbox_staging_parent(self.config.state_dir / "sandbox_live")
             if sb_parent == Path("/tmp"):
                 state_tag = hashlib.sha256(str(self.config.state_dir.resolve()).encode("utf-8")).hexdigest()[:12]
@@ -115,7 +117,9 @@ class BlueGreenDeployer:
             os.chmod(state_parent, 0o755)
             prod_state_dir = state_parent / product_id
             prod_state_dir.mkdir(parents=True, exist_ok=True)
-            os.chmod(prod_state_dir, 0o777)
+            # Owned strictly by dh-live (`0o700`) so dh-candidate processes CANNOT access live state DB!
+            os.chown(prod_state_dir, live_uid, live_gid)
+            os.chmod(prod_state_dir, 0o700)
             state_db = prod_state_dir / f"{product_id}.sqlite"
         else:
             snapshot_dir = self.config.state_dir / "releases" / product_id / f"{version}-{commit_sha[:8]}"
@@ -125,6 +129,8 @@ class BlueGreenDeployer:
             self.repos.export_commit_snapshot, product_repo_dir, commit_sha, snapshot_dir
         )
         if is_root:
+            live_uid = int(drop_kw["user"])
+            live_gid = int(drop_kw["group"])
             for root, _dirs, files in os.walk(snapshot_dir):
                 os.chmod(root, 0o755)
                 for fn in files:
@@ -132,7 +138,8 @@ class BlueGreenDeployer:
             for suffix in ("", "-wal", "-shm"):
                 sf = state_db.parent / (state_db.name + suffix)
                 if sf.exists():
-                    os.chmod(sf, 0o666)
+                    os.chown(sf, live_uid, live_gid)
+                    os.chmod(sf, 0o600)
 
         port = _allocate_free_port()
         log_path = self.config.state_dir / "logs" / f"{product_id}-{version}.log"

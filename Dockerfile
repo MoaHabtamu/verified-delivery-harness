@@ -10,7 +10,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && git config --global --add safe.directory '*'
+    && git config --global --add safe.directory '*' \
+    && useradd --system --uid 65501 --no-create-home --shell /usr/sbin/nologin dh-candidate \
+    && useradd --system --uid 65502 --no-create-home --shell /usr/sbin/nologin dh-live
 
 WORKDIR /app
 
@@ -18,7 +20,9 @@ COPY pyproject.toml README.md ./
 COPY src/ ./src/
 
 RUN pip install --upgrade pip && pip install . \
-    && python -c "import pytest, mcp, fastapi, uvicorn, delivery_harness; print('image runtime deps ok')"
+    && chmod 600 /app/src/delivery_harness/examiner.py \
+    && chmod 600 "$(python -c 'import delivery_harness.examiner as e; print(e.__file__)')" \
+    && python -c "import pytest, pytest_asyncio, mcp, fastapi, uvicorn, delivery_harness; print('image runtime deps ok')"
 
 RUN mkdir -p /app/workspace /app/ledger /app/conversations /app/deliveries /app/gate_reports
 

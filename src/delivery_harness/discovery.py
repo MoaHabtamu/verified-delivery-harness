@@ -561,6 +561,10 @@ class DiscoveryStage:
             raise RuntimeError(f"Failed to synthesize valid mold JSON: {last_err}")
 
         valid_turn_ids = {t.turn_id for t in turns}
+        turn_speakers: dict[str, set[str]] = {}
+        for t in turns:
+            names = {s.strip().lower() for s in (t.persona_id, t.persona_name) if s and s.strip()}
+            turn_speakers[t.turn_id] = names
         prev_sources: set[str] = set()
         if previous_mold is not None:
             for pr in previous_mold.rules:
@@ -568,14 +572,31 @@ class DiscoveryStage:
             for pd in previous_mold.decisions:
                 prev_sources.update(re.findall(r"\bQ\d+\b", pd.source or ""))
 
+        generic_src_tokens = {"turn", "question", "persona", "discovery", "interview", "brief", "qa", "q&a"}
+
         def _verify_source(src: str, reason: str, is_def: bool) -> tuple[str, str, bool]:
             cited_qs = re.findall(r"\bQ\d+\b", src or "")
-            if cited_qs and any(q not in valid_turn_ids and q not in prev_sources for q in cited_qs):
-                return (
-                    "default",
-                    f"{reason} (unverified turn citation {src!r} downgraded to default)",
-                    True,
-                )
+            if cited_qs:
+                for q in cited_qs:
+                    if q not in valid_turn_ids and q not in prev_sources:
+                        return (
+                            "default",
+                            f"{reason} (unverified turn citation {src!r} downgraded to default)",
+                            True,
+                        )
+                    if q in turn_speakers and turn_speakers[q]:
+                        # If a speaker prefix precedes `Q<n>`, verify it matches the actual logged persona!
+                        prefix = re.split(rf"\b{re.escape(q)}\b", src or "", maxsplit=1)[0].strip(" :,-/()[]")
+                        if prefix:
+                            p_low = prefix.lower()
+                            if p_low not in generic_src_tokens and not any(
+                                sp == p_low or sp in p_low or p_low in sp for sp in turn_speakers[q]
+                            ):
+                                return (
+                                    "default",
+                                    f"{reason} (unverified speaker citation {src!r} for {q} downgraded to default)",
+                                    True,
+                                )
             if str(src or "").strip().lower() == "default":
                 return src, reason, True
             return src, reason, is_def

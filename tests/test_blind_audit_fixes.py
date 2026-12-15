@@ -50,8 +50,8 @@ def _load_generated_halden(tmp_path: Path, *, holiday: bool = False):
     files = builder._generate_deterministic_product(mold)
     out_dir = tmp_path / ("v2" if holiday else "v1")
     out_dir.mkdir(parents=True, exist_ok=True)
-    rt_src = Path(__file__).resolve().parents[1] / "src/delivery_harness/product_template/runtime_lib.py"
-    (out_dir / "runtime_lib.py").write_text(rt_src.read_text(encoding="utf-8"), encoding="utf-8")
+    from delivery_harness.builder import TEMPLATE_RUNTIME_PATH
+    (out_dir / "runtime_lib.py").write_text(TEMPLATE_RUNTIME_PATH.read_text(encoding="utf-8"), encoding="utf-8")
     for k, v in files.items():
         (out_dir / k).write_text(v, encoding="utf-8")
 
@@ -381,8 +381,8 @@ async def test_junit_xml_weird_param_id_reserved_idem_mutant_extractor_retry_and
         "    if final_sale:\n        return False\n    return days <= 30 and days > 0\n",
         encoding="utf-8",
     )
-    rt_src = Path(__file__).resolve().parents[1] / "src/delivery_harness/product_template/runtime_lib.py"
-    (prod_dir / "runtime_lib.py").write_text(rt_src.read_text(encoding="utf-8"), encoding="utf-8")
+    from delivery_harness.builder import TEMPLATE_RUNTIME_PATH
+    (prod_dir / "runtime_lib.py").write_text(TEMPLATE_RUNTIME_PATH.read_text(encoding="utf-8"), encoding="utf-8")
     sha = repos.commit_all(prod_dir, stage="implement", summary="init", issue_id="1", run_id="r", order_id="o", product_id="p-xml", version="v1")
 
     # Even with max_mutants=3 (change order), MUT-NO-IDEMPOTENCY MUST be included!
@@ -881,8 +881,9 @@ async def test_blind_r3_probes_all_closed(tmp_path: Path, monkeypatch):
 
     # 6. Gate policy mutant separation (easy idempotency kill cannot carry surviving policy mutant!) & zero test-name leak & reconciled suffix
     pdir = repos.ensure_product_repo("p-pol", "PolCo")
+    from delivery_harness.builder import TEMPLATE_RUNTIME_PATH
     (pdir / "runtime_lib.py").write_text(
-        (Path(__file__).resolve().parents[1] / "src" / "delivery_harness" / "product_template" / "runtime_lib.py").read_text(encoding="utf-8"),
+        TEMPLATE_RUNTIME_PATH.read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     (pdir / "rules.py").write_text(
@@ -1043,5 +1044,278 @@ def test_approval_boundary_250(tmp_path):
     assert all(r.source == "default" and r.is_default is True for r in m_val.rules)
     assert "invoice.submitted" in m_val.payload_schemas and m_val.payload_schemas["invoice.submitted"]
     assert any(d.topic == "t" and d.source == "default" and d.is_default is True for d in m_val.decisions)
+
+
+@pytest.mark.asyncio
+async def test_blind_r4_probes_all_closed(tmp_path: Path, monkeypatch):
+    """Direct verification of ALL Blind R4 probes (Opus, Sol, and Neon)."""
+    from delivery_harness.discovery import DiscoveryStage
+    from delivery_harness.llm import SharedBudgetLedger
+    from delivery_harness.models import ConversationTurn
+    from delivery_harness.product_template.runtime_lib import DeliverPayload, create_product_app
+
+    cfg = HarnessConfig.from_env(base_dir=tmp_path / "r4")
+    ledger = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir)
+    repos = RepoManager(cfg)
+
+    # 1. Exact Decimal approval guard ($0.10 + $0.20 == $0.30 <= $0.30 MUST NOT falsely fail!)
+    st_g = StateStore(tmp_path / "g4.sqlite")
+    wc = ProductWorldClient("http://127.0.0.1:1/mcp", "tok", st_g, approval_limit_usd=0.30)
+    try:
+        wc._check_approval_guard("payments_refund", {"amount": 0.10, "shipping_usd": 0.20}, approved_override=False)
+        with pytest.raises(ApprovalGuardError):
+            wc._check_approval_guard("payments_refund", {"amount": 0.11, "shipping_usd": 0.20}, approved_override=False)
+    finally:
+        await wc.aclose()
+
+    # 2. Halden policy: customer-caused breakage != warranty defect; unmatched kit part -> hand_to_person (not full kit!)
+    v1_dir, rules_v1, ext_v1 = _load_generated_halden(tmp_path / "h4", holiday=False)
+    f_drop = ext_v1.extract_deterministic("I broke the headlamp by dropping it from a roof.")
+    assert f_drop["defective"] is False
+    dec_drop = rules_v1.evaluate_return(
+        facts=f_drop,
+        order={"delivery_date": "2026-12-01", "gift": False, "lines": [{"line_id": "L1", "name": "Headlamp", "price_paid": 45, "final_sale": True}]},
+        virtual_now="2026-12-14T10:00:00Z",
+    )
+    assert dec_drop.action == "decline"
+
+    dec_kit_miss = rules_v1.evaluate_return(
+        facts={"unused": True, "returned_kit_part": "pan"},
+        order={
+            "delivery_date": "2026-12-01", "gift": False,
+            "lines": [{
+                "line_id": "L1", "name": "Camp Kit", "price_paid": 120,
+                "kit_parts": [{"name": "bowl", "list_price": 40}, {"name": "spork", "list_price": 20}],
+            }],
+        },
+        virtual_now="2026-12-14T10:00:00Z",
+    )
+    assert dec_kit_miss.action == "hand_to_person"
+
+    # 3. OOS defective > approval limit releases line_lock so approval.decided executes refund (Neon P1 #2),
+    #    early approval is NOT cached (Sol #5), refund-then-503 resumes without R6 decline (Sol #5),
+    #    and nested {"ticket": {"ticket_id": ...}} uses inner ticket_id (Opus #9)!
+    for k in ("rules", "extractor", "runtime_lib"):
+        sys.modules.pop(k, None)
+    sys.path.insert(0, str(v1_dir))
+    try:
+        spec = importlib.util.spec_from_file_location("r4_app_v1", v1_dir / "app.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["r4_app_v1"] = mod
+        spec.loader.exec_module(mod)
+        h_v1 = mod.handle_delivery
+    finally:
+        sys.path.remove(str(v1_dir))
+
+    st_oos = StateStore(tmp_path / "oos.sqlite")
+    ext_rt = BoundedExtractor()
+
+    class OosAnd503World:
+        def __init__(self):
+            self.refunds: list[dict] = []
+            self.replies: list[dict] = []
+            self.fail_reply_once = True
+
+        async def call_tool(self, name: str, args: dict | None = None, *, idempotency_key: str | None = None, approved_override: bool = False):
+            a = dict(args or {})
+            if name == "payments_get_order":
+                if a.get("order_id") == "ORD-DEF-400":
+                    return {
+                        "order_id": "ORD-DEF-400", "customer_email": "d@x.com", "delivery_date": "2026-12-01",
+                        "shipping_fee": 10.0, "gift": False,
+                        "lines": [{"line_id": "L1", "name": "Tent", "price_paid": 400.0, "already_refunded": 0.0}],
+                    }
+                return {
+                    "order_id": "ORD-503", "customer_email": "s@x.com", "delivery_date": "2026-12-01",
+                    "shipping_fee": 0.0, "gift": False,
+                    "lines": [{"line_id": "L1", "name": "Jacket", "price_paid": 180.0, "already_refunded": 172.0 if any(r.get("order_id") == "ORD-503" for r in self.refunds) else 0.0}],
+                }
+            if name == "helpdesk_customer_returns":
+                return {"count": 0}
+            if name == "payments_replacement":
+                return {"out_of_stock": True}
+            if name == "teamchat_request_approval":
+                return {"approval_id": "APR-DEF-1"}
+            if name == "payments_refund":
+                if not any(r.get("order_id") == a.get("order_id") for r in self.refunds):
+                    self.refunds.append(a)
+                return {"ok": True}
+            if name == "helpdesk_reply":
+                if a.get("ticket_id") == "T-503" and self.fail_reply_once:
+                    self.fail_reply_once = False
+                    raise RuntimeError("HTTP 503 Service Unavailable")
+                self.replies.append(a)
+                return {"ok": True}
+            return {"ok": True}
+
+    ow = OosAnd503World()
+    # 3a. OOS defective $400+$10 -> requests approval, then approval.decided executes $400+$10 refund cleanly!
+    s1, _ = await h_v1(
+        DeliverPayload(request_id="r-oos-1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket": {"ticket_id": "T-DEF-400", "order_id": "ORD-DEF-400", "body": "Tent arrived defective"}}),
+        ow, st_oos, ext_rt,
+    )
+    assert s1 == "deferred"
+    s2, _ = await h_v1(
+        DeliverPayload(request_id="r-oos-2", kind="approval.decided", virtual_now="2026-12-14T10:05:00Z", payload={"event_id": "ev-oos", "approval_id": "APR-DEF-1", "approved": True, "amount": 410.00}),
+        ow, st_oos, ext_rt,
+    )
+    assert s2 == "handled"
+    assert any(r["order_id"] == "ORD-DEF-400" and r["amount"] == pytest.approx(400.0) for r in ow.refunds)
+    assert any(r["ticket_id"] == "T-DEF-400" for r in ow.replies)
+
+    # 3b. Partial refund succeeded then reply threw 503 -> retry resumes cleanly WITHOUT R6 decline!
+    with pytest.raises(RuntimeError, match="503"):
+        await h_v1(
+            DeliverPayload(request_id="r-503-a", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-503", "order_id": "ORD-503", "body": "Unworn jacket refund"}),
+            ow, st_oos, ext_rt,
+        )
+    s_rec, _ = await h_v1(
+        DeliverPayload(request_id="r-503-b", kind="ticket.created", virtual_now="2026-12-14T10:01:00Z", payload={"ticket_id": "T-503", "order_id": "ORD-503", "body": "Unworn jacket refund"}),
+        ow, st_oos, ext_rt,
+    )
+    assert s_rec == "handled"
+    t503_replies = [r["message"] for r in ow.replies if r["ticket_id"] == "T-503"]
+    assert t503_replies and "172.00" in t503_replies[-1] and "already been refunded" not in t503_replies[-1].lower()
+
+    # 4. Outage pending_retry resumed by v2 on startup AND early approval NOT cached!
+    from starlette.testclient import TestClient
+    shared_db_path = tmp_path / "cutover_outage.sqlite"
+    monkeypatch.setenv("PRODUCT_STATE_DB", str(shared_db_path))
+    state_flag = {"down": True, "done_by": None, "pending_ready": False}
+
+    async def _v1_h(req: DeliverPayload, w, s, e):
+        if req.kind == "approval.decided" and not state_flag["pending_ready"]:
+            return "deferred", "No pending action found yet for approval APR-EARLY"
+        if req.kind == "approval.decided":
+            return "handled", "Early approval completed"
+        if state_flag["down"]:
+            raise RuntimeError("HTTP 503 Service Unavailable")
+        state_flag["done_by"] = "v1"
+        return "handled", "done v1"
+
+    async def _v2_h(req: DeliverPayload, w, s, e):
+        state_flag["done_by"] = "v2"
+        return "handled", "done v2"
+
+    with TestClient(create_product_app(version="v1", handler=_v1_h)) as tc1:
+        # Early approval arrives before pending exists -> transient=True, NOT cached!
+        ra1 = tc1.post("/deliver", json={"request_id": "req-early-apr", "kind": "approval.decided", "virtual_now": "2026-12-14T10:00:00Z", "payload": {}})
+        assert ra1.json()["status"] == "deferred" and ra1.json()["transient"] is True
+        state_flag["pending_ready"] = True
+        ra2 = tc1.post("/deliver", json={"request_id": "req-early-apr", "kind": "approval.decided", "virtual_now": "2026-12-14T10:01:00Z", "payload": {}})
+        assert ra2.json()["status"] == "handled"
+
+        # Outage during v1 -> deferred with pending_retry persisted, then v1 shuts down!
+        ro = tc1.post("/deliver", json={"request_id": "req-out-cutover", "kind": "ticket.created", "virtual_now": "2026-12-14T10:02:00Z", "payload": {}})
+        assert ro.json()["status"] == "deferred" and ro.json()["transient"] is True
+
+    # v2 starts up on the SAME SQLite DB -> resumes pending_retry:req-out-cutover automatically!
+    state_flag["down"] = False
+    with TestClient(create_product_app(version="v2", handler=_v2_h)) as tc2:
+        for _ in range(30):
+            if state_flag["done_by"] == "v2":
+                break
+            await asyncio.sleep(0.1)
+        assert state_flag["done_by"] == "v2"
+        st_chk = StateStore(shared_db_path)
+        assert st_chk.get_delivery("req-out-cutover")["served_by_version"] == "v2"
+        assert st_chk.get_pending("pending_retry:req-out-cutover") is None
+
+    # 5. Gate rejects skipped non-money test, mutates >=/< / Decimal(int) / dict.get(), AND fails when 0 valid policy mutants exist!
+    pdir = repos.ensure_product_repo("p-g4", "G4Co")
+    from delivery_harness.builder import TEMPLATE_RUNTIME_PATH
+    (pdir / "runtime_lib.py").write_text(
+        TEMPLATE_RUNTIME_PATH.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (pdir / "rules.py").write_text(
+        "from decimal import Decimal\ndef check(order):\n    if order.get('blocked'):\n        return False\n    return Decimal(order.get('amt', 0)) >= Decimal(500)\n",
+        encoding="utf-8",
+    )
+    (pdir / "app.py").write_text(
+        "import runtime_lib\nC={'n':0}\nasync def _h(r, w, s, e):\n    C['n']+=1\n    return 'handled', f\"c{C['n']}\"\napp = runtime_lib.create_product_app(version='v1', handler=_h)\n",
+        encoding="utf-8",
+    )
+    sha_g4 = repos.commit_all(pdir, stage="implement", summary="init", issue_id="1", run_id="r", order_id="o", product_id="p-g4", version="v1")
+    from delivery_harness.gate import _generate_ast_mutants
+    muts_g4 = _generate_ast_mutants(pdir, max_mutants=5)
+    mut_ids = {m.mutant_id for m in muts_g4}
+    assert "AST-FLIP-GT" in mut_ids  # caught >= !
+    assert "AST-ZERO-DECIMAL" in mut_ids  # caught Decimal(500)!
+    assert any(mid.startswith("AST-BYPASS-") for mid in mut_ids)  # caught if order.get('blocked')!
+
+    # Skipped non-money test MUST fail gate (ok=False, total_checks includes skipped)!
+    cdir = repos.ensure_checks_repo("p-g4", "G4Co")
+    (cdir / "test_holdout.py").write_text(
+        "import pytest\ndef test_pass(): assert True\n@pytest.mark.skip(reason='s')\ndef test_skip_nonmoney(): assert True\n",
+        encoding="utf-8",
+    )
+    (cdir / "coverage_map.json").write_text(json.dumps({"rule_coverage": {"R1": ["test_pass"]}, "money_tests": []}), encoding="utf-8")
+    order_g4 = SubmitOrderRequest(
+        order_id="o-g4", run_id="r-g4", kind="new_product", client_name="G4Co", request_text="t",
+        world=WorldConfig(mcp_url="http://127.0.0.1:1/mcp", factory_token="f", app_token="a"),
+        virtual_now="2026-12-14T00:00:00Z",
+    )
+    mold_g4 = ProductMold(
+        product_id="p-g4", version="v1", client_name="G4Co", order_id="o-g4", run_id="r-g4", summary="s",
+        rules=[MoldRule(id="R1", title="Policy", description="d", moves_money=False)],
+    )
+    gate = ReleaseGate(cfg, ledger, repos)
+    rep_skip = gate.evaluate(order=order_g4, mold=mold_g4, product_dir=pdir, checks_dir=cdir, commit_sha=sha_g4, max_mutants=0)
+    assert rep_skip.passed is False
+    assert rep_skip.failed_checks >= 1
+
+    # Policy-blind rules.py (0 valid policy mutants) MUST fail gate even if MUT-NO-IDEMPOTENCY is killed!
+    (pdir / "rules.py").write_text("def noop(): return True\n", encoding="utf-8")
+    sha_noop = repos.commit_all(pdir, stage="implement", summary="noop", issue_id="1", run_id="r", order_id="o", product_id="p-g4", version="v1")
+    (cdir / "test_holdout.py").write_text(
+        '''import os, sys
+from starlette.testclient import TestClient
+sys.path.insert(0, os.environ["PRODUCT_APP_DIR"])
+import app as prod_app
+def test_idem_only(tmp_path):
+    os.environ["PRODUCT_STATE_DB"] = str(tmp_path / "i.sqlite")
+    with TestClient(prod_app.app) as tc:
+        r1 = tc.post("/deliver", json={"request_id": "x", "kind": "k", "virtual_now": "2026-12-14T00:00:00Z", "payload": {}})
+        r2 = tc.post("/deliver", json={"request_id": "x", "kind": "k", "virtual_now": "2026-12-14T00:00:00Z", "payload": {}})
+        assert r1.json()["summary"] == r2.json()["summary"] == "c1"
+''',
+        encoding="utf-8",
+    )
+    (cdir / "coverage_map.json").write_text(json.dumps({"rule_coverage": {"R1": ["test_idem_only"]}, "money_tests": []}), encoding="utf-8")
+    rep_noop = gate.evaluate(order=order_g4, mold=mold_g4, product_dir=pdir, checks_dir=cdir, commit_sha=sha_noop, max_mutants=5)
+    assert rep_noop.passed is False
+    assert any("0 valid policy mutants" in s for s in rep_noop.failure_summary)
+
+    # 6. Discovery provenance downgrades wrong speaker prefix ("different-person Q1") to default!
+    class WrongSpeakerLLM:
+        async def complete(self, **kwargs):
+            from delivery_harness.llm import LLMResponse
+            return LLMResponse(
+                text=json.dumps({
+                    "summary": "S",
+                    "delivery_kinds": ["ticket.created"],
+                    "payload_schemas": {"ticket.created": {"fields": ["ticket_id"]}},
+                    "rules": [{"id": "R1", "title": "A", "description": "d", "source": "different-person Q1", "is_default": False}],
+                    "decisions": [],
+                }),
+                provider="openai", model="gpt-4o", input_tokens=5, output_tokens=5, cost_usd=0.001, duration_s=0.01,
+            )
+
+    disc = DiscoveryStage(cfg, WrongSpeakerLLM(), ledger)  # type: ignore[arg-type]
+    m_sp = await disc._synthesize_mold_llm(
+        route=cfg.routes["discover"], order=order_g4, product_id="p-sp", version="v1",
+        view_data={}, resources_text="", sample_outputs={}, service_tools=[],
+        turns=[ConversationTurn(turn_id="Q1", persona_id="staff", persona_name="Alice", question="q", answer="a")],
+        previous_mold=None, conv_rel="conversations/sp.json",
+    )
+    assert m_sp.rules[0].source == "default" and m_sp.rules[0].is_default is True
+
+    # 7. Canonical budget_db_path matches between HarnessConfig and SharedBudgetLedger
+    p_b1 = cfg.budget_db_path("run-canonical-1")
+    SharedBudgetLedger(p_b1, cfg.budget_usd).trigger_kill_switch()
+    assert SharedBudgetLedger(cfg.budget_db_path("run-canonical-1"), cfg.budget_usd).is_killed() is True
+
 
 

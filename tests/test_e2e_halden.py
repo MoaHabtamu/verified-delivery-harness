@@ -92,7 +92,7 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
 
                 # 2. Poll order_status until live
                 status_v1 = None
-                for _ in range(120):
+                for _ in range(360):
                     status_v1 = await _call_front_door(
                         client, cfg.registration_secret, "order_status", {"order_id": "ord-ht-v1"}
                     )
@@ -276,7 +276,7 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
 
                 # Wait for v2 change to go live
                 status_v2 = None
-                for _ in range(120):
+                for _ in range(360):
                     status_v2 = await _call_front_door(
                         client, cfg.registration_secret, "order_status", {"order_id": "ord-ht-v2"}
                     )

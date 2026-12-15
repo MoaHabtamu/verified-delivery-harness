@@ -260,11 +260,14 @@ MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "o3-mini": (1.10, 4.40),
     "o3": (2.00, 8.00),
     "o1": (15.00, 60.00),
+    "claude-sonnet-4-6": (3.00, 15.00),
     "claude-sonnet-4-5": (3.00, 15.00),
     "claude-haiku-4-5": (1.00, 5.00),
     "claude-3-5-sonnet-latest": (3.00, 15.00),
     "claude-3-5-haiku-latest": (0.80, 4.00),
+    "claude-opus-4-6": (5.00, 25.00),
     "claude-opus-4-5": (5.00, 25.00),
+    "claude-opus-5-5": (5.00, 25.00),
 }
 
 
@@ -859,11 +862,11 @@ class MeteredLLMClient:
         max_tokens: int,
     ) -> dict[str, Any]:
         url = build_anthropic_messages_url(base_url)
+        # Omit `temperature` on Anthropic Messages API for broad compatibility with current Claude models
         payload = {
             "model": model,
             "system": system,
             "messages": [{"role": "user", "content": user}],
-            "temperature": temperature,
             "max_tokens": max_tokens,
         }
         headers = {

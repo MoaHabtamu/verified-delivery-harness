@@ -72,13 +72,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "kill-run":
-        import hashlib
-        import re
         from delivery_harness.llm import SharedBudgetLedger
 
-        slug = re.sub(r"[^a-z0-9]+", "-", args.run_id.lower()).strip("-")[:32] or "run"
-        run_hash = hashlib.sha256(args.run_id.encode("utf-8")).hexdigest()[:8]
-        db_path = cfg.state_dir / f"budget_{slug}_{run_hash}.sqlite"
+        db_path = cfg.budget_db_path(args.run_id)
         ledger_db = SharedBudgetLedger(db_path, cfg.budget_usd)
         ledger_db.trigger_kill_switch()
         print(f"Activated persisted kill switch for run_id={args.run_id} ({db_path})")

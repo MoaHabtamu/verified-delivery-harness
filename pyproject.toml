@@ -16,12 +16,11 @@ dependencies = [
     "pyyaml>=6.0.2",
     "mcp>=2.3.0,<3.0.0",
     "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
 ]
 
 [project.optional-dependencies]
-dev = [
-    "pytest-asyncio>=0.24.0",
-]
+dev = []
 
 [project.scripts]
 delivery-harness = "delivery_harness.cli:main"

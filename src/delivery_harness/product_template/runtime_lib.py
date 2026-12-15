@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager, closing
 import contextvars
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
 import math
@@ -48,11 +49,14 @@ PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "o3-mini": (1.10, 4.40),
     "o3": (2.00, 8.00),
     "o1": (15.00, 60.00),
+    "claude-sonnet-4-6": (3.00, 15.00),
     "claude-sonnet-4-5": (3.00, 15.00),
     "claude-haiku-4-5": (1.00, 5.00),
     "claude-3-5-sonnet-latest": (3.00, 15.00),
     "claude-3-5-haiku-latest": (0.80, 4.00),
+    "claude-opus-4-6": (5.00, 25.00),
     "claude-opus-4-5": (5.00, 25.00),
+    "claude-opus-5-5": (5.00, 25.00),
 }
 
 
@@ -435,10 +439,14 @@ class ProductWorldClient:
                 return None, True
         return None, True
 
-    def _extract_amounts_usd(self, obj: Any, depth: int = 0) -> tuple[list[float], bool]:
+    @staticmethod
+    def _to_dec(val: float) -> Decimal:
+        return Decimal(str(val)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+
+    def _extract_amounts_usd(self, obj: Any, depth: int = 0) -> tuple[list[Decimal], bool]:
         if depth > 2 or not isinstance(obj, dict):
             return [], False
-        found: list[float] = []
+        found: list[Decimal] = []
         had_invalid = False
         dollar_keys = {
             "amount", "amounts", "amount_usd", "refund", "refund_amount", "refund_usd",
@@ -458,7 +466,7 @@ class ProductWorldClient:
                 had_invalid = had_invalid or sub_inv
                 continue
             if isinstance(val, list):
-                list_total = 0.0
+                list_total = Decimal("0.00")
                 has_list_amt = False
                 for item in val:
                     if isinstance(item, dict):
@@ -474,7 +482,7 @@ class ProductWorldClient:
                         if inv:
                             had_invalid = True
                         elif num is not None:
-                            amt = num / 100.0 if is_cents_key else num
+                            amt = self._to_dec(num) / Decimal("100") if is_cents_key else self._to_dec(num)
                             found.append(amt)
                             list_total += amt
                             has_list_amt = True
@@ -486,19 +494,19 @@ class ProductWorldClient:
                 if inv:
                     had_invalid = True
                 elif num is not None:
-                    found.append(num / 100.0)
+                    found.append(self._to_dec(num) / Decimal("100"))
             elif is_dollar_key:
                 num, inv = self._parse_numeric_amount(val)
                 if inv:
                     had_invalid = True
                 elif num is not None:
-                    found.append(num)
+                    found.append(self._to_dec(num))
         return found, had_invalid
 
-    def _extract_shipping_usd(self, obj: Any, depth: int = 0) -> tuple[float, bool]:
+    def _extract_shipping_usd(self, obj: Any, depth: int = 0) -> tuple[Decimal, bool]:
         if depth > 2 or not isinstance(obj, dict):
-            return 0.0, False
-        ship_max = 0.0
+            return Decimal("0.00"), False
+        ship_max = Decimal("0.00")
         had_invalid = False
         for key, val in obj.items():
             k = str(key).lower()
@@ -508,7 +516,7 @@ class ProductWorldClient:
                 had_invalid = had_invalid or sub_inv
                 continue
             if isinstance(val, list):
-                list_ship = 0.0
+                list_ship = Decimal("0.00")
                 for item in val:
                     if isinstance(item, dict):
                         sub_s, sub_inv = self._extract_shipping_usd(item, depth + 1)
@@ -523,7 +531,7 @@ class ProductWorldClient:
                 if sinv:
                     had_invalid = True
                 elif sval is not None and sval > 0:
-                    amt = sval / 100.0 if k.endswith("_cents") else sval
+                    amt = self._to_dec(sval) / Decimal("100") if k.endswith("_cents") else self._to_dec(sval)
                     ship_max = max(ship_max, amt)
         return ship_max, had_invalid
 
@@ -542,12 +550,15 @@ class ProductWorldClient:
             raise ApprovalGuardError(
                 f"Runtime safety guard blocked '{tool_name}': unparseable or non-finite money amount without approval"
             )
-        if not amounts and shipping_extra <= 0:
+        if not amounts and shipping_extra <= Decimal("0.00"):
             return
-        effective_total = (max(amounts) if amounts else 0.0) + shipping_extra
-        if effective_total > self.approval_limit_usd:
+        effective_total = ((max(amounts) if amounts else Decimal("0.00")) + shipping_extra).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        limit_dec = Decimal(str(self.approval_limit_usd)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if effective_total > limit_dec:
             raise ApprovalGuardError(
-                f"Runtime safety guard blocked '{tool_name}' for ${effective_total:.2f} > approval limit ${self.approval_limit_usd:.2f} without approval"
+                f"Runtime safety guard blocked '{tool_name}' for ${effective_total:.2f} > approval limit ${limit_dec:.2f} without approval"
             )
 
     async def call_tool(
@@ -944,7 +955,6 @@ class BoundedExtractor:
                                     "model": self.model,
                                     "system": system,
                                     "messages": [{"role": "user", "content": user}],
-                                    "temperature": 0.0,
                                     "max_tokens": max_out,
                                 },
                             )
@@ -1097,7 +1107,19 @@ def create_product_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        _ensure_ctx()
+        store, _world, _extractor = _ensure_ctx()
+        # Resume any pending transient-outage retries orphaned by a previous version or restart!
+        for retry_key, retry_data in store.list_pending("pending_retry:"):
+            try:
+                pending_req = DeliverPayload(**retry_data)
+                if store.get_delivery(pending_req.request_id) is not None:
+                    store.delete_pending(retry_key)
+                    continue
+                task = asyncio.create_task(_background_retry_delivery(pending_req, initial_delay=0.5))
+                bg_tasks.add(task)
+                task.add_done_callback(bg_tasks.discard)
+            except Exception:
+                pass
         try:
             yield
         finally:
@@ -1115,11 +1137,11 @@ def create_product_app(
     async def health() -> dict[str, Any]:
         return {"ok": True, "version": version}
 
-    async def _background_retry_delivery(req: DeliverPayload) -> None:
+    async def _background_retry_delivery(req: DeliverPayload, *, initial_delay: float = 2.0) -> None:
         """Persistently retry a transient-outage delivery in the background until recovered or capped."""
         store, world, extractor = _ensure_ctx()
         retry_key = f"pending_retry:{req.request_id}"
-        for delay in (2.0, 4.0, 8.0, 12.0, 16.0):
+        for delay in (initial_delay, 2.0, 4.0, 8.0, 12.0, 16.0):
             try:
                 await asyncio.sleep(delay)
             except asyncio.CancelledError:
@@ -1208,16 +1230,22 @@ def create_product_app(
                 usage = extractor.pop_request_usage()
                 if status not in ("handled", "deferred", "rejected"):
                     status = "handled"
+                # Do NOT cache transient/out-of-order deferrals (e.g. approval.decided arriving before
+                # its pending approval record exists) so replaying the same request_id succeeds later!
+                is_retryable_deferral = (
+                    status == "deferred" and "no pending action found" in summary.lower()
+                )
                 result = DeliverResult(
                     request_id=req.request_id,
                     status=status,
                     served_by_version=version,
                     summary=summary,
                     usage=usage,
-                    transient=False,
+                    transient=is_retryable_deferral,
                 )
-                store.save_delivery(req.request_id, result.model_dump())
-                store.delete_pending(f"pending_retry:{req.request_id}")
+                if not is_retryable_deferral:
+                    store.save_delivery(req.request_id, result.model_dump())
+                    store.delete_pending(f"pending_retry:{req.request_id}")
                 return result
         finally:
             cur_lock, cur_waiters = req_locks[req.request_id]

@@ -83,7 +83,7 @@ class HarnessConfig:
     openai_api_key: str = ""
     anthropic_api_key: str = ""
     default_openai_model: str = "gpt-4o"
-    default_anthropic_model: str = "claude-sonnet-4-5"
+    default_anthropic_model: str = "claude-sonnet-4-6"
     default_openai_fast_model: str = "gpt-4o-mini"
     default_anthropic_fast_model: str = "claude-haiku-4-5"
 
@@ -134,7 +134,7 @@ class HarnessConfig:
         anthropic_ready = bool(anthropic_key and (not sandbox_model_mode or anthropic_url))
 
         default_oai_model = os.getenv("HARNESS_OPENAI_MODEL", "gpt-4o")
-        default_ant_model = os.getenv("HARNESS_ANTHROPIC_MODEL", "claude-sonnet-4-5")
+        default_ant_model = os.getenv("HARNESS_ANTHROPIC_MODEL", "claude-sonnet-4-6")
         default_oai_fast = os.getenv("HARNESS_OPENAI_FAST_MODEL", "gpt-4o-mini")
         default_ant_fast = os.getenv("HARNESS_ANTHROPIC_FAST_MODEL", "claude-haiku-4-5")
 
@@ -268,10 +268,51 @@ class HarnessConfig:
             self.gate_reports_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
-        # Keep checks_dir and gate_reports_dir strictly 0o700 so unprivileged `nobody` subprocesses
+        # Keep checks_dir and gate_reports_dir strictly 0o700 so unprivileged subprocesses
         # (builder verification, holdout candidate apps, and deployed live apps) get kernel EACCES.
         for restricted in (self.checks_dir, self.gate_reports_dir):
             try:
                 os.chmod(restricted, 0o700)
             except OSError:
                 pass
+
+    def budget_db_path(self, run_id: str) -> Path:
+        """Single canonical path for `SharedBudgetLedger` used by BOTH orchestrator and CLI `kill-run`."""
+        import hashlib
+        import re
+
+        slug = re.sub(r"[^a-z0-9]+", "-", run_id.lower()).strip("-")[:32] or "run"
+        run_hash = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
+        filename = f"budget_{slug}_{run_hash}.sqlite"
+
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            import grp
+            import pwd
+
+            pref = self.state_dir / "shared_budget"
+            budget_dir: Path | None = None
+            try:
+                pref.mkdir(parents=True, exist_ok=True)
+                os.chmod(pref, 0o755)
+                cur = pref.resolve()
+                traversable = all(
+                    (p == Path("/")) or (not p.exists()) or bool(p.stat().st_mode & 0o001)
+                    for p in (cur, *cur.parents)
+                )
+                if traversable:
+                    budget_dir = pref
+            except OSError:
+                budget_dir = None
+            if budget_dir is None:
+                state_tag = hashlib.sha256(str(self.state_dir.resolve()).encode("utf-8")).hexdigest()[:12]
+                budget_dir = Path("/tmp") / f"dh-budget-{state_tag}"
+                budget_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                live_pw = pwd.getpwnam("dh-live")
+                os.chown(budget_dir, 0, live_pw.pw_gid)
+                os.chmod(budget_dir, 0o770)
+            except (KeyError, OSError):
+                os.chmod(budget_dir, 0o777)
+            return budget_dir / filename
+
+        return self.state_dir / filename

@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import re
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 
 from delivery_harness.builder import BuilderStage
 from delivery_harness.config import HarnessConfig
@@ -210,31 +212,26 @@ class HarnessOrchestrator:
 
     def _llm_for_order(self, order: SubmitOrderRequest) -> MeteredLLMClient:
         if order.run_id not in self._run_llms:
-            run_hash = hashlib.sha256(order.run_id.encode("utf-8")).hexdigest()[:8]
-            import os
-            from delivery_harness.builder import sandbox_staging_parent
-
-            if hasattr(os, "geteuid") and os.geteuid() == 0:
-                sb_parent = sandbox_staging_parent(self.config.state_dir / "shared_budget")
-                if sb_parent == Path("/tmp"):
-                    state_tag = hashlib.sha256(str(self.config.state_dir.resolve()).encode("utf-8")).hexdigest()[:12]
-                    budget_dir = sb_parent / f"dh-budget-{state_tag}"
-                else:
-                    budget_dir = sb_parent
-                budget_dir.mkdir(parents=True, exist_ok=True)
-                os.chmod(budget_dir, 0o777)
-                budget_db = budget_dir / f"budget_{_slugify(order.run_id)}_{run_hash}.sqlite"
-            else:
-                budget_db = self.config.state_dir / f"budget_{_slugify(order.run_id)}_{run_hash}.sqlite"
+            budget_db = self.config.budget_db_path(order.run_id)
             client = MeteredLLMClient(
                 self.config, model_gateway=order.model_gateway, budget_db_path=budget_db
             )
             if hasattr(os, "geteuid") and os.geteuid() == 0:
+                import pwd
+
+                try:
+                    live_gid = pwd.getpwnam("dh-live").pw_gid
+                except KeyError:
+                    live_gid = None
                 for suffix in ("", "-wal", "-shm"):
                     sf = budget_db.parent / (budget_db.name + suffix)
                     if sf.exists():
                         try:
-                            os.chmod(sf, 0o666)
+                            if live_gid is not None:
+                                os.chown(sf, 0, live_gid)
+                                os.chmod(sf, 0o660)
+                            else:
+                                os.chmod(sf, 0o666)
                         except OSError:
                             pass
             self._run_llms[order.run_id] = client
@@ -268,14 +265,6 @@ class HarnessOrchestrator:
         order = tracker.order
         product_id = tracker.product_id
         version = tracker.version
-        llm = self._llm_for_order(order)
-        implement_route, examine_route = self._resolve_order_routes(llm)
-        world = WorldMCPClient(order.world.mcp_url, order.world.factory_token)
-
-        discovery = DiscoveryStage(self.config, llm, self.ledger)
-        builder = BuilderStage(self.config, llm, self.ledger, self.repos)
-        examiner = ExaminerStage(self.config, llm, self.ledger, self.repos)
-        gate = ReleaseGate(self.config, self.ledger, self.repos)
 
         async with self._build_lock_for(product_id):
             product_dir = self.repos.product_repo_dir(product_id)
@@ -286,8 +275,22 @@ class HarnessOrchestrator:
             gate_report = None
             degraded_fallback = False
             fallback_reason = ""
+            llm: MeteredLLMClient | None = None
+            world: WorldMCPClient | None = None
+            discovery: DiscoveryStage | None = None
+            builder: BuilderStage | None = None
+            gate: ReleaseGate | None = None
 
             try:
+                llm = self._llm_for_order(order)
+                implement_route, examine_route = self._resolve_order_routes(llm)
+                world = WorldMCPClient(order.world.mcp_url, order.world.factory_token)
+
+                discovery = DiscoveryStage(self.config, llm, self.ledger)
+                builder = BuilderStage(self.config, llm, self.ledger, self.repos)
+                examiner = ExaminerStage(self.config, llm, self.ledger, self.repos)
+                gate = ReleaseGate(self.config, self.ledger, self.repos)
+
                 # Enforce persisted kill switch BEFORE any stage runs (including offline/no-model orders!)
                 llm.check_kill_switch()
                 product_dir = await asyncio.to_thread(
@@ -371,6 +374,8 @@ class HarnessOrchestrator:
                     if isinstance(ex_res, BaseException):
                         raise ex_res
                     checks_dir, checks_sha = ex_res
+                    if isinstance(imp_res, (KillSwitchTriggeredError, BudgetExceededError, asyncio.CancelledError)):
+                        raise imp_res
                     if isinstance(imp_res, BaseException):
                         sanitized_feedback = [f"Build error on parallel attempt 1: {imp_res}"]
                         parallel_attempt1_ok = False
@@ -510,6 +515,8 @@ class HarnessOrchestrator:
             change_activated = False
             release_tag = f"{product_id}-{version}"
             try:
+                if llm is None or world is None or discovery is None or builder is None or gate is None:
+                    raise RuntimeError(fallback_reason or "Order initialization failed before stage setup")
                 if degraded_fallback:
                     if not (product_dir / ".git").exists():
                         product_dir = await asyncio.to_thread(
