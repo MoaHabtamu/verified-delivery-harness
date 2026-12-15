@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import closing
 import json
+import os
 import re
 import sqlite3
 import time
@@ -389,6 +390,8 @@ class MeteredLLMClient:
         self._discovered_openai_fast_model: str | None = None
         self._discovered_anthropic_model: str | None = None
         self._discovered_anthropic_fast_model: str | None = None
+        self._model_overrides: dict[tuple[str, str], str] = {}
+        self.http_timeout_seconds: float = float(os.getenv("HARNESS_LLM_TIMEOUT_SECONDS", "300.0") or "300.0")
 
     def _compute_budget(self, explicit_budget: float | None = None) -> float:
         caps = [float(self.config.budget_usd)]
@@ -617,9 +620,14 @@ class MeteredLLMClient:
                 "No LLM provider endpoint+key configured (check SIMHOURS_MODEL_* or OPENAI_API_KEY/ANTHROPIC_API_KEY)"
             )
 
+        # Reuse cached discovered model ID for this (provider, requested_model) to avoid repeated 404 round-trips
+        requested_model = model
+        model = self._model_overrides.get((provider, requested_model), requested_model)
+
         return await self._complete_impl(
             provider=provider,
             model=model,
+            requested_model=requested_model,
             base_url=base_url,
             api_key=api_key,
             system=system,
@@ -634,6 +642,7 @@ class MeteredLLMClient:
         *,
         provider: str,
         model: str,
+        requested_model: str = "",
         base_url: str,
         api_key: str,
         system: str,
@@ -689,6 +698,8 @@ class MeteredLLMClient:
         last_exc: Exception | None = None
         resp: dict[str, Any] | None = None
         discovered_retry = False
+        timeout_count = 0
+        orig_requested = requested_model or model
 
         try:
             for attempt in range(self.max_retries + 1):
@@ -758,12 +769,21 @@ class MeteredLLMClient:
                             raw_est = new_raw
                             effective_res = new_est
                             model = alt_model
+                            self._model_overrides[(provider, orig_requested)] = alt_model
                             continue
                     if status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
                         await asyncio.sleep(min(0.6 * (2**attempt), 8.0))
                         continue
                     raise
-                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                except httpx.TimeoutException as exc:
+                    last_exc = exc
+                    timeout_count += 1
+                    # Cap timeout retries at 1 retry (2 total attempts) so a slow gateway cannot quadruple spend
+                    if timeout_count <= 1 and attempt < self.max_retries:
+                        await asyncio.sleep(min(0.6 * (2**attempt), 4.0))
+                        continue
+                    raise
+                except httpx.TransportError as exc:
                     last_exc = exc
                     if attempt < self.max_retries:
                         await asyncio.sleep(min(0.6 * (2**attempt), 8.0))
@@ -776,6 +796,9 @@ class MeteredLLMClient:
             duration = time.monotonic() - t0
             actual_tok_est = estimate_cost(model, resp["input_tokens"], resp["output_tokens"])
             cost = float(resp["cost_usd"]) if resp.get("cost_usd") is not None else actual_tok_est
+            # Account for any earlier timed-out attempt that the gateway may have already billed
+            if timeout_count > 0:
+                cost += max(0.001, raw_est * 0.5) * timeout_count
             async with self._budget_lock:
                 self.spent_usd = self._budget_ledger.settle_lease(
                     lease_id,
@@ -788,7 +811,17 @@ class MeteredLLMClient:
                 self.total_output_tokens += resp["output_tokens"]
         except BaseException:
             async with self._budget_lock:
-                self._budget_ledger.release_lease(lease_id)
+                if timeout_count > 0:
+                    # A timed-out HTTP request may still have been processed & billed by the gateway:
+                    # conservatively debit an estimate instead of silently releasing $0.00!
+                    est_billed = max(0.001, raw_est * 0.5) * timeout_count
+                    self.spent_usd = self._budget_ledger.settle_lease(
+                        lease_id,
+                        est_billed,
+                        raw_est_usd=raw_est,
+                    )
+                else:
+                    self._budget_ledger.release_lease(lease_id)
                 _, self.spent_usd, self._reserved_usd = self._budget_ledger.snapshot()
             raise
 
@@ -835,7 +868,7 @@ class MeteredLLMClient:
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(self.http_timeout_seconds, connect=30.0)) as client:
             r = await client.post(url, json=payload, headers=headers)
             r.raise_for_status()
             data = r.json()
@@ -876,7 +909,7 @@ class MeteredLLMClient:
             "anthropic-version": "2023-06-01",
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(self.http_timeout_seconds, connect=30.0)) as client:
             r = await client.post(url, json=payload, headers=headers)
             r.raise_for_status()
             data = r.json()

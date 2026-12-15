@@ -237,6 +237,18 @@ class DiscoveryStage:
         route: StageRoute = self.config.routes["discover"]
         is_change = order.kind == "change" and previous_mold is not None
         turns: list[ConversationTurn] = []
+        # Never erase an earlier discovery attempt's logged Q&A turns on retry, and obey combined 60-question cap!
+        conv_rel = f"conversations/{product_id}-{order.order_id}.json"
+        conv_json_path = self.config.conversations_dir / f"{product_id}-{order.order_id}.json"
+        conv_md_path = self.config.conversations_dir / f"{product_id}-{order.order_id}.md"
+        if conv_json_path.exists():
+            try:
+                prev_conv = json.loads(conv_json_path.read_text(encoding="utf-8"))
+                for t_raw in prev_conv.get("turns") or []:
+                    if isinstance(t_raw, dict):
+                        turns.append(ConversationTurn.model_validate(t_raw))
+            except Exception:
+                pass
         usage_acc: dict[str, Any] = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -301,7 +313,7 @@ class DiscoveryStage:
                         except Exception as exc:
                             turns.append(
                                 ConversationTurn(
-                                    turn_id=f"Q{len(turns) + 1}",
+                                    turn_id=f"{version}:Q{len(turns) + 1}",
                                     persona_id=persona["id"],
                                     persona_name=persona["name"],
                                     question=q,
@@ -373,7 +385,7 @@ class DiscoveryStage:
                                 except Exception as ask_exc:
                                     turns.append(
                                         ConversationTurn(
-                                            turn_id=f"Q{len(turns) + 1}",
+                                            turn_id=f"{version}:Q{len(turns) + 1}",
                                             persona_id=pid,
                                             persona_name=persona_map[pid]["name"],
                                             question=qtext,
@@ -387,10 +399,7 @@ class DiscoveryStage:
                     except Exception:
                         break
 
-            # Persist conversation log (JSON + Markdown)
-            conv_rel = f"conversations/{product_id}-{order.order_id}.json"
-            conv_json_path = self.config.conversations_dir / f"{product_id}-{order.order_id}.json"
-            conv_md_path = self.config.conversations_dir / f"{product_id}-{order.order_id}.md"
+            # Persist conversation log (JSON + Markdown, preserving any prior retry turns)
             conv_payload = {
                 "product_id": product_id,
                 "version": version,
@@ -505,9 +514,9 @@ class DiscoveryStage:
             "with `is_default: true`, `source: 'default'`, and a clear `reason`.\n"
             "4. Preserve every exact number, date window, fee, cap, channel, and edge case from the Q&A.\n"
             "5. If this is a `change` order, start from previous_mold, update all changed rules/limits, "
-            "and list exact diffs in `change_notes`.\n"
+            "list any explicitly removed/deleted prior rule IDs in `retired_rules`, and list exact diffs in `change_notes`.\n"
             "Return ONLY a JSON object with keys: summary, success_criteria, delivery_kinds, payload_schemas, "
-            "rules, decisions, approval_limit_usd (numeric or null), approval_channel, reply_signature, change_notes."
+            "rules, decisions, approval_limit_usd (numeric or null), approval_channel, reply_signature, change_notes, retired_rules."
         )
         user = json.dumps(
             {
@@ -564,12 +573,16 @@ class DiscoveryStage:
         # Also allow bare Q<n> matching current conversation's turn numbers
         bare_to_full: dict[str, str] = {}
         turn_speakers: dict[str, set[str]] = {}
+        turn_texts: dict[str, str] = {}
         for t in turns:
             names = {s.strip().lower() for s in (t.persona_id, t.persona_name) if s and s.strip()}
             turn_speakers[t.turn_id] = names
+            full_t = f"{t.question}\n{t.answer}"
+            turn_texts[t.turn_id] = full_t
             bare_q = t.turn_id.split(":", 1)[-1]
             bare_to_full[bare_q] = t.turn_id
             turn_speakers[bare_q] = names
+            turn_texts[bare_q] = full_t
 
         prev_exact_sources: set[str] = set()
         if previous_mold is not None:
@@ -587,14 +600,27 @@ class DiscoveryStage:
             "change_request",
             "practice",
             "practice_tool",
-            "resource",
-            "previous_mold",
             "default",
         }
+        if previous_mold is not None:
+            grounded_non_turn_sources.add("previous_mold")
+        discovered_resources = {str(k).strip().lower() for k in (resources_text.keys() if isinstance(resources_text, dict) else []) if str(k).strip()}
+        if discovered_resources:
+            grounded_non_turn_sources.add("resource")
         tool_name_set = {t.name.lower() for t in service_tools if t.name}
         turn_ref_re = re.compile(r"\b(?:v\d+:)?Q\d+\b")
+        dollar_re = re.compile(r"\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)")
 
-        def _verify_source(src: str, reason: str, is_def: bool) -> tuple[str, str, bool]:
+        def _extract_dollars(text: str) -> set[float]:
+            vals: set[float] = set()
+            for m in dollar_re.findall(text or ""):
+                try:
+                    vals.add(round(float(m.replace(",", "")), 2))
+                except ValueError:
+                    pass
+            return vals
+
+        def _verify_source(src: str, reason: str, is_def: bool, claim_text: str = "") -> tuple[str, str, bool]:
             clean_src = str(src or "").strip()
             low_src = clean_src.lower()
             if low_src == "default" or not clean_src:
@@ -605,6 +631,7 @@ class DiscoveryStage:
 
             cited_refs = turn_ref_re.findall(clean_src)
             if cited_refs:
+                combined_turn_text = ""
                 for ref in cited_refs:
                     matched_key = ref if ref in valid_turn_ids else (ref if ref in bare_to_full else None)
                     if matched_key is None:
@@ -625,11 +652,44 @@ class DiscoveryStage:
                                     f"{reason} (unverified speaker citation {src!r} for {ref} downgraded to default)",
                                     True,
                                 )
+                    combined_turn_text += "\n" + turn_texts.get(matched_key, "")
+                # Catch directly contradicted explicit dollar amounts (e.g. turn says $50, rule cites it for $500!)
+                if claim_text:
+                    claim_dollars = _extract_dollars(claim_text)
+                    turn_dollars = _extract_dollars(combined_turn_text)
+                    if claim_dollars and turn_dollars and not (claim_dollars & turn_dollars):
+                        return (
+                            "default",
+                            f"{reason} (numeric threshold mismatch against cited turn {src!r}; downgraded to default)",
+                            True,
+                        )
                 return clean_src, reason, is_def
 
-            # Non-turn source MUST be explicitly grounded (request_text/brief/practice/resource/discovered tool)
+            # Validate `resource:<name>` against ACTUAL discovered resources (reject nonexistent resources!)
+            if low_src.startswith("resource:"):
+                res_ref = low_src.split("resource:", 1)[1].strip()
+                if res_ref and any(res_ref == dk or res_ref in dk or dk.endswith(res_ref) for dk in discovered_resources):
+                    return clean_src, reason, is_def
+                return (
+                    "default",
+                    f"{reason} (nonexistent resource citation {src!r} downgraded to default)",
+                    True,
+                )
+
+            # Validate `tool:<name>` against ACTUAL discovered service tools
+            if low_src.startswith("tool:"):
+                t_ref = low_src.split("tool:", 1)[1].strip()
+                if t_ref and t_ref in tool_name_set:
+                    return clean_src, reason, is_def
+                return (
+                    "default",
+                    f"{reason} (unknown tool citation {src!r} downgraded to default)",
+                    True,
+                )
+
+            # Non-turn source MUST be explicitly grounded (request_text/brief/practice/discovered tool)
             if low_src in grounded_non_turn_sources or low_src in tool_name_set or any(
-                low_src.startswith(p) for p in ("request_text", "brief", "practice", "resource:", "tool:")
+                low_src.startswith(p) for p in ("request_text", "brief", "practice")
             ):
                 return clean_src, reason, is_def
 
@@ -668,13 +728,17 @@ class DiscoveryStage:
             else:
                 rule.id = base_id
             seen_rule_ids.add(rule.id)
-            rule.source, rule.reason, rule.is_default = _verify_source(rule.source, rule.reason, rule.is_default)
+            rule.source, rule.reason, rule.is_default = _verify_source(
+                rule.source, rule.reason, rule.is_default, claim_text=f"{rule.title} {rule.description}"
+            )
             rules.append(rule)
-        # Preserve prior rules on change orders if the model omitted unchanged rules
+        retired_rules = [str(x).strip() for x in (data.get("retired_rules") or []) if str(x).strip()]
+        retired_set = set(retired_rules)
+        # Preserve un-retired prior rules on change orders if the model omitted unchanged rules
         if previous_mold is not None:
             new_ids = {r.id for r in rules}
             for prev_r in previous_mold.rules:
-                if prev_r.id not in new_ids:
+                if prev_r.id not in new_ids and prev_r.id not in retired_set:
                     rules.append(prev_r)
         if not rules:
             rules = [
@@ -697,7 +761,9 @@ class DiscoveryStage:
                 continue
             try:
                 dec = MoldDecision.model_validate(d)
-                dec.source, dec.reason, dec.is_default = _verify_source(dec.source, dec.reason, dec.is_default)
+                dec.source, dec.reason, dec.is_default = _verify_source(
+                    dec.source, dec.reason, dec.is_default, claim_text=f"{dec.topic} {dec.decision}"
+                )
                 decisions.append(dec)
             except Exception:
                 continue
@@ -769,6 +835,7 @@ class DiscoveryStage:
             approval_channel=data.get("approval_channel") or (previous_mold.approval_channel if previous_mold else None),
             reply_signature=data.get("reply_signature") or (previous_mold.reply_signature if previous_mold else None),
             change_notes=[str(x) for x in (data.get("change_notes") or [])],
+            retired_rules=retired_rules,
             conversation_file=conv_rel,
             conversation_files=conv_files,
         )

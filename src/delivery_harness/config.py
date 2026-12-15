@@ -110,9 +110,24 @@ class HarnessConfig:
             root = workdir
             evidence_root = workdir
         else:
-            root = Path.cwd().resolve()
-            workdir = root / "workspace"
-            evidence_root = root
+            cwd = Path.cwd().resolve()
+            # On read-only container filesystems where SIMHOURS_WORKDIR is unset, fall back cleanly to /tmp/simhours-work
+            writable = os.access(cwd, os.W_OK)
+            if writable:
+                try:
+                    probe = cwd / ".dh_write_probe"
+                    probe.touch(exist_ok=True)
+                    probe.unlink(missing_ok=True)
+                except OSError:
+                    writable = False
+            if writable:
+                root = cwd
+                workdir = root / "workspace"
+                evidence_root = root
+            else:
+                workdir = Path("/tmp/simhours-work").resolve()
+                root = workdir
+                evidence_root = workdir
 
         sim_oai_url = os.getenv("SIMHOURS_MODEL_OPENAI_BASE_URL", "").strip()
         sim_ant_url = os.getenv("SIMHOURS_MODEL_ANTHROPIC_BASE_URL", "").strip()

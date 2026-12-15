@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections import defaultdict
 from pathlib import Path
 
@@ -21,6 +22,7 @@ class LedgerStore:
         self.ledger_dir = ledger_dir
         self.deliveries_dir = deliveries_dir
         self.base_dir = base_dir
+        self._lock = threading.Lock()
         self.ledger_dir.mkdir(parents=True, exist_ok=True)
         self.deliveries_dir.mkdir(parents=True, exist_ok=True)
 
@@ -277,5 +279,9 @@ class LedgerStore:
             lines.append("| *(none recorded yet)* | - | - | - | - | - |")
 
         out_path = self.base_dir / "RESULTS.md"
-        out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        content = "\n".join(lines) + "\n"
+        with self._lock:
+            tmp_path = out_path.with_suffix(".md.tmp")
+            tmp_path.write_text(content, encoding="utf-8")
+            tmp_path.replace(out_path)
         return out_path

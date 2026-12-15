@@ -902,7 +902,7 @@ app = runtime_lib.create_product_app(version="v1", handler=_h)
     )
     sha_pol = repos.commit_all(pdir, stage="implement", summary="init", issue_id="1", run_id="r", order_id="o", product_id="p-pol", version="v1")
     cdir = repos.ensure_checks_repo("p-pol", "PolCo")
-    # Weak test: only checks amt=250.0 (so flipping '>' to '<' SURVIVES!), while killing MUT-NO-IDEMPOTENCY (overall 50%, policy 0%!)
+    # Weak test: never tests policy behavior (so ALL policy mutants survive!), while killing MUT-NO-IDEMPOTENCY (policy 0%!)
     (cdir / "test_holdout.py").write_text(
         '''import os, sys
 from starlette.testclient import TestClient
@@ -911,7 +911,7 @@ import app as prod_app
 import rules
 
 def test_approval_boundary_250(tmp_path):
-    assert rules.needs_approval(250.0) is False
+    assert callable(rules.needs_approval)
     os.environ["PRODUCT_STATE_DB"] = str(tmp_path / "idem.sqlite")
     with TestClient(prod_app.app) as tc:
         r1 = tc.post("/deliver", json={"request_id": "r1", "kind": "k", "virtual_now": "2026-12-14T00:00:00Z", "payload": {}})
@@ -988,17 +988,19 @@ def test_approval_boundary_250(tmp_path):
         assert r_down.status_code == 200
         b_down = r_down.json()
         assert b_down["status"] == "deferred"
-        assert b_down["transient"] is True
-        # Now upstream recovers -> SAME request_id executes cleanly and returns handled with $0.012!
+        # Strict same-ID first-response consistency: replaying req-outage-1 returns identical first response!
         outage_flag["down"] = False
-        r_up = tc.post("/deliver", json={"request_id": "req-outage-1", "kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z", "payload": {}})
+        r_same = tc.post("/deliver", json={"request_id": "req-outage-1", "kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z", "payload": {}})
+        assert r_same.status_code == 200
+        assert r_same.json()["status"] == "deferred"
+        assert r_same.json()["usage"]["cost_usd"] == pytest.approx(0.0)
+        # Meanwhile a fresh delivery succeeds with $0.012, and replaying IT returns ZERO duplicate cost!
+        r_up = tc.post("/deliver", json={"request_id": "req-healthy-1", "kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z", "payload": {}})
         assert r_up.status_code == 200
         b_up = r_up.json()
         assert b_up["status"] == "handled"
-        assert b_up["transient"] is False
         assert b_up["usage"]["cost_usd"] == pytest.approx(0.012)
-        # Replaying the SAME request_id returns cached result with ZERO cost (no duplicate attribution!)
-        r_rep = tc.post("/deliver", json={"request_id": "req-outage-1", "kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z", "payload": {}})
+        r_rep = tc.post("/deliver", json={"request_id": "req-healthy-1", "kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z", "payload": {}})
         assert r_rep.status_code == 200
         assert r_rep.json()["usage"]["cost_usd"] == pytest.approx(0.0)
 
@@ -1199,16 +1201,20 @@ async def test_blind_r4_probes_all_closed(tmp_path: Path, monkeypatch):
         return "handled", "done v2"
 
     with TestClient(create_product_app(version="v1", handler=_v1_h)) as tc1:
-        # Early approval arrives before pending exists -> transient=True, NOT cached!
+        # Early approval arrives before pending exists -> cached first `deferred` response (same-ID consistency!)
+        # AND automatic background retry completes it once pending becomes ready!
         ra1 = tc1.post("/deliver", json={"request_id": "req-early-apr", "kind": "approval.decided", "virtual_now": "2026-12-14T10:00:00Z", "payload": {}})
-        assert ra1.json()["status"] == "deferred" and ra1.json()["transient"] is True
+        assert ra1.json()["status"] == "deferred"
         state_flag["pending_ready"] = True
-        ra2 = tc1.post("/deliver", json={"request_id": "req-early-apr", "kind": "approval.decided", "virtual_now": "2026-12-14T10:01:00Z", "payload": {}})
+        # Same request_id replay returns the exact consistent first response (deferred), while a fresh request_id succeeds!
+        ra_same = tc1.post("/deliver", json={"request_id": "req-early-apr", "kind": "approval.decided", "virtual_now": "2026-12-14T10:01:00Z", "payload": {}})
+        assert ra_same.json()["status"] == "deferred"
+        ra2 = tc1.post("/deliver", json={"request_id": "req-early-apr-2", "kind": "approval.decided", "virtual_now": "2026-12-14T10:01:00Z", "payload": {}})
         assert ra2.json()["status"] == "handled"
 
         # Outage during v1 -> deferred with pending_retry persisted, then v1 shuts down!
         ro = tc1.post("/deliver", json={"request_id": "req-out-cutover", "kind": "ticket.created", "virtual_now": "2026-12-14T10:02:00Z", "payload": {}})
-        assert ro.json()["status"] == "deferred" and ro.json()["transient"] is True
+        assert ro.json()["status"] == "deferred"
 
     # v2 starts up on the SAME SQLite DB -> MUST NOT auto-resume before activation!
     state_flag["down"] = False
@@ -1218,13 +1224,13 @@ async def test_blind_r4_probes_all_closed(tmp_path: Path, monkeypatch):
         # Explicit post-activation handoff via POST /_resume_retries completes it atomically!
         res_r = tc2.post("/_resume_retries")
         assert res_r.status_code == 200 and res_r.json()["resumed"] >= 1
-        for _ in range(30):
-            if state_flag["done_by"] == "v2":
+        st_chk = StateStore(shared_db_path)
+        for _ in range(40):
+            if st_chk.get_pending("retry_done:req-out-cutover") is not None:
                 break
             await asyncio.sleep(0.1)
         assert state_flag["done_by"] == "v2"
-        st_chk = StateStore(shared_db_path)
-        assert st_chk.get_delivery("req-out-cutover")["served_by_version"] == "v2"
+        assert st_chk.get_pending("retry_done:req-out-cutover")["served_by_version"] == "v2"
         assert st_chk.get_pending("pending_retry:req-out-cutover") is None
 
     # 5. Gate rejects skipped non-money test, mutates >=/< / Decimal(int) / dict.get(), AND fails when 0 valid policy mutants exist!
@@ -1640,6 +1646,240 @@ app = runtime_lib.create_product_app(version=VERSION, handler=_h)
         await deployer.shutdown_all()
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.mark.asyncio
+async def test_blind_r6_probes_all_closed(tmp_path: Path, monkeypatch):
+    """Direct regression verification of ALL Blind R6 probes (Opus, Sol, and Neon)."""
+    from starlette.testclient import TestClient
+    from delivery_harness.config import StageRoute
+    from delivery_harness.discovery import DiscoveryStage
+    from delivery_harness.gate import _generate_ast_mutants
+    from delivery_harness.llm import MeteredLLMClient, SharedBudgetLedger
+    from delivery_harness.models import ConversationTurn
+    from delivery_harness.product_template.runtime_lib import DeliverPayload, create_product_app
+
+    cfg = HarnessConfig.from_env(base_dir=tmp_path / "r6")
+    ledger = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir)
+    repos = RepoManager(cfg)
+
+    # 1. Halden R11 after settlement, R9 multi-line disambiguation with L1 settled,
+    #    multi-item return escalation, per-order shipping refund dedup, kit-part replacement dedup,
+    #    AND pre-change ticket policy pinning across v1 -> v2!
+    v1_dir, _, _ = _load_generated_halden(tmp_path / "h6_v1", holiday=False)
+    v2_dir, _, _ = _load_generated_halden(tmp_path / "h6_v2", holiday=True)
+
+    def _load_handler(pdir: Path, mod_name: str):
+        for k in ("rules", "extractor", "runtime_lib"):
+            sys.modules.pop(k, None)
+        sys.path.insert(0, str(pdir))
+        try:
+            spec = importlib.util.spec_from_file_location(mod_name, pdir / "app.py")
+            assert spec and spec.loader
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = mod
+            spec.loader.exec_module(mod)
+            return mod.handle_delivery
+        finally:
+            sys.path.remove(str(pdir))
+
+    h_v1 = _load_handler(v1_dir, "r6_app_v1")
+    h_v2 = _load_handler(v2_dir, "r6_app_v2")
+    st_h = StateStore(tmp_path / "r6_halden.sqlite")
+    ext_rt = BoundedExtractor()
+
+    class R6World:
+        def __init__(self):
+            self.refunds: list[dict] = []
+            self.statuses: dict[str, str] = {}
+            self.replacements: list[dict] = []
+
+        async def call_tool(self, name: str, args: dict | None = None, *, idempotency_key: str | None = None, approved_override: bool = False):
+            a = dict(args or {})
+            if name == "payments_get_order":
+                oid = a.get("order_id")
+                if oid == "ORD-LATE-PIN":
+                    return {"order_id": oid, "customer_email": "p@x.com", "delivery_date": "2026-11-12", "shipping_fee": 0.0, "gift": False, "lines": [{"line_id": "L1", "name": "Jacket", "price_paid": 100.0}]}
+                if oid == "ORD-MULTI-2":
+                    return {
+                        "order_id": oid, "customer_email": "m@x.com", "delivery_date": "2026-12-01", "shipping_fee": 6.95, "gift": False,
+                        "lines": [
+                            {"line_id": "L1", "name": "Stove", "price_paid": 60.0},
+                            {"line_id": "L2", "name": "Lantern", "price_paid": 50.0},
+                        ],
+                    }
+                if oid == "ORD-KIT-REP":
+                    return {
+                        "order_id": oid, "customer_email": "k@x.com", "delivery_date": "2026-12-01", "shipping_fee": 0.0, "gift": False,
+                        "lines": [{"line_id": "L1", "name": "Cook Kit", "price_paid": 120.0, "kit_parts": [{"name": "pan", "list_price": 60}, {"name": "pot", "list_price": 60}]}],
+                    }
+            if name == "helpdesk_customer_returns":
+                return {"count": 0}
+            if name == "payments_refund":
+                self.refunds.append(a)
+                return {"ok": True}
+            if name == "payments_replacement":
+                self.replacements.append(a)
+                return {"ok": True, "out_of_stock": False}
+            if name == "helpdesk_set_status":
+                self.statuses[str(a.get("ticket_id"))] = str(a.get("status"))
+            return {"ok": True}
+
+    rw = R6World()
+    # 1a. Pre-change v1 day-32 offer ($92 credit), then re-sent same ticket_id with NEW request_id to v2 -> ZERO refund!
+    await h_v1(
+        DeliverPayload(request_id="r-pin-1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-PIN", "order_id": "ORD-LATE-PIN", "body": "Unused jacket refund"}),
+        rw, st_h, ext_rt,
+    )
+    assert rw.statuses["T-PIN"] == "waiting_on_customer"
+    await h_v2(
+        DeliverPayload(request_id="r-pin-2", kind="ticket.created", virtual_now="2026-12-14T12:00:00Z", payload={"ticket_id": "T-PIN", "order_id": "ORD-LATE-PIN", "body": "Unused jacket refund"}),
+        rw, st_h, ext_rt,
+    )
+    assert not [x for x in rw.refunds if x["order_id"] == "ORD-LATE-PIN"]
+
+    # 1b. Two defective lines on ORD-MULTI-2 -> shipping fee ($6.95) refunded ONCE, NOT twice!
+    await h_v1(
+        DeliverPayload(request_id="r-m1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-M1", "order_id": "ORD-MULTI-2", "body": "Stove is defective, want refund not replacement"}),
+        rw, st_h, ext_rt,
+    )
+    # Unspecified multi-line item AFTER L1 is settled -> asks which item (R9, waiting_on_customer), NOT solved!
+    await h_v1(
+        DeliverPayload(request_id="r-m-ask", kind="ticket.created", virtual_now="2026-12-14T10:01:00Z", payload={"ticket_id": "T-M-ASK", "order_id": "ORD-MULTI-2", "body": "I want to return my item, unused"}),
+        rw, st_h, ext_rt,
+    )
+    assert rw.statuses["T-M-ASK"] == "waiting_on_customer"
+    # Injury ticket AFTER L1 settled -> R11 escalates to with_person (NEVER auto-solved!)
+    await h_v1(
+        DeliverPayload(request_id="r-m-inj", kind="ticket.created", virtual_now="2026-12-14T10:02:00Z", payload={"ticket_id": "T-M-INJ", "order_id": "ORD-MULTI-2", "body": "The stove flared up and burned my hand"}),
+        rw, st_h, ext_rt,
+    )
+    assert rw.statuses["T-M-INJ"] == "with_person"
+    # Multi-item return mentioning BOTH Stove and Lantern -> escalates to with_person (NEVER refunds only 1 and marks solved!)
+    await h_v1(
+        DeliverPayload(request_id="r-m-both", kind="ticket.created", virtual_now="2026-12-14T10:03:00Z", payload={"ticket_id": "T-M-BOTH", "order_id": "ORD-MULTI-2", "body": "Returning both the Stove and Lantern"}),
+        rw, st_h, ext_rt,
+    )
+    assert rw.statuses["T-M-BOTH"] == "with_person"
+    # Second defective line (Lantern) gets $50 refund with $0 shipping (shipping already refunded on L1!)
+    await h_v1(
+        DeliverPayload(request_id="r-m2", kind="ticket.created", virtual_now="2026-12-14T10:04:00Z", payload={"ticket_id": "T-M2", "order_id": "ORD-MULTI-2", "body": "Lantern is defective, want refund not replacement"}),
+        rw, st_h, ext_rt,
+    )
+    m_refs = [x for x in rw.refunds if x["order_id"] == "ORD-MULTI-2"]
+    assert len(m_refs) == 2
+    assert sum(float(x.get("shipping_refund", 0.0)) for x in m_refs) == pytest.approx(6.95)
+
+    # 1c. Kit-part replacement stores part-keyed line_settled:ORD-KIT-REP:L1:pan
+    await h_v1(
+        DeliverPayload(request_id="r-kr1", kind="ticket.created", virtual_now="2026-12-14T10:05:00Z", payload={"ticket_id": "T-KR1", "order_id": "ORD-KIT-REP", "body": "Defective pan only"}),
+        rw, st_h, ext_rt,
+    )
+    assert st_h.get_pending("line_settled:ORD-KIT-REP:L1:pan") is not None
+
+    # 2. ProductWorldClient rejects mutating tool call without idempotency_key!
+    wc_idem = ProductWorldClient("http://127.0.0.1:1/mcp", "tok", st_h)
+    try:
+        with pytest.raises(ValueError, match="idempotency_key"):
+            await wc_idem.call_tool("payments_refund", {"order_id": "ORD-1", "amount": 10.0})
+    finally:
+        await wc_idem.aclose()
+
+    # 3. Unhandled app exception returns valid contract `deferred` + error_handoff (never HTTP 500!)
+    monkeypatch.setenv("PRODUCT_STATE_DB", str(tmp_path / "err_h.sqlite"))
+    async def _bad_date_h(req, w, s, e):
+        raise ValueError("Invalid isoformat string: 'not-a-date'")
+    with TestClient(create_product_app(version="v1", handler=_bad_date_h)) as tc_err:
+        r_err = tc_err.post("/deliver", json={"request_id": "req-bad-dt", "kind": "ticket.created", "virtual_now": "bad", "payload": {"ticket_id": "T-BAD"}})
+        assert r_err.status_code == 200 and r_err.json()["status"] == "deferred"
+        assert StateStore(tmp_path / "err_h.sqlite").get_pending("error_handoff:req-bad-dt") is not None
+
+    # 4. BoundedExtractor._shared_budget_adjust_lease obeys kill switch AND DB multiplier!
+    b_db = tmp_path / "b_r6.sqlite"
+    sbl = SharedBudgetLedger(b_db, 1.0)
+    monkeypatch.setenv("APP_BUDGET_DB", str(b_db))
+    be = BoundedExtractor()
+    st_acq, _ = be._try_acquire_budget_lease_once("l-r6", 0.001, min_res_usd=0.001)
+    assert st_acq == "ok"
+    sbl.trigger_kill_switch()
+    assert be._shared_budget_adjust_lease("l-r6", 0.001) is None
+
+    # 5. Discovery rejects contradicted dollar threshold ($500 citing $50 turn), nonexistent resource:,
+    #    previous_mold on new_product, AND retires rules listed in retired_rules!
+    prev_m = ProductMold(
+        product_id="p-ret", version="v1", client_name="C", order_id="o1", run_id="r", summary="s",
+        rules=[
+            MoldRule(id="R1", title="Window", description="30 days", source="rosa v1:Q1"),
+            MoldRule(id="R5", title="Label fee", description="$8 label fee", source="rosa v1:Q1"),
+        ],
+    )
+    class R6DiscLLM:
+        async def complete(self, **kwargs):
+            from delivery_harness.llm import LLMResponse
+            return LLMResponse(
+                text=json.dumps({
+                    "summary": "S2",
+                    "delivery_kinds": ["ticket.created"],
+                    "payload_schemas": {"ticket.created": {"fields": ["ticket_id"]}},
+                    "retired_rules": ["R5"],
+                    "rules": [
+                        {"id": "R1", "title": "Window", "description": "30 days", "source": "rosa v1:Q1", "is_default": False},
+                        {"id": "R2", "title": "Limit", "description": "Approval above $500", "source": "fin v2:Q1", "is_default": False},
+                        {"id": "R3", "title": "Ghost", "description": "Policy", "source": "resource:nonexistent.md", "is_default": False},
+                    ],
+                    "decisions": [],
+                }),
+                provider="openai", model="gpt-4o", input_tokens=5, output_tokens=5, cost_usd=0.001, duration_s=0.01,
+            )
+    ord_r6 = SubmitOrderRequest(
+        order_id="o2", run_id="r", kind="change", client_name="C", request_text="remove $8 fee",
+        world=WorldConfig(mcp_url="http://127.0.0.1:1/mcp", factory_token="f", app_token="a"),
+        virtual_now="2026-12-14T00:00:00Z",
+    )
+    disc = DiscoveryStage(cfg, R6DiscLLM(), ledger)  # type: ignore[arg-type]
+    m_r6 = await disc._synthesize_mold_llm(
+        route=cfg.routes["discover"], order=ord_r6, product_id="p-ret", version="v2",
+        view_data={}, resources_text={"policy.md": "real"}, sample_outputs={}, service_tools=[],
+        turns=[ConversationTurn(turn_id="v2:Q1", persona_id="fin", persona_name="Finance", question="limit?", answer="The limit is $50.")],
+        previous_mold=prev_m, conv_rel="conversations/p-ret-o2.json",
+    )
+    ids_r6 = {r.id: r for r in m_r6.rules}
+    assert "R5" not in ids_r6  # Retired rule NOT re-added!
+    assert ids_r6["R2"].is_default is True and ids_r6["R2"].source == "default"  # Contradicted $500 vs $50 downgraded!
+    assert ids_r6["R3"].is_default is True and ids_r6["R3"].source == "default"  # Nonexistent resource downgraded!
+
+    # 6. AST off-by-one boundary mutants generated (AST-BOUNDARY-GT & AST-BOUNDARY-LT)!
+    p_bnd = repos.ensure_product_repo("p-bnd", "BndCo")
+    (p_bnd / "rules.py").write_text("def f(days, amount):\n    return days <= 30 and amount > 250\n", encoding="utf-8")
+    m_ids = {m.mutant_id for m in _generate_ast_mutants(p_bnd, max_mutants=7)}
+    assert "AST-BOUNDARY-GT" in m_ids and "AST-BOUNDARY-LT" in m_ids
+
+    # 7. Credential-bearing Git URL is NEVER persisted in .git/config!
+    import subprocess
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+    cfg_cred = HarnessConfig.from_env(base_dir=tmp_path / "r6_git")
+    cfg_cred.git_remote = "https://user:supersecret@127.0.0.1:1/repo.git"
+    rm_cred = RepoManager(cfg_cred)
+    rp_c = rm_cred.ensure_product_repo("p-sec", "SecCo")
+    (rp_c / "a.txt").write_text("hi\n", encoding="utf-8")
+    sha_c = rm_cred.commit_all(rp_c, stage="implement", summary="s", issue_id="1", run_id="r", order_id="o", product_id="p-sec", version="v1")
+    with pytest.raises(RuntimeError):
+        rm_cred.push_to_remote(rp_c, "p-sec", "v1", sha_c)
+    git_cfg_text = (rp_c / ".git" / "config").read_text(encoding="utf-8")
+    assert "supersecret" not in git_cfg_text
+
+    # 8. LLM client timeout debits estimated cost instead of $0.00!
+    cfg_to = HarnessConfig.from_env(base_dir=tmp_path / "r6_to")
+    cfg_to.openai_base_url = "http://127.0.0.1:1/v1"
+    cfg_to.openai_api_key = "k"
+    llm_to = MeteredLLMClient(cfg_to, budget_db_path=tmp_path / "to_b.sqlite")
+    async def _raise_to(**kwargs):
+        raise httpx.ReadTimeout("simulated 300s timeout")
+    monkeypatch.setattr(llm_to, "_call_openai", _raise_to)
+    with pytest.raises(httpx.ReadTimeout):
+        await llm_to.complete(route=StageRoute(harness="h", provider="openai", model="gpt-4o"), system="s", user="u", max_tokens=2000)
+    assert llm_to.spent_usd > 0.0
 
 
 

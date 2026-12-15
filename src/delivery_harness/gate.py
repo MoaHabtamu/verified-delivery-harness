@@ -42,7 +42,7 @@ class GeneratedMutant:
     mutated_source: str
 
 
-def _generate_ast_mutants(product_dir: Path, max_mutants: int = 5) -> list[GeneratedMutant]:
+def _generate_ast_mutants(product_dir: Path, max_mutants: int = 7) -> list[GeneratedMutant]:
     """Generate real, syntax-valid semantic mutants via Python AST on `rules.py` + idempotency mutant on `runtime_lib.py`.
 
     Prioritizes policy-critical comparisons, Decimal constants, and eligibility/safety guards over auxiliary lookups,
@@ -100,6 +100,23 @@ def _generate_ast_mutants(product_dir: Path, max_mutants: int = 5) -> list[Gener
                         mutated_source=ast.unparse(t_copy) + "\n",
                     )
                 )
+                # 1b. Off-by-one boundary mutant: flip '>' <-> '>=' so exact-boundary equality checks are tested
+                bnd_op = ast.Gt() if isinstance(node.ops[0], ast.GtE) else ast.GtE()
+                bnd_sym = ">" if isinstance(node.ops[0], ast.GtE) else ">="
+                t_bnd = copy.deepcopy(tree)
+                for j, n2 in enumerate(ast.walk(t_bnd)):
+                    if j == idx and isinstance(n2, ast.Compare):
+                        n2.ops[0] = bnd_op
+                        break
+                rules_mutants.append(
+                    GeneratedMutant(
+                        mutant_id="AST-BOUNDARY-GT",
+                        target_rule="boundary",
+                        description=f"Off-by-one boundary '{op_sym}' -> '{bnd_sym}' at rules.py:{getattr(node, 'lineno', '?')}",
+                        rel_file="rules.py",
+                        mutated_source=ast.unparse(t_bnd) + "\n",
+                    )
+                )
 
             # 2. Mutant: flip a policy-critical '<=' or '<' comparison to '>' / '>='
             lte_cands = [
@@ -127,6 +144,23 @@ def _generate_ast_mutants(product_dir: Path, max_mutants: int = 5) -> list[Gener
                         description=f"Flip '{op_sym}' comparison at rules.py:{getattr(node, 'lineno', '?')}",
                         rel_file="rules.py",
                         mutated_source=ast.unparse(t_copy) + "\n",
+                    )
+                )
+                # 2b. Off-by-one boundary mutant: flip '<=' <-> '<'
+                bnd_lt = ast.LtE() if is_lt else ast.Lt()
+                bnd_lt_sym = "<=" if is_lt else "<"
+                t_bnd2 = copy.deepcopy(tree)
+                for j, n2 in enumerate(ast.walk(t_bnd2)):
+                    if j == idx and isinstance(n2, ast.Compare):
+                        n2.ops[0] = bnd_lt
+                        break
+                rules_mutants.append(
+                    GeneratedMutant(
+                        mutant_id="AST-BOUNDARY-LT",
+                        target_rule="boundary",
+                        description=f"Off-by-one boundary '{op_sym}' -> '{bnd_lt_sym}' at rules.py:{getattr(node, 'lineno', '?')}",
+                        rel_file="rules.py",
+                        mutated_source=ast.unparse(t_bnd2) + "\n",
                     )
                 )
 
@@ -436,7 +470,7 @@ class ReleaseGate:
         examiner_commit_sha: str = "",
         attempt: int = 1,
         report_suffix: str = "",
-        max_mutants: int = 5,
+        max_mutants: int = 7,
     ) -> GateReport:
         """Evaluate the exact committed tree of `commit_sha` synchronously (call via asyncio.to_thread)."""
         t0 = time.monotonic()
@@ -614,23 +648,24 @@ class ReleaseGate:
                 if valid_total == 0:
                     mutation_ok = False
                     failure_summary.append("Mutation check ran 0 valid mutants; cannot certify check strength")
-                elif kill_rate is not None and kill_rate < self.config.min_mutation_kill_rate:
-                    mutation_ok = False
-                    failure_summary.append(
-                        f"Mutation kill rate {kill_rate:.0%} below threshold {self.config.min_mutation_kill_rate:.0%}"
-                    )
-                elif mold.rules and policy_valid == 0:
-                    mutation_ok = False
-                    failure_summary.append(
-                        "Gate ran 0 valid policy mutants on rules.py; idempotency mutant alone cannot certify policy checks"
-                    )
-                elif policy_valid > 0:
-                    required_policy_kills = max(1, math.ceil(policy_valid * self.config.min_mutation_kill_rate))
-                    if policy_killed < required_policy_kills:
+                else:
+                    if kill_rate is not None and kill_rate < self.config.min_mutation_kill_rate:
                         mutation_ok = False
                         failure_summary.append(
-                            f"Policy mutation kill count {policy_killed}/{policy_valid} below required {required_policy_kills}/{policy_valid}"
+                            f"Mutation kill rate {kill_rate:.0%} below threshold {self.config.min_mutation_kill_rate:.0%}"
                         )
+                    if mold.rules and policy_valid == 0:
+                        mutation_ok = False
+                        failure_summary.append(
+                            "Gate ran 0 valid policy mutants on rules.py; idempotency mutant alone cannot certify policy checks"
+                        )
+                    elif policy_valid > 0:
+                        required_policy_kills = max(1, math.ceil(policy_valid * self.config.min_mutation_kill_rate))
+                        if policy_killed < required_policy_kills:
+                            mutation_ok = False
+                            failure_summary.append(
+                                f"Policy mutation kill count {policy_killed}/{policy_valid} below required {required_policy_kills}/{policy_valid}"
+                            )
 
             gate_passed = ok_main and money_pass_k and len(uncovered) == 0 and mutation_ok
 

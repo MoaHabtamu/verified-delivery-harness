@@ -187,6 +187,7 @@ class HarnessOrchestrator:
                     cost_usd=cost_usd,
                 )
             )
+            await asyncio.to_thread(self.ledger.write_results_md)
             return resp
         except Exception as exc:
             latency_ms = (time.monotonic() - t0) * 1000.0
@@ -203,12 +204,17 @@ class HarnessOrchestrator:
                     error=str(exc)[:300],
                 )
             )
+            await asyncio.to_thread(self.ledger.write_results_md)
             raise
 
     def kill_run(self, run_id: str) -> None:
+        from delivery_harness.llm import SharedBudgetLedger
+
         llm = self._run_llms.get(run_id)
         if llm:
             llm.trigger_kill_switch()
+        else:
+            SharedBudgetLedger(self.config.budget_db_path(run_id), self.config.budget_usd).trigger_kill_switch()
 
     def _llm_for_order(self, order: SubmitOrderRequest) -> MeteredLLMClient:
         if order.run_id not in self._run_llms:

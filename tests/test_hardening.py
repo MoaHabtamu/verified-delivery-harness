@@ -211,22 +211,15 @@ async def test_nonblocking_changeover_and_approval_retry_after_failure(tmp_path:
 
                 sim._dispatch_tool = flaky_dispatch  # type: ignore[method-assign]
 
-                # First attempt fails (500 from product)
-                raw_fail = json.dumps({
-                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                    "params": {"name": "deliver", "arguments": {
-                        "product_id": pid, "request_id": "req-app-try1", "kind": "approval.decided",
-                        "virtual_now": "2026-12-14T09:05:00Z",
-                        "payload": {"event_id": "evt-recover-1", "approval_id": aid, "approved": True},
-                    }},
-                }).encode("utf-8")
-                r_fail = await client.post(
-                    "/mcp",
-                    content=raw_fail,
-                    headers={**sign_request(cfg.registration_secret, raw_fail), "Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
-                )
-                assert r_fail.status_code == 200
-                assert r_fail.json()["result"].get("isError") is True
+                # First attempt hits hard payment gateway error -> returns valid contract `deferred` (never HTTP 500/isError) with 0 refunds!
+                d_fail = await call_fd(client, "deliver", {
+                    "product_id": pid,
+                    "request_id": "req-app-try1",
+                    "kind": "approval.decided",
+                    "virtual_now": "2026-12-14T09:05:00Z",
+                    "payload": {"event_id": "evt-recover-1", "approval_id": aid, "approved": True},
+                })
+                assert d_fail["status"] == "deferred"
                 assert len(sim.refunds) == 0
 
                 # Retry with the SAME event_id MUST succeed (not be swallowed as duplicate!)

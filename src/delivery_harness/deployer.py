@@ -49,6 +49,8 @@ class DeployedVersion:
     process: subprocess.Popen[str]
     log_path: Path
     internal_secret: str = ""
+    pending_world_token: str = ""
+    pending_extra_env: dict[str, str] = field(default_factory=dict)
     in_flight: int = 0
     started_at: float = field(default_factory=time.monotonic)
 
@@ -148,19 +150,26 @@ class BlueGreenDeployer:
         log_path = self.config.state_dir / "logs" / f"{product_id}-{version}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Narrow allowlisted environment — NEVER pass SIMHOURS_REGISTRATION_SECRET or raw harness env
+        # Narrow allowlisted environment — NEVER pass SIMHOURS_REGISTRATION_SECRET, WORLD_APP_TOKEN,
+        # or live model API keys at candidate startup! Live credentials are injected via POST /_activate
+        # ONLY AFTER health check passes AND world promotion succeeds.
         app_env: dict[str, str] = {
             "PRODUCT_STATE_DB": str(state_db),
             "WORLD_MCP_URL": world_mcp_url,
-            "WORLD_APP_TOKEN": world_app_token,
+            "WORLD_APP_TOKEN": "",
             "PRODUCT_VERSION": version,
             "APP_INTERNAL_SECRET": internal_secret,
             "PYTHONDONTWRITEBYTECODE": "1",
         }
         if approval_limit_usd is not None:
             app_env["APP_APPROVAL_LIMIT_USD"] = str(approval_limit_usd)
+        deferred_live_env: dict[str, str] = {}
         if extra_env:
-            app_env.update(extra_env)
+            for k, v in extra_env.items():
+                if k in ("APP_OPENAI_API_KEY", "APP_ANTHROPIC_API_KEY", "APP_BUDGET_DB", "APP_BUDGET_USD", "APP_LLM_PROVIDER", "APP_LLM_MODEL", "APP_OPENAI_BASE_URL", "APP_ANTHROPIC_BASE_URL"):
+                    deferred_live_env[k] = v
+                else:
+                    app_env[k] = v
         env = minimal_subprocess_env(app_env)
 
         with log_path.open("w", encoding="utf-8") as log_fh:
@@ -195,6 +204,8 @@ class BlueGreenDeployer:
             process=proc,
             log_path=log_path,
             internal_secret=internal_secret,
+            pending_world_token=world_app_token,
+            pending_extra_env=deferred_live_env,
         )
 
         healthy = await self._wait_healthy(candidate, timeout_s=health_timeout_s)
@@ -206,6 +217,24 @@ class BlueGreenDeployer:
             )
         return candidate
 
+    async def _trigger_activate(self, dep: DeployedVersion) -> None:
+        """Inject live world token & runtime LLM creds into a promoted candidate ONLY after promotion."""
+        if not dep.pending_world_token and not dep.pending_extra_env:
+            return
+        headers = {"X-Harness-Internal-Secret": dep.internal_secret} if dep.internal_secret else {}
+        r = await self._http.post(
+            f"{dep.base_url}/_activate",
+            headers=headers,
+            json={
+                "world_app_token": dep.pending_world_token,
+                "extra_env": dep.pending_extra_env,
+            },
+            timeout=5.0,
+        )
+        r.raise_for_status()
+        dep.pending_world_token = ""
+        dep.pending_extra_env = {}
+
     async def atomic_switch_with_notify(
         self,
         candidate: DeployedVersion,
@@ -213,8 +242,8 @@ class BlueGreenDeployer:
         *,
         notify_timeout_s: float | None = None,
     ) -> DeployedVersion | None:
-        """Hold the per-product switch lock across bounded world notification + pointer swap so:
-        - ZERO deliveries ever touch a rejected candidate if notification fails;
+        """Hold the per-product switch lock across bounded world notification + credential injection + pointer swap so:
+        - ZERO deliveries and ZERO live credentials ever touch a rejected candidate if notification fails;
         - ZERO post-notification deliveries ever hit the superseded version; and
         - Notification is strictly time-bounded so live traffic is never stalled indefinitely.
         """
@@ -227,6 +256,7 @@ class BlueGreenDeployer:
             previous = self._active.get(candidate.product_id)
             try:
                 await asyncio.wait_for(notify_coro(), timeout=cap)
+                await self._trigger_activate(candidate)
             except Exception:
                 await asyncio.to_thread(self._terminate_process, candidate)
                 raise
@@ -234,8 +264,9 @@ class BlueGreenDeployer:
             return previous
 
     async def activate_candidate(self, candidate: DeployedVersion) -> DeployedVersion | None:
-        """Atomically promote healthy candidate to live traffic and return previous version (for drain or rollback)."""
+        """Atomically inject live credentials, promote healthy candidate to live traffic, and return previous version."""
         async with self._lock_for(candidate.product_id):
+            await self._trigger_activate(candidate)
             previous = self._active.get(candidate.product_id)
             self._active[candidate.product_id] = candidate
         return previous
@@ -318,8 +349,8 @@ class BlueGreenDeployer:
         await asyncio.to_thread(self._terminate_process, dep)
         if dep in self._draining:
             self._draining.remove(dep)
-        # ONLY AFTER superseded version has fully exited and released locks, hand off pending retries to new_active!
-        target_active = new_active or self._active.get(dep.product_id)
+        # ONLY AFTER superseded version has fully exited and released locks, hand off pending retries to CURRENTLY live version!
+        target_active = self._active.get(dep.product_id) or new_active
         if target_active is not None and target_active is not dep:
             await self._trigger_resume_retries(target_active)
 
@@ -409,16 +440,14 @@ class BlueGreenDeployer:
 
             assert body is not None
             usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
-            is_transient = bool(body.get("transient", False))
             resp = DeliverResponse(
                 request_id=req.request_id,
                 status=body.get("status", "handled"),
                 served_by_version=body.get("served_by_version", served_dep.version),
                 summary=body.get("summary", ""),
             )
-            # NEVER cache transient outage deferrals so Sim Hours retries execute cleanly once upstream recovers!
-            if not is_transient:
-                self._delivery_cache[cache_key] = resp
+            # ALWAYS cache the exact first response for strict same-ID replay consistency (outage recovery runs asynchronously via pending_retry)
+            self._delivery_cache[cache_key] = resp
             if not fut.done():
                 fut.set_result(resp)
             return resp, False, usage

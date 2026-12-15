@@ -243,9 +243,9 @@ class RepoManager:
             self._git(repo_dir, "tag", "-d", release_tag, check=False)
 
         if restore_remote and self.config.git_remote.strip():
-            # Inspect remote heads so we ONLY touch refs that actually hold `failed_sha` (never clobbering
-            # independent updates or another product's `main` on a shared remote).
-            ls_heads = self._git(repo_dir, "ls-remote", "--heads", "origin", check=False)
+            remote_url = self.config.git_remote.strip()
+            # Inspect remote heads using the in-memory remote_url (NEVER persisted with credentials in .git/config)
+            ls_heads = self._git(repo_dir, "ls-remote", "--heads", remote_url, check=False)
             if ls_heads.returncode != 0:
                 warnings.append(
                     f"remote heads lookup failed during rollback: {redact_secrets_in_text(ls_heads.stderr.strip())}"
@@ -274,7 +274,7 @@ class RepoManager:
                             repo_dir,
                             "push",
                             f"--force-with-lease={ref}:{failed_sha}",
-                            "origin",
+                            remote_url,
                             f"{live_sha}:{ref}",
                             check=False,
                         )
@@ -289,9 +289,9 @@ class RepoManager:
 
             # Delete any published release tag for the rejected version; NEVER swallow lookup or delete failures
             if release_tag:
-                ls_tag = self._git(repo_dir, "ls-remote", "--tags", "origin", f"refs/tags/{release_tag}", check=False)
+                ls_tag = self._git(repo_dir, "ls-remote", "--tags", remote_url, f"refs/tags/{release_tag}", check=False)
                 if ls_tag.returncode != 0:
-                    res_tag = self._git(repo_dir, "push", "origin", f":refs/tags/{release_tag}", check=False)
+                    res_tag = self._git(repo_dir, "push", remote_url, f":refs/tags/{release_tag}", check=False)
                     if res_tag.returncode != 0:
                         warnings.append(
                             f"remote tag {release_tag} lookup failed ({redact_secrets_in_text(ls_tag.stderr.strip())}) "
@@ -302,7 +302,7 @@ class RepoManager:
                             f"remote tag {release_tag} lookup failed ({redact_secrets_in_text(ls_tag.stderr.strip())}); attempted direct tag delete"
                         )
                 elif ls_tag.stdout.strip():
-                    res_tag = self._git(repo_dir, "push", "origin", f":refs/tags/{release_tag}", check=False)
+                    res_tag = self._git(repo_dir, "push", remote_url, f":refs/tags/{release_tag}", check=False)
                     if res_tag.returncode != 0:
                         warnings.append(
                             f"remote tag {release_tag} cleanup failed: {redact_secrets_in_text(res_tag.stderr.strip())}"
@@ -331,7 +331,11 @@ class RepoManager:
         return dest_dir
 
     def push_to_remote(self, repo_dir: Path, product_id: str, version: str, commit_sha: str) -> str:
-        """Push product repo to SIMHOURS_GIT_REMOTE and verify commit_sha is present on the remote."""
+        """Push product repo to SIMHOURS_GIT_REMOTE and verify commit_sha is present on the remote.
+
+        Stores ONLY the redacted URL in `.git/config` (`origin`) with mode `0o600` so embedded
+        credentials are never written to disk; passes the live URL directly to git push/ls-remote.
+        """
         remote_url = self.config.git_remote.strip()
         if not remote_url:
             return f"file://{repo_dir}"
@@ -339,23 +343,27 @@ class RepoManager:
         safe_url = redact_git_url(remote_url)
         existing = self._git(repo_dir, "remote", "get-url", "origin", check=False)
         if existing.returncode == 0:
-            res_set = self._git(repo_dir, "remote", "set-url", "origin", remote_url, check=False)
+            res_set = self._git(repo_dir, "remote", "set-url", "origin", safe_url, check=False)
             if res_set.returncode != 0:
                 raise RuntimeError(f"Failed to configure remote {safe_url}: {redact_secrets_in_text(res_set.stderr.strip())}")
         else:
-            res_add = self._git(repo_dir, "remote", "add", "origin", remote_url, check=False)
+            res_add = self._git(repo_dir, "remote", "add", "origin", safe_url, check=False)
             if res_add.returncode != 0:
                 raise RuntimeError(f"Failed to add remote {safe_url}: {redact_secrets_in_text(res_add.stderr.strip())}")
+        try:
+            os.chmod(repo_dir / ".git" / "config", 0o600)
+        except OSError:
+            pass
 
         tag = self.tag_release(repo_dir, product_id, version)
         if not hasattr(self, "_last_pushed_ref"):
             self._last_pushed_ref: dict[str, str] = {}
-        push_main = self._git(repo_dir, "push", "-u", "origin", "HEAD:refs/heads/main", check=False)
+        push_main = self._git(repo_dir, "push", remote_url, "HEAD:refs/heads/main", check=False)
         if push_main.returncode == 0:
             self._last_pushed_ref[commit_sha] = "refs/heads/main"
         else:
             push_branch = self._git(
-                repo_dir, "push", "-u", "origin", f"HEAD:refs/heads/{product_id}", check=False
+                repo_dir, "push", remote_url, f"HEAD:refs/heads/{product_id}", check=False
             )
             if push_branch.returncode != 0:
                 raise RuntimeError(
@@ -365,14 +373,14 @@ class RepoManager:
                 )
             self._last_pushed_ref[commit_sha] = f"refs/heads/{product_id}"
 
-        push_tag = self._git(repo_dir, "push", "-f", "origin", f"refs/tags/{tag}", check=False)
+        push_tag = self._git(repo_dir, "push", "-f", remote_url, f"refs/tags/{tag}", check=False)
         if push_tag.returncode != 0:
             raise RuntimeError(
                 f"Failed to push release tag '{tag}' to {safe_url}: {redact_secrets_in_text(push_tag.stderr.strip())}"
             )
 
         # Verify commit_sha actually landed on the remote!
-        ls_res = self._git(repo_dir, "ls-remote", "origin", check=False)
+        ls_res = self._git(repo_dir, "ls-remote", remote_url, check=False)
         if ls_res.returncode != 0 or commit_sha not in ls_res.stdout:
             raise RuntimeError(
                 f"Git remote {safe_url} verification failed: commit {commit_sha} not found in ls-remote output"

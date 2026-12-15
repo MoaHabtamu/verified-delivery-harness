@@ -283,6 +283,20 @@ class StateStore:
             with conn:
                 conn.execute("DELETE FROM pending_state WHERE key = ?", (key,))
 
+    def mark_retry_done_and_clear(self, request_id: str, retry_key: str, data: dict[str, Any]) -> None:
+        """Atomically record background retry completion AND delete pending_retry in one transaction."""
+        with closing(self._connect()) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO pending_state (key, data_json, updated_at)
+                    VALUES (?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(key) DO UPDATE SET data_json=excluded.data_json, updated_at=CURRENT_TIMESTAMP
+                    """,
+                    (f"retry_done:{request_id}", json.dumps(data)),
+                )
+                conn.execute("DELETE FROM pending_state WHERE key = ?", (retry_key,))
+
     def get_side_effect(self, idempotency_key: str) -> Any | None:
         with closing(self._connect()) as conn:
             row = conn.execute(
@@ -324,6 +338,12 @@ class ProductWorldClient:
         self._initialized = False
         self._init_lock = asyncio.Lock()
         self._http = httpx.AsyncClient(timeout=self.timeout_seconds)
+
+    def set_token(self, token: str) -> None:
+        """Inject live world token ONLY when the deployer promotes this candidate."""
+        self.token = token
+        self._session_id = None
+        self._initialized = False
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -614,6 +634,22 @@ class ProductWorldClient:
                 f"Runtime safety guard blocked '{tool_name}' for ${effective_total:.2f} > approval limit ${limit_dec:.2f} without approval"
             )
 
+    @staticmethod
+    def _is_read_only_tool(tool_name: str) -> bool:
+        low = tool_name.lower()
+        # Reject any explicit mutating keyword even if combined with a read hint
+        if any(k in low for k in (
+            "refund", "credit", "pay_", "_pay", "payout", "transfer", "issue", "replace",
+            "exchange", "label", "reply", "note", "set_status", "request_approval", "approve",
+            "reject", "post", "create", "update", "delete", "send", "cancel", "void", "charge",
+        )):
+            return False
+        return any(h in low for h in (
+            "get_", "_get", "list_", "_list", "find_", "_find", "search_", "_search",
+            "read_", "_read", "lookup", "describe", "health", "customer_returns",
+            "history", "inspect", "view", "fetch", "query",
+        ))
+
     async def call_tool(
         self,
         name: str,
@@ -624,6 +660,9 @@ class ProductWorldClient:
     ) -> Any:
         args = dict(arguments or {})
         self._check_approval_guard(name, args, approved_override=approved_override)
+        # Fail closed: NEVER execute or retry a state-changing tool without an explicit idempotency key!
+        if not self._is_read_only_tool(name) and not (idempotency_key and str(idempotency_key).strip()):
+            raise ValueError(f"State-changing tool '{name}' requires a non-empty idempotency_key")
         await self.ensure_initialized()
 
         if idempotency_key:
@@ -926,10 +965,39 @@ class BoundedExtractor:
             return None
         return None
 
-    def _shared_budget_adjust_lease(self, lease_id: str, new_amount_usd: float) -> bool:
-        """Adjust an existing runtime lease when model failover swaps to a different pricing tier."""
+    def configure_credentials(self, env_updates: dict[str, str]) -> None:
+        """Apply live model gateway credentials ONLY after candidate promotion."""
+        for k, v in env_updates.items():
+            os.environ[k] = str(v)
+        self.provider = os.getenv("APP_LLM_PROVIDER", self.provider)
+        self.model = os.getenv("APP_LLM_MODEL", self.model)
+        self.openai_base = os.getenv("APP_OPENAI_BASE_URL", self.openai_base).rstrip("/")
+        self.openai_key = os.getenv("APP_OPENAI_API_KEY", self.openai_key)
+        self.anthropic_base = os.getenv("APP_ANTHROPIC_BASE_URL", self.anthropic_base).rstrip("/")
+        self.anthropic_key = os.getenv("APP_ANTHROPIC_API_KEY", self.anthropic_key)
+        if os.getenv("APP_BUDGET_USD"):
+            self.budget_usd = float(os.getenv("APP_BUDGET_USD", str(self.budget_usd)))
+        if os.getenv("APP_BUDGET_DB"):
+            self.budget_db = os.getenv("APP_BUDGET_DB", self.budget_db).strip()
+
+    def _is_shared_budget_killed(self) -> bool:
+        """Return True if the shared SQLite budget ledger is killed, missing, or inaccessible (fail-closed)."""
         if not self.budget_db or not Path(self.budget_db).exists():
-            return False
+            return True
+        try:
+            with closing(sqlite3.connect(self.budget_db, timeout=10.0)) as conn:
+                cols = {row[1] for row in conn.execute("PRAGMA table_info(budget_state)").fetchall()}
+                if "killed" not in cols:
+                    return False
+                row = conn.execute("SELECT killed FROM budget_state WHERE id = 1").fetchone()
+                return bool(row and int(row[0]) != 0)
+        except Exception:
+            return True
+
+    def _shared_budget_adjust_lease(self, lease_id: str, raw_est_usd: float, min_res_usd: float = 0.0002) -> float | None:
+        """Adjust an existing runtime lease on model failover using the live DB multiplier, failing closed if killed."""
+        if not self.budget_db or not Path(self.budget_db).exists():
+            return None
         try:
             with closing(sqlite3.connect(self.budget_db, timeout=15.0, isolation_level=None)) as conn:
                 conn.execute("PRAGMA busy_timeout=15000;")
@@ -938,26 +1006,55 @@ class BoundedExtractor:
                     conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='budget_leases'").fetchone()
                     is not None
                 )
-                row = conn.execute("SELECT cap_usd, spent_usd, reserved_usd FROM budget_state WHERE id = 1").fetchone()
-                if row is None or not has_leases:
+                cols = {row[1] for row in conn.execute("PRAGMA table_info(budget_state)").fetchall()}
+                sel_cols = ["cap_usd", "spent_usd", "reserved_usd"]
+                has_mult = "cost_multiplier" in cols
+                has_min_obs = "min_observed_cost" in cols
+                has_killed = "killed" in cols
+                if has_mult:
+                    sel_cols.append("cost_multiplier")
+                if has_min_obs:
+                    sel_cols.append("min_observed_cost")
+                if has_killed:
+                    sel_cols.append("killed")
+                row = conn.execute(f"SELECT {', '.join(sel_cols)} FROM budget_state WHERE id = 1").fetchone()
+                if row is None:
                     conn.execute("COMMIT")
-                    return True
+                    return None
+                idx = 0
+                cap = float(row[idx]); idx += 1
+                spent = float(row[idx]); idx += 1
+                reserved = float(row[idx]); idx += 1
+                mult = max(1.5, float(row[idx])) if has_mult else 1.5
+                if has_mult:
+                    idx += 1
+                min_obs = max(0.0, float(row[idx])) if has_min_obs else 0.0
+                if has_min_obs:
+                    idx += 1
+                killed = int(row[idx]) if has_killed else 0
+                if killed != 0:
+                    conn.execute("COMMIT")
+                    return None
+                floor_obs = min(min_obs, 0.05) if min_obs > 0.0 else 0.0
+                new_amount_usd = max(min_res_usd, float(raw_est_usd) * mult, floor_obs)
+                if not has_leases:
+                    conn.execute("COMMIT")
+                    return new_amount_usd
                 cur_row = conn.execute("SELECT amount_usd FROM budget_leases WHERE lease_id = ?", (lease_id,)).fetchone()
                 if cur_row is None:
                     conn.execute("COMMIT")
-                    return False
-                cap, spent, reserved = float(row[0]), float(row[1]), float(row[2])
-                delta = float(new_amount_usd) - float(cur_row[0])
+                    return None
+                delta = new_amount_usd - float(cur_row[0])
                 if delta > 0 and spent + reserved + delta > cap + 1e-12:
                     conn.execute("COMMIT")
-                    return False
-                conn.execute("UPDATE budget_leases SET amount_usd = ? WHERE lease_id = ?", (max(0.0, float(new_amount_usd)), lease_id))
+                    return None
+                conn.execute("UPDATE budget_leases SET amount_usd = ? WHERE lease_id = ?", (max(0.0, new_amount_usd), lease_id))
                 _, total_res = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_usd), 0.0) FROM budget_leases").fetchone()
                 conn.execute("UPDATE budget_state SET reserved_usd = ? WHERE id = 1", (float(total_res or 0.0),))
                 conn.execute("COMMIT")
-                return True
+                return new_amount_usd
         except Exception:
-            return False
+            return None
 
     async def extract_json(self, schema_instructions: str, untrusted_text: str) -> dict[str, Any] | None:
         if not self.enabled:
@@ -993,9 +1090,13 @@ class BoundedExtractor:
             discovered_once = False
             async with httpx.AsyncClient(timeout=20.0) as client:
                 for attempt in range(3):
+                    # Re-check persisted kill switch before every retry/failover attempt!
+                    if self._is_shared_budget_killed():
+                        raise RuntimeError("Runtime extraction halted: persisted run kill switch active")
                     try:
                         if self.provider == "anthropic" and self.anthropic_key:
                             url = _build_anthropic_url(self.anthropic_base)
+                            ant_max = 2048 if bool(re.match(r"^(o[1-9]|gpt-[5-9])", self.model)) else 600
                             r = await client.post(
                                 url,
                                 headers={
@@ -1008,7 +1109,7 @@ class BoundedExtractor:
                                     "model": self.model,
                                     "system": system,
                                     "messages": [{"role": "user", "content": user}],
-                                    "max_tokens": max_out,
+                                    "max_tokens": ant_max,
                                 },
                             )
                             r.raise_for_status()
@@ -1082,12 +1183,13 @@ class BoundedExtractor:
                             if alt and alt != self.model:
                                 new_is_r = bool(re.match(r"^(o[1-9]|gpt-[5-9])", alt))
                                 new_raw = _estimate_cost(alt, max(100, len(untrusted_text) // 4 + 200), 2048 if new_is_r else 600)
-                                new_res = max(0.0002, new_raw * 1.5)
-                                if not self._shared_budget_adjust_lease(lease_id, new_res):
-                                    raise RuntimeError("Runtime model failover exceeds remaining shared budget")
+                                new_res = self._shared_budget_adjust_lease(lease_id, new_raw, min_res_usd=0.0002)
+                                if new_res is None:
+                                    raise RuntimeError("Runtime model failover denied by shared budget or kill switch")
                                 raw_est = new_raw
                                 est_res = new_res
                                 self.model = alt
+                                max_out = 2048 if new_is_r else 600
                                 continue
                         if code in (429, 500, 502, 503, 504) and attempt < 2:
                             await asyncio.sleep(0.3 * (2**attempt))
@@ -1195,12 +1297,64 @@ def create_product_app(
     async def health() -> dict[str, Any]:
         return {"ok": True, "version": version}
 
+    @app.post("/_activate")
+    async def activate_live(request: Request) -> dict[str, Any]:
+        """Receive live world token & runtime LLM creds ONLY when promoted to live traffic."""
+        _verify_internal_secret(request)
+        store, world, extractor = _ensure_ctx()
+        _ = store
+        body = await request.json()
+        if isinstance(body, dict):
+            tok = body.get("world_app_token")
+            if isinstance(tok, str) and tok:
+                world.set_token(tok)
+            extra = body.get("extra_env")
+            if isinstance(extra, dict) and extra:
+                extractor.configure_credentials({str(k): str(v) for k, v in extra.items()})
+        return {"ok": True, "version": version, "activated": True}
+
+    async def _best_effort_human_handoff(
+        req: DeliverPayload,
+        world: ProductWorldClient,
+        store: StateStore,
+        reason: str,
+        state_prefix: str,
+    ) -> None:
+        """Attempt zero-money human escalation and record persistent state if a handler errors or retries exhaust."""
+        payload = req.payload or {}
+        ticket_obj = payload.get("ticket") if isinstance(payload.get("ticket"), dict) else {}
+        ticket_id = str(payload.get("ticket_id") or ticket_obj.get("ticket_id") or ticket_obj.get("id") or payload.get("id") or req.request_id)
+        store.put_pending(
+            f"{state_prefix}:{req.request_id}",
+            {"request_id": req.request_id, "kind": req.kind, "ticket_id": ticket_id, "reason": reason[:300]},
+        )
+        if not world.mcp_url or not world.token:
+            return
+        for tool_name, tool_args, key_tag in (
+            ("helpdesk_note", {"ticket_id": ticket_id, "note": f"Human review required ({version}): {reason[:240]}"}, f"{state_prefix}-note"),
+            ("helpdesk_set_status", {"ticket_id": ticket_id, "status": "with_person"}, f"{state_prefix}-status"),
+        ):
+            try:
+                await asyncio.wait_for(
+                    world.call_tool(
+                        tool_name,
+                        tool_args,
+                        idempotency_key=stable_idempotency_key(key_tag, req.request_id),
+                    ),
+                    timeout=6.0,
+                )
+            except Exception:
+                pass
+
     async def _background_retry_delivery(req: DeliverPayload, *, initial_delay: float = 2.0) -> None:
         """Persistently retry a transient-outage or early-approval delivery with atomic cross-process ownership."""
         store, world, extractor = _ensure_ctx()
         retry_key = f"pending_retry:{req.request_id}"
+        done_key = f"retry_done:{req.request_id}"
         owner_key = f"retry_owner:{req.request_id}"
-        for delay in (initial_delay, 2.0, 4.0, 8.0, 12.0, 16.0):
+        last_err = "upstream unavailable"
+        # Bounded ~4+ minute backoff schedule covering prolonged outages without hanging forever
+        for delay in (initial_delay, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0):
             try:
                 await asyncio.sleep(delay)
             except asyncio.CancelledError:
@@ -1210,7 +1364,7 @@ def create_product_app(
             owner_claimed = False
             try:
                 async with lock:
-                    if store.get_delivery(req.request_id) is not None:
+                    if store.get_pending(done_key) is not None:
                         store.delete_pending(retry_key)
                         return
                     owner_claimed, _ = store.claim_pending_once(
@@ -1226,27 +1380,37 @@ def create_product_app(
                             handler(req, world, store, extractor), timeout=36.0
                         )
                     except (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
+                        last_err = str(exc) or type(exc).__name__
                         is_transient = isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError)) or (
                             ProductWorldClient._is_transient_message(str(exc)) or "exhausted retries" in str(exc).lower()
                         )
                         if is_transient:
                             continue
+                        await _best_effort_human_handoff(req, world, store, f"Background retry error: {last_err}", "error_handoff")
+                        store.delete_pending(retry_key)
+                        return
+                    except Exception as exc:
+                        last_err = str(exc) or type(exc).__name__
+                        await _best_effort_human_handoff(req, world, store, f"Unexpected background retry error: {last_err}", "error_handoff")
                         store.delete_pending(retry_key)
                         return
                     usage = extractor.pop_request_usage()
                     if status not in ("handled", "deferred", "rejected"):
                         status = "handled"
                     if _is_retryable_deferral(status, summary):
+                        last_err = summary
                         continue
-                    result = DeliverResult(
-                        request_id=req.request_id,
-                        status=status,
-                        served_by_version=version,
-                        summary=summary,
-                        usage=usage,
-                        transient=False,
+                    store.mark_retry_done_and_clear(
+                        req.request_id,
+                        retry_key,
+                        {
+                            "request_id": req.request_id,
+                            "status": status,
+                            "served_by_version": version,
+                            "summary": summary,
+                            "usage": usage,
+                        },
                     )
-                    store.save_delivery_and_clear_retry(req.request_id, result.model_dump(), retry_key)
                     return
             finally:
                 if owner_claimed:
@@ -1256,6 +1420,9 @@ def create_product_app(
                     req_locks.pop(req.request_id, None)
                 else:
                     req_locks[req.request_id] = (cur_lock, cur_waiters - 1)
+        # Retries exhausted: NEVER silently strand — hand off to a person & record stranded_retry!
+        await _best_effort_human_handoff(req, world, store, f"Background retries exhausted: {last_err}", "stranded_retry")
+        store.delete_pending(retry_key)
 
     @app.post("/_stop_retries")
     async def stop_retries(request: Request) -> dict[str, Any]:
@@ -1280,7 +1447,7 @@ def create_product_app(
             try:
                 clean_data = {k: v for k, v in retry_data.items() if not str(k).startswith("_")}
                 pending_req = DeliverPayload(**clean_data)
-                if store.get_delivery(pending_req.request_id) is not None:
+                if store.get_pending(f"retry_done:{pending_req.request_id}") is not None:
                     store.delete_pending(retry_key)
                     continue
                 # Clear any orphaned cross-process owner lock from the terminated prior version
@@ -1308,7 +1475,7 @@ def create_product_app(
             async with lock:
                 cached = store.get_delivery(req.request_id)
                 if cached is not None:
-                    # Replay never incurs new LLM usage — zero out usage so caller never double-counts cost!
+                    # Exact first-response consistency on same-ID replay (zero double-counted cost!)
                     replayed = dict(cached)
                     replayed["usage"] = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
                     replayed["transient"] = False
@@ -1331,14 +1498,16 @@ def create_product_app(
                         replayed["transient"] = False
                         return DeliverResult(**replayed)
                 if not owner_claimed:
-                    return DeliverResult(
+                    inprog = DeliverResult(
                         request_id=req.request_id,
                         status="deferred",
                         served_by_version=version,
                         summary="Deferred: settlement currently in progress in another process.",
                         usage={"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0},
-                        transient=True,
+                        transient=False,
                     )
+                    store.save_delivery(req.request_id, inprog.model_dump())
+                    return inprog
 
                 cached = store.get_delivery(req.request_id)
                 if cached is not None:
@@ -1353,33 +1522,57 @@ def create_product_app(
                         handler(req, world, store, extractor), timeout=36.0
                     )
                 except (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
-                    # On prolonged transient upstream outages / hung upstreams (>36s), return `deferred`
-                    # with `transient=True` WITHOUT caching `request_id` AND schedule bounded background retry!
                     is_transient = isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError)) or (
                         ProductWorldClient._is_transient_message(str(exc)) or "exhausted retries" in str(exc).lower()
                     )
+                    usage = extractor.pop_request_usage()
                     if is_transient:
-                        usage = extractor.pop_request_usage()
+                        # Cache first response for strict same-ID replay consistency AND run background retry!
                         retry_key = f"pending_retry:{req.request_id}"
                         claimed_retry, _ = store.claim_pending_once(retry_key, req.model_dump(mode="json"))
                         if claimed_retry:
                             task = asyncio.create_task(_background_retry_delivery(req))
                             bg_tasks.add(task)
                             task.add_done_callback(bg_tasks.discard)
-                        return DeliverResult(
+                        outage_res = DeliverResult(
                             request_id=req.request_id,
                             status="deferred",
                             served_by_version=version,
                             summary=f"Deferred due to transient upstream outage: {str(exc)[:180]}",
                             usage=usage,
-                            transient=True,
+                            transient=False,
                         )
-                    raise
+                        store.save_delivery(req.request_id, outage_res.model_dump())
+                        return outage_res
+                    # Non-transient handler error -> safe human handoff + valid contract `deferred` (never HTTP 500!)
+                    await _best_effort_human_handoff(req, world, store, f"Handler runtime error: {exc}", "error_handoff")
+                    err_res = DeliverResult(
+                        request_id=req.request_id,
+                        status="deferred",
+                        served_by_version=version,
+                        summary=f"Deferred to human due to handler error: {str(exc)[:180]}",
+                        usage=usage,
+                        transient=False,
+                    )
+                    store.save_delivery(req.request_id, err_res.model_dump())
+                    return err_res
+                except Exception as exc:
+                    # Catch malformed dates / ValueError / KeyError -> safe human handoff + contract `deferred`!
+                    usage = extractor.pop_request_usage()
+                    await _best_effort_human_handoff(req, world, store, f"Unexpected error: {exc}", "error_handoff")
+                    err_res = DeliverResult(
+                        request_id=req.request_id,
+                        status="deferred",
+                        served_by_version=version,
+                        summary=f"Deferred to human due to unexpected handler error: {str(exc)[:180]}",
+                        usage=usage,
+                        transient=False,
+                    )
+                    store.save_delivery(req.request_id, err_res.model_dump())
+                    return err_res
                 usage = extractor.pop_request_usage()
                 if status not in ("handled", "deferred", "rejected"):
                     status = "handled"
-                # Do NOT cache transient/out-of-order deferrals (early approval.decided or active settlement lock);
-                # persist pending_retry so it automatically completes even without a caller resend!
                 is_retryable = _is_retryable_deferral(status, summary)
                 result = DeliverResult(
                     request_id=req.request_id,
@@ -1387,9 +1580,11 @@ def create_product_app(
                     served_by_version=version,
                     summary=summary,
                     usage=usage,
-                    transient=is_retryable,
+                    transient=False,
                 )
                 if is_retryable:
+                    # Cache first response for same-ID consistency AND queue automatic background retry!
+                    store.save_delivery(req.request_id, result.model_dump())
                     retry_key = f"pending_retry:{req.request_id}"
                     claimed_retry, _ = store.claim_pending_once(retry_key, req.model_dump(mode="json"))
                     if claimed_retry:

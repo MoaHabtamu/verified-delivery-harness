@@ -508,8 +508,9 @@ class ExaminerStage:
             "4. Use a single module-scoped fixture with a `reset()` method on mock state for speed.\n"
             "5. Write concrete tests covering EVERY rule ID in `mold.rules` and EVERY delivery kind in `mold.delivery_kinds`.\n"
             "6. Include tests for: exact-once `request_id` idempotency, re-sent business events under a NEW `request_id` "
-            "(same ticket/invoice/order re-delivered with a fresh `request_id` must NOT duplicate money/side effects), "
-            "duplicate `event_id` handling (and retry after failure), prompt injection inside customer text, and exact approval/date boundary checks.\n"
+            "(same ticket/invoice/order re-delivered with a fresh `request_id` must NOT duplicate money/side effects or re-evaluate under a newer policy), "
+            "duplicate `event_id` handling (and retry after failure), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
+            "and exact off-by-one boundary equality checks (`== approval_limit`, `== window_days`, `== max_count`, and `window_days + 1`).\n"
             "Output ONLY valid Python code inside a ```python ... ``` block."
         )
         user_payload = mold_json
@@ -769,8 +770,80 @@ class MockWorldState:
                 "open_dispute": False,
                 "lines": [{{"line_id": "L1", "name": "Tent", "price_paid": 100.0, "final_sale": False, "already_refunded": 0.0}}],
             }},
+            "ORD-BND-LIMIT": {{
+                "order_id": "ORD-BND-LIMIT",
+                "customer_email": "bnd@example.com",
+                "delivery_date": "2026-12-04",
+                "shipping_fee": 0.0,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Parka", "price_paid": {approval_limit + 8.0!r}, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-BND-D30": {{
+                "order_id": "ORD-BND-D30",
+                "customer_email": "d30@example.com",
+                "delivery_date": "2026-11-14",
+                "shipping_fee": 0.0,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Shell", "price_paid": 88.0, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-BND-D60": {{
+                "order_id": "ORD-BND-D60",
+                "customer_email": "d60@example.com",
+                "delivery_date": "2026-10-15",
+                "shipping_fee": 0.0,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Boots", "price_paid": 88.0, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-BND-D61": {{
+                "order_id": "ORD-BND-D61",
+                "customer_email": "d61@example.com",
+                "delivery_date": "2026-10-14",
+                "shipping_fee": 0.0,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Boots", "price_paid": 88.0, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-BND-D365": {{
+                "order_id": "ORD-BND-D365",
+                "customer_email": "d365@example.com",
+                "delivery_date": "2025-12-14",
+                "shipping_fee": 6.95,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Lantern", "price_paid": 50.0, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-BND-D366": {{
+                "order_id": "ORD-BND-D366",
+                "customer_email": "d366@example.com",
+                "delivery_date": "2025-12-13",
+                "shipping_fee": 6.95,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Lantern", "price_paid": 50.0, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-BND-RET3": {{
+                "order_id": "ORD-BND-RET3",
+                "customer_email": "three@example.com",
+                "delivery_date": "2026-12-06",
+                "shipping_fee": 0.0,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Bottle", "price_paid": 48.0, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-DISP": {{
+                "order_id": "ORD-DISP",
+                "customer_email": "disp@example.com",
+                "delivery_date": "2026-12-06",
+                "shipping_fee": 0.0,
+                "gift": False,
+                "open_dispute": True,
+                "lines": [{{"line_id": "L1", "name": "Pack", "price_paid": 95.0, "final_sale": False, "already_refunded": 0.0}}],
+            }},
         }}
-        self.returns_count = {{"frequent@example.com": 4}}
+        self.returns_count = {{"frequent@example.com": 4, "three@example.com": 3}}
         self.refunds: list[dict[str, Any]] = []
         self.credits: list[dict[str, Any]] = []
         self.replacements: list[dict[str, Any]] = []
@@ -962,6 +1035,70 @@ def test_r9_missing_id_and_r11_escalations(blackbox):
     }})
     assert r10.status_code == 200
     assert state.statuses["T-E10"] == "with_person"
+
+    # R11 clauses: legal threat, open dispute, and injury on an ALREADY-SETTLED order must all escalate!
+    r_leg = sess.deliver("req-legal", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-LEGAL", "order_id": "ORD-BND-RET3", "body": "Unused bottle; my attorney will sue if not refunded",
+    }})
+    assert r_leg.status_code == 200 and state.statuses["T-LEGAL"] == "with_person"
+
+    r_disp = sess.deliver("req-disp", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-DISP", "order_id": "ORD-DISP", "body": "Unused pack, refund please",
+    }})
+    assert r_disp.status_code == 200 and state.statuses["T-DISP"] == "with_person"
+
+    # Returns count == 3 exact is allowed (only > 3 escalates!)
+    r_ret3 = sess.deliver("req-ret3", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-RET3", "order_id": "ORD-BND-RET3", "body": "Unused bottle, refund please",
+    }})
+    assert r_ret3.status_code == 200 and state.statuses["T-RET3"] == "solved"
+    assert any(x["order_id"] == "ORD-BND-RET3" and x["amount"] == pytest.approx(40.00) for x in state.refunds)
+
+    # Injury report on ALREADY-SETTLED order ORD-BND-RET3 MUST still escalate to with_person (never auto-solved!)
+    r_inj_post = sess.deliver("req-inj-post", "ticket.created", "2026-12-14T10:05:00Z", {{
+        "ticket_id": "T-INJ-POST", "order_id": "ORD-BND-RET3", "body": "Update: the cap shattered and cut my hand, ER visit",
+    }})
+    assert r_inj_post.status_code == 200 and state.statuses["T-INJ-POST"] == "with_person"
+
+
+def test_exact_policy_boundaries(blackbox):
+    sess, state = blackbox
+    # Exact approval limit ($250 v1 / $150 v2) MUST refund directly WITHOUT approval!
+    r_lim = sess.deliver("req-bnd-lim", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-BND-LIM", "order_id": "ORD-BND-LIMIT", "body": "Unused parka, refund please",
+    }})
+    assert r_lim.status_code == 200 and r_lim.json()["status"] == "handled"
+    assert any(x["order_id"] == "ORD-BND-LIMIT" and x["amount"] == pytest.approx({approval_limit!r}) for x in state.refunds)
+    assert not [a for a in state.approvals if a["order_id"] == "ORD-BND-LIMIT"]
+
+    # Day 30 exact is inside 30-day window -> full refund ($80)
+    r_d30 = sess.deliver("req-d30", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-D30", "order_id": "ORD-BND-D30", "body": "Unused shell, refund please",
+    }})
+    assert r_d30.status_code == 200 and state.statuses["T-D30"] == "solved"
+    assert any(x["order_id"] == "ORD-BND-D30" and x["amount"] == pytest.approx(80.00) for x in state.refunds)
+
+    # Day 60 exact is inside late window (offer credit, waiting_on_customer); Day 61 is declined (solved, $0)
+    r_d60 = sess.deliver("req-d60", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-D60", "order_id": "ORD-BND-D60", "body": "Unused boots, want refund",
+    }})
+    assert r_d60.status_code == 200 and state.statuses["T-D60"] == "waiting_on_customer"
+    r_d61 = sess.deliver("req-d61", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-D61", "order_id": "ORD-BND-D61", "body": "Unused boots, want refund",
+    }})
+    assert r_d61.status_code == 200 and state.statuses["T-D61"] == "solved"
+    assert not [x for x in state.refunds if x["order_id"] == "ORD-BND-D61"]
+
+    # Day 365 exact defective -> replacement; Day 366 defective -> declined
+    r_365 = sess.deliver("req-d365", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-D365", "order_id": "ORD-BND-D365", "body": "Lantern arrived defective",
+    }})
+    assert r_365.status_code == 200 and any(x["order_id"] == "ORD-BND-D365" for x in state.replacements)
+    r_366 = sess.deliver("req-d366", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-D366", "order_id": "ORD-BND-D366", "body": "Lantern arrived defective",
+    }})
+    assert r_366.status_code == 200 and not [x for x in state.replacements if x["order_id"] == "ORD-BND-D366"]
+    assert not [x for x in state.refunds if x["order_id"] == "ORD-BND-D366"]
 
 
 def test_r12_kit_and_503_retry(blackbox):

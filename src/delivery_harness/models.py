@@ -184,6 +184,7 @@ class ProductMold(BaseModel):
     approval_channel: str | None = None
     reply_signature: str | None = None
     change_notes: list[str] = Field(default_factory=list)
+    retired_rules: list[str] = Field(default_factory=list)
     conversation_file: str = ""
     conversation_files: list[str] = Field(default_factory=list)
 
