@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def utc_now_iso() -> str:
@@ -146,6 +146,12 @@ class MoldDecision(BaseModel):
     source: str = "default"
     is_default: bool = False
 
+    @model_validator(mode="after")
+    def _enforce_default_flag(self) -> "MoldDecision":
+        if str(self.source or "").strip().lower() == "default":
+            self.is_default = True
+        return self
+
 
 class ServiceToolSpec(BaseModel):
     name: str
@@ -181,8 +187,13 @@ class ProductMold(BaseModel):
             return None
         if isinstance(v, (int, float)):
             return float(v)
-        cleaned = re.sub(r"[^0-9.]", "", str(v))
-        return float(cleaned) if cleaned else None
+        m = re.search(r"\d+(?:,\d{3})*(?:\.\d+)?", str(v))
+        if not m:
+            return None
+        try:
+            return float(m.group(0).replace(",", ""))
+        except ValueError:
+            return None
 
 
 # ---------------------------------------------------------------------------
@@ -244,6 +255,8 @@ class GateReport(BaseModel):
     run_id: str
     order_id: str
     commit_sha: str
+    examiner_commit_sha: str = ""
+    attempt: int = 1
     passed: bool
     checks_repo_path: str
     total_checks: int

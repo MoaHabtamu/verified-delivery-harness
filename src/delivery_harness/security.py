@@ -72,7 +72,7 @@ def verify_simhours_request(
         return AuthResult(ok=False, error="Missing or malformed Authorization header")
 
     provided_token = authorization_header[len("Bearer ") :].strip()
-    if not hmac.compare_digest(provided_token, secret):
+    if not hmac.compare_digest(provided_token.encode("utf-8"), secret.encode("utf-8")):
         return AuthResult(ok=False, error="Invalid Bearer token")
 
     if not signature_header:

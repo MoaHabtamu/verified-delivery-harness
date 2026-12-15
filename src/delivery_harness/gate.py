@@ -306,16 +306,23 @@ class ReleaseGate:
         finally:
             junit_path.unlink(missing_ok=True)
 
-        # Fallback stdout parser (only when JUnit XML was absent) + diagnostic line extraction
+        # Cross-check `-v` stdout for XPASS/XFAIL/SKIPPED (JUnit XML omits non-strict XPASS!)
+        # and NEVER leak raw assertion values or holdout expectations in sanitized diagnostics!
         outcome_re = re.compile(
             r"^(test_holdout\.py::.+?)\s+(PASSED|SKIPPED|XFAIL|XPASS|FAILED|ERROR)(?:\s|$)"
         )
+        stdout_xpass_bases: set[str] = set()
+        stdout_xpass_nodes: list[str] = []
+        seen_err_cats: set[str] = set()
         for line in proc.stdout.splitlines():
-            if not parsed_from_xml:
-                m = outcome_re.match(line)
-                if m:
-                    node_id, status = m.group(1).strip(), m.group(2)
-                    fn_name = _base_test_name(node_id)
+            m = outcome_re.match(line)
+            if m:
+                node_id, status = m.group(1).strip(), m.group(2)
+                fn_name = _base_test_name(node_id)
+                if status in ("XFAIL", "XPASS"):
+                    stdout_xpass_nodes.append(node_id)
+                    stdout_xpass_bases.add(node_id.split("test_holdout.py::", 1)[-1])
+                if not parsed_from_xml:
                     if status == "PASSED":
                         passed_nodes.append(node_id)
                         passed_names.append(fn_name)
@@ -328,11 +335,21 @@ class ReleaseGate:
                     elif status == "ERROR":
                         error_names.append(fn_name)
                         had_infra_error = True
-                    continue
-            if "AssertionError" in line or "RuntimeError:" in line or "HTTPStatusError" in line:
-                clean = re.sub(r"^.*?:\d+:\s*", "", line).strip()
-                if clean and len(sanitized_diags) < 8:
-                    sanitized_diags.append(clean[:200])
+                continue
+            # Strictly sanitize diagnostics: coarse error class ONLY (zero holdout expected values/numbers)
+            for err_cat in ("AssertionError", "KeyError", "TypeError", "ValueError", "RuntimeError", "HTTPStatusError", "TimeoutError"):
+                if err_cat in line and err_cat not in seen_err_cats:
+                    seen_err_cats.add(err_cat)
+                    sanitized_diags.append(f"Holdout raised {err_cat}")
+
+        if parsed_from_xml and stdout_xpass_nodes:
+            # Remove any non-strict XPASS node that JUnit XML reported as passed
+            xfailed_nodes.extend(stdout_xpass_nodes)
+            passed_nodes = [
+                n for n in passed_nodes
+                if n.split("::", 1)[-1] not in stdout_xpass_bases
+            ]
+            passed_names = [_base_test_name(n) for n in passed_nodes]
 
         if proc.returncode == 5:
             had_infra_error = True
@@ -367,6 +384,8 @@ class ReleaseGate:
         product_dir: Path,
         checks_dir: Path,
         commit_sha: str,
+        examiner_commit_sha: str = "",
+        attempt: int = 1,
         max_mutants: int = 5,
     ) -> GateReport:
         """Evaluate the exact committed tree of `commit_sha` synchronously (call via asyncio.to_thread)."""
@@ -377,7 +396,6 @@ class ReleaseGate:
         coverage_data = json.loads(coverage_path.read_text(encoding="utf-8")) if coverage_path.exists() else {}
         rule_coverage: dict[str, list[str]] = coverage_data.get("rule_coverage") or {}
         money_tests_raw: list[str] = coverage_data.get("money_tests") or []
-        needs_review_set: set[str] = set(str(x) for x in (coverage_data.get("needs_human_review_rules") or []))
 
         with tempfile.TemporaryDirectory(prefix="gate_", dir=str(self.config.tmp_dir)) as tmp:
             candidate_dir = Path(tmp) / "candidate"
@@ -392,8 +410,7 @@ class ReleaseGate:
             baseline_non_passing_nodes = list(getattr(self, "_last_non_passing_nodes", []))
             passed_set = set(passed_names)
 
-            # 2. Honest rule coverage verification: every rule must map to >=1 ACTUALLY PASSED test
-            # (soft/non-money rules flagged in `needs_human_review_rules` by Examiner are recorded without blocking)
+            # 2. Honest rule coverage verification: EVERY mold rule must map to >=1 ACTUALLY PASSED test (zero waivers!)
             verified_coverage: dict[str, list[str]] = {}
             uncovered: list[str] = []
             for rule in mold.rules:
@@ -404,8 +421,7 @@ class ReleaseGate:
                 ]
                 verified_coverage[rule.id] = list(dict.fromkeys(mapped))
                 if not verified_coverage[rule.id]:
-                    if rule.moves_money or rule.id not in needs_review_set:
-                        uncovered.append(rule.id)
+                    uncovered.append(rule.id)
 
             failure_summary: list[str] = []
             for fn in failed_names:
@@ -515,12 +531,15 @@ class ReleaseGate:
 
             gate_passed = ok_main and money_pass_k and len(uncovered) == 0 and mutation_ok
 
+        resolved_exam_sha = examiner_commit_sha or self.repos.head_sha(checks_dir)
         report = GateReport(
             product_id=mold.product_id,
             version=mold.version,
             run_id=order.run_id,
             order_id=order.order_id,
             commit_sha=commit_sha,
+            examiner_commit_sha=resolved_exam_sha,
+            attempt=attempt,
             passed=gate_passed,
             checks_repo_path=str(checks_dir),
             total_checks=passed_cnt + failed_cnt,
@@ -540,8 +559,12 @@ class ReleaseGate:
             failure_summary=failure_summary,
         )
 
+        # Preserve every attempt's gate report AND keep {product_id}-{version}.json as the latest report
+        report_json = report.model_dump_json(indent=2) + "\n"
+        attempt_path = self.config.gate_reports_dir / f"{mold.product_id}-{mold.version}.attempt-{attempt}.json"
+        attempt_path.write_text(report_json, encoding="utf-8")
         out_path = self.config.gate_reports_dir / f"{mold.product_id}-{mold.version}.json"
-        out_path.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        out_path.write_text(report_json, encoding="utf-8")
 
         kill_str = f"{kill_rate:.0%} ({killed}/{valid_total})" if kill_rate is not None else "N/A (0 valid)"
         self.ledger.record_stage(
@@ -598,12 +621,13 @@ class ReleaseGate:
         if ok:
             status = "survived"
             caught = False
-        elif had_infra_error and not failed_names:
-            status = "invalid"
-            caught = False
-        else:
+        elif failed_names:
             status = "killed"
             caught = True
+        else:
+            # Non-zero exit without a real failing test assertion (e.g. startup/import/collection crash) is invalid
+            status = "invalid"
+            caught = False
 
         return MutationResult(
             mutant_id=mutant.mutant_id,

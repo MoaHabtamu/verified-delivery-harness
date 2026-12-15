@@ -26,9 +26,9 @@ Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl`, `ledger/r
 
 ## Deliveries Summary (with Cost per Delivery)
 
-| Run ID | Product | Deliveries | Handled | Deferred | Errors | Avg Latency (ms) | Replays Cached | Total Cost (USD) | Cost / Delivery (USD) |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| *(no deliveries yet)* | - | 0 | 0 | 0 | 0 | 0.0 | 0 | $0.000000 | $0.000000 |
+| Run ID | Product | Deliveries | Handled | Deferred | Rejected | Errors | Avg Latency (ms) | Replays Cached | Total Cost (USD) | Cost / Delivery (USD) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| *(no deliveries yet)* | - | 0 | 0 | 0 | 0 | 0 | 0.0 | 0 | $0.000000 | $0.000000 |
 
 ## Routing Changes
 

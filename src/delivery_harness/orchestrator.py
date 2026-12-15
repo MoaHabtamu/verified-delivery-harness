@@ -25,7 +25,7 @@ from delivery_harness.discovery import DiscoveryStage
 from delivery_harness.examiner import ExaminerStage
 from delivery_harness.gate import ReleaseGate
 from delivery_harness.ledger import LedgerStore
-from delivery_harness.llm import MeteredLLMClient
+from delivery_harness.llm import BudgetExceededError, KillSwitchTriggeredError, MeteredLLMClient
 from delivery_harness.models import (
     DeliverRequest,
     DeliverResponse,
@@ -272,17 +272,27 @@ class HarnessOrchestrator:
                     live_sha_before_change = await asyncio.to_thread(self.repos.head_sha, product_dir)
                 previous_mold = discovery.load_mold(product_dir) if order.kind == "change" else None
 
-                # 2. Discovery
+                # 2. Discovery (retry once on transient error so a single hiccup doesn't lose a change or product)
                 tracker.state = "discovering"
                 tracker.stage = "discover"
                 tracker.note = "Interviewing client stakeholders and building mold"
-                mold, _turns, _conv_path = await discovery.run(
-                    order=order,
-                    product_id=product_id,
-                    version=version,
-                    world=world,
-                    previous_mold=previous_mold,
-                )
+                for d_try in range(2):
+                    try:
+                        mold, _turns, _conv_path = await discovery.run(
+                            order=order,
+                            product_id=product_id,
+                            version=version,
+                            world=world,
+                            previous_mold=previous_mold,
+                        )
+                        break
+                    except (BudgetExceededError, KillSwitchTriggeredError):
+                        raise
+                    except Exception:
+                        if d_try == 1:
+                            raise
+                        await asyncio.sleep(0.3)
+                assert mold is not None
                 discovery.write_mold(product_dir, mold)
 
                 # 3. Analyse + Plan + Issue creation
@@ -295,16 +305,34 @@ class HarnessOrchestrator:
                     repo_dir=product_dir,
                 )
 
-                # 4 & 5. Examiner + Build/Gate loop
+                # 4 & 5. Examiner + Build/Gate loop (retry Examiner once before failing stage)
                 sanitized_feedback: list[str] | None = None
                 max_mutants = 3 if order.kind == "change" else 5
                 parallel_attempt1_ok = False
+                checks_sha = ""
+
+                async def _run_examiner_with_retry(repair_fb: list[str] | None = None) -> tuple[Path, str]:
+                    for ex_try in range(2):
+                        try:
+                            return await examiner.run(
+                                order=order,
+                                mold=mold,
+                                route_override=examine_route,
+                                repair_feedback=repair_fb,
+                            )
+                        except (BudgetExceededError, KillSwitchTriggeredError):
+                            raise
+                        except Exception:
+                            if ex_try == 1:
+                                raise
+                            await asyncio.sleep(0.2)
+                    raise RuntimeError("Examiner exhausted retries")
 
                 if order.kind == "change":
                     tracker.stage = "examine+implement (parallel)"
                     tracker.note = "Generating change holdouts and implementing change in parallel"
                     ex_res, imp_res = await asyncio.gather(
-                        examiner.run(order=order, mold=mold, route_override=examine_route),
+                        _run_examiner_with_retry(),
                         builder.implement(
                             order=order,
                             mold=mold,
@@ -317,7 +345,7 @@ class HarnessOrchestrator:
                     )
                     if isinstance(ex_res, BaseException):
                         raise ex_res
-                    checks_dir, _checks_sha = ex_res
+                    checks_dir, checks_sha = ex_res
                     if isinstance(imp_res, BaseException):
                         sanitized_feedback = [f"Build error on parallel attempt 1: {imp_res}"]
                         parallel_attempt1_ok = False
@@ -327,7 +355,7 @@ class HarnessOrchestrator:
                 else:
                     tracker.stage = "examine"
                     tracker.note = "Generating isolated holdout checks"
-                    checks_dir, _checks_sha = await examiner.run(order=order, mold=mold, route_override=examine_route)
+                    checks_dir, checks_sha = await _run_examiner_with_retry()
 
                 examiner_repaired = False
                 for attempt in range(1, self.config.max_build_retries + 1):
@@ -348,6 +376,8 @@ class HarnessOrchestrator:
                                 sanitized_gate_feedback=sanitized_feedback,
                                 route_override=implement_route,
                             )
+                        except (BudgetExceededError, KillSwitchTriggeredError):
+                            raise
                         except Exception as build_exc:
                             sanitized_feedback = [f"Build error on attempt {attempt}: {build_exc}"]
                             continue
@@ -362,6 +392,8 @@ class HarnessOrchestrator:
                         product_dir=product_dir,
                         checks_dir=checks_dir,
                         commit_sha=commit_sha,
+                        examiner_commit_sha=checks_sha,
+                        attempt=attempt,
                         max_mutants=max_mutants,
                     )
                     if gate_report.passed:
@@ -371,11 +403,8 @@ class HarnessOrchestrator:
                     if not examiner_repaired and not getattr(builder, "last_verify_errors", None) and llm.is_available():
                         examiner_repaired = True
                         try:
-                            checks_dir, _checks_sha = await examiner.run(
-                                order=order,
-                                mold=mold,
-                                route_override=examine_route,
-                                repair_feedback=gate_report.failure_summary,
+                            checks_dir, checks_sha = await _run_examiner_with_retry(
+                                repair_fb=gate_report.failure_summary
                             )
                             gate_report = await asyncio.to_thread(
                                 gate.evaluate,
@@ -384,6 +413,8 @@ class HarnessOrchestrator:
                                 product_dir=product_dir,
                                 checks_dir=checks_dir,
                                 commit_sha=commit_sha,
+                                examiner_commit_sha=checks_sha,
+                                attempt=attempt,
                                 max_mutants=max_mutants,
                             )
                             if gate_report.passed:
@@ -412,6 +443,17 @@ class HarnessOrchestrator:
                             + "; ".join((gate_report.failure_summary if gate_report else ["unknown error"])[:5])
                         )
                         return
+            except KillSwitchTriggeredError as kill_exc:
+                if order.kind == "change" and live_sha_before_change:
+                    await asyncio.to_thread(
+                        self.repos.preserve_failed_and_reset,
+                        product_dir,
+                        live_sha_before_change,
+                        order.order_id,
+                    )
+                tracker.state = "failed"
+                tracker.note = f"Halted by run kill switch in stage '{tracker.stage}': {kill_exc}"
+                return
             except Exception as pre_exc:
                 if order.kind == "new_product":
                     degraded_fallback = True
@@ -515,23 +557,29 @@ class HarnessOrchestrator:
                     order_id=order.order_id,
                 )
 
-                # Atomically switch traffic BEFORE notifying the world so post-change deliveries
-                # arriving immediately after `report_change_live` / `mark_build_complete` hit the new version;
-                # automatically roll back to `previous` (keeping `v1` alive until drain) if world notification fails.
-                previous = await self.deployer.activate_candidate(candidate)
+                # Hold the per-product switch lock across world notification + pointer swap so:
+                # 1. ZERO deliveries ever touch a rejected candidate if `report_change_live` fails; AND
+                # 2. ZERO post-notification deliveries ever hit `v1` once `report_change_live` succeeds!
+                # Treat idempotent "already reported" / "already live" responses on retry as acknowledged.
                 if order.kind == "change":
-                    try:
-                        await world.report_change_live(
-                            order_id=order.order_id,
-                            version=version,
-                            commit_sha=commit_sha,
-                        )
-                    except Exception:
-                        await self.deployer.rollback(candidate, previous)
-                        candidate_started = None
-                        raise
+                    async def _notify_change() -> None:
+                        try:
+                            await world.report_change_live(
+                                order_id=order.order_id,
+                                version=version,
+                                commit_sha=commit_sha,
+                            )
+                        except Exception as n_exc:
+                            msg_low = str(n_exc).lower()
+                            if any(tok in msg_low for tok in ("already reported", "already live", "already recorded")):
+                                return
+                            raise
+
+                    previous = await self.deployer.atomic_switch_with_notify(candidate, _notify_change)
+                    candidate_started = None
                     change_activated = True
                 else:
+                    previous = await self.deployer.activate_candidate(candidate)
                     try:
                         await world.mark_build_complete(
                             order_id=order.order_id,
@@ -543,10 +591,12 @@ class HarnessOrchestrator:
                                 "notes": release.notes,
                             },
                         )
-                    except Exception:
-                        await self.deployer.rollback(candidate, previous)
-                        candidate_started = None
-                        raise
+                    except Exception as n_exc:
+                        msg_low = str(n_exc).lower()
+                        if not any(tok in msg_low for tok in ("already complete", "already reported", "already started")):
+                            await self.deployer.rollback(candidate, previous)
+                            candidate_started = None
+                            raise
                     change_activated = True
 
                 # Post-activation drain, issue closure & ledger bookkeeping: never roll back Git out from under a live,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -82,20 +83,32 @@ class RepoManager:
 
     def ensure_product_repo(self, product_id: str, client_name: str) -> Path:
         repo_dir = self.product_repo_dir(product_id)
-        return self.ensure_repo(
+        self.ensure_repo(
             repo_dir,
             initial_readme=f"# {client_name} ({product_id})\n\nGenerated and maintained by `{self.config.name}`.\n",
         )
+        gi = repo_dir / ".gitignore"
+        if not gi.exists():
+            gi.write_text("__pycache__/\n*.py[cod]\n.pytest_cache/\n*.sqlite*\n.env\n", encoding="utf-8")
+        return repo_dir
 
     def ensure_checks_repo(self, product_id: str, client_name: str) -> Path:
         repo_dir = self.checks_repo_dir(product_id)
-        return self.ensure_repo(
+        self.ensure_repo(
             repo_dir,
             initial_readme=(
                 f"# Holdout Checks for {client_name} ({product_id})\n\n"
-                "Isolated examiner checks repository. Building agents have zero filesystem or credential access here.\n"
+                "Isolated examiner checks repository (physically separate from the product repository).\n"
+                "Directory permissions are restricted to `0o700` for the harness user; in the sandbox container, "
+                "builder verification and candidate holdout processes run as unprivileged `nobody` (UID 65534).\n"
             ),
         )
+        try:
+            os.chmod(self.config.checks_dir, 0o700)
+            os.chmod(repo_dir, 0o700)
+        except OSError:
+            pass
+        return repo_dir
 
     def create_issue(
         self,
@@ -128,16 +141,28 @@ class RepoManager:
         self._write_issues_index(issues_dir)
         return issue
 
-    def close_issue(self, repo_dir: Path, issue_id: str, commit_sha: str) -> None:
+    def mark_issue_implemented(self, repo_dir: Path, issue_id: str) -> None:
         path = repo_dir / ".harness" / "issues" / f"ISSUE-{issue_id}.json"
         if not path.exists():
             return
         data = json.loads(path.read_text(encoding="utf-8"))
-        data["status"] = "closed"
-        data["closed_at"] = utc_now_iso()
-        data["commit_sha"] = commit_sha
+        data["status"] = "implemented"
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         self._write_issues_index(path.parent)
+
+    def close_issue(self, repo_dir: Path, issue_id: str, commit_sha: str) -> None:
+        """Record authoritative issue closure in `ledger/issues.jsonl` without dirtying the released git tree."""
+        closure_log = self.config.ledger_dir / "issues.jsonl"
+        closure_log.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "product_repo": repo_dir.name,
+            "issue_id": issue_id,
+            "status": "closed",
+            "commit_sha": commit_sha,
+            "closed_at": utc_now_iso(),
+        }
+        with closure_log.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
 
     def _write_issues_index(self, issues_dir: Path) -> None:
         rows = [
@@ -165,6 +190,10 @@ class RepoManager:
         product_id: str,
         version: str,
     ) -> str:
+        # Strip any stray bytecode/cache directories before staging so commits stay clean
+        for cache_dir in list(repo_dir.rglob("__pycache__")) + list(repo_dir.rglob(".pytest_cache")):
+            if cache_dir.is_dir():
+                shutil.rmtree(cache_dir, ignore_errors=True)
         self._git(repo_dir, "add", "-A")
         status = self._git(repo_dir, "status", "--porcelain").stdout.strip()
         if not status:

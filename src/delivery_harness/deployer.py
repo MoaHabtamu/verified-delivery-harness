@@ -148,6 +148,25 @@ class BlueGreenDeployer:
             )
         return candidate
 
+    async def atomic_switch_with_notify(
+        self,
+        candidate: DeployedVersion,
+        notify_coro: Any,
+    ) -> DeployedVersion | None:
+        """Hold the per-product switch lock across world notification + pointer swap so:
+        - ZERO deliveries ever touch a rejected candidate if notification fails; and
+        - ZERO post-notification deliveries ever hit the superseded version!
+        """
+        async with self._lock_for(candidate.product_id):
+            previous = self._active.get(candidate.product_id)
+            try:
+                await notify_coro()
+            except Exception:
+                await asyncio.to_thread(self._terminate_process, candidate)
+                raise
+            self._active[candidate.product_id] = candidate
+            return previous
+
     async def activate_candidate(self, candidate: DeployedVersion) -> DeployedVersion | None:
         """Atomically promote healthy candidate to live traffic and return previous version (for drain or rollback)."""
         async with self._lock_for(candidate.product_id):
@@ -223,7 +242,10 @@ class BlueGreenDeployer:
             resp = await self._inflight_requests[cache_key]
             return resp, True, {}
 
-        dep = self._active.get(req.product_id)
+        # Read active target under switch lock so deliveries pause briefly during atomic world-notify + cutover
+        # (never routing to a rejected v2 AND never routing post-report_change_live traffic to v1!).
+        async with self._lock_for(req.product_id):
+            dep = self._active.get(req.product_id)
         if dep is None:
             raise KeyError(f"No live deployment found for product '{req.product_id}'")
 
@@ -277,11 +299,14 @@ class BlueGreenDeployer:
             if not fut.done():
                 fut.set_result(resp)
             return resp, False, usage
-        except Exception as exc:
+        except BaseException as exc:
             if not fut.done():
                 fut.set_exception(exc)
                 # Retrieve exception so asyncio doesn't warn if no duplicate caller awaited `fut`
-                fut.exception()
+                try:
+                    fut.exception()
+                except BaseException:
+                    pass
             raise
         finally:
             self._inflight_requests.pop(cache_key, None)

@@ -346,7 +346,23 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
                 assert (tmp_path / "ledger" / "stages.jsonl").exists()
                 assert (tmp_path / "deliveries" / "run-ht-001.jsonl").exists()
                 assert len(list((tmp_path / "conversations").glob("*.json"))) == 2
-                assert len(list((tmp_path / "gate_reports").glob("*.json"))) == 2
+                gate_files = sorted(p.name for p in (tmp_path / "gate_reports").glob("*.json"))
+                canonical_reports = [n for n in gate_files if ".attempt-" not in n]
+                attempt_reports = [n for n in gate_files if ".attempt-" in n]
+                assert len(canonical_reports) == 2
+                assert len(attempt_reports) == 2
+                for cname in canonical_reports:
+                    rep_data = json.loads((tmp_path / "gate_reports" / cname).read_text(encoding="utf-8"))
+                    assert rep_data.get("examiner_commit_sha")
+                stages = [
+                    json.loads(line)
+                    for line in (tmp_path / "ledger" / "stages.jsonl").read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+                impl_stages = [s for s in stages if s.get("stage") == "implement"]
+                assert len(impl_stages) == 2
+                assert all(s.get("outcome") == "ok" for s in impl_stages)
+                assert (tmp_path / "ledger" / "issues.jsonl").exists()
     finally:
         await orch.shutdown()
         sim.stop()

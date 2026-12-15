@@ -40,9 +40,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -60,11 +62,12 @@ def _free_port() -> int:
 
 def _scrubbed_env(extra: dict[str, str]) -> dict[str, str]:
     env: dict[str, str] = {}
-    for k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ"):
+    for k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR"):
         v = os.environ.get(k)
         if v:
             env[k] = v
     env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.update(extra)
     return env
 
@@ -90,6 +93,8 @@ class BlackBoxTestSession:
         self.app_port: int = 0
         self.world_port: int = 0
         self.client: httpx.Client | None = None
+        self._sandbox_dir: tempfile.TemporaryDirectory[str] | None = None
+        self._sandbox_state_db: Path | None = None
 
     def __enter__(self) -> "BlackBoxTestSession":
         handler_fn = self.tool_handler
@@ -139,10 +144,44 @@ class BlackBoxTestSession:
         self._world_thread.start()
 
         self.app_port = _free_port()
+        run_cwd = self.product_dir
+        run_state_db = self.state_db
+        popen_kwargs: dict[str, Any] = {}
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            try:
+                # Stage product code and state DB in a clean /tmp sandbox and drop privileges to `nobody` (UID 65534)
+                # so `0o700` checks directories are kernel-enforced unreadable from candidate code!
+                self._sandbox_dir = tempfile.TemporaryDirectory(prefix="holdout-app-", dir="/tmp")
+                sb_root = Path(self._sandbox_dir.name)
+                os.chmod(sb_root, 0o755)
+                sb_prod = sb_root / "product"
+                shutil.copytree(self.product_dir, sb_prod, ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache"))
+                for root, _dirs, files in os.walk(sb_prod):
+                    os.chmod(root, 0o755)
+                    for fn in files:
+                        os.chmod(Path(root) / fn, 0o644)
+                sb_state = sb_root / "state"
+                sb_state.mkdir(parents=True, exist_ok=True)
+                os.chmod(sb_state, 0o777)
+                run_state_db = sb_state / self.state_db.name
+                self._sandbox_state_db = run_state_db
+                # Copy any pre-existing state DB files (e.g. cross-session replay tests)
+                if self.state_db.parent.exists():
+                    for suffix in ("", "-wal", "-shm"):
+                        src_f = self.state_db.parent / (self.state_db.name + suffix)
+                        if src_f.exists():
+                            dst_f = sb_state / src_f.name
+                            shutil.copy2(src_f, dst_f)
+                            os.chmod(dst_f, 0o666)
+                run_cwd = sb_prod
+                popen_kwargs["user"] = "nobody"
+            except (OSError, KeyError):
+                pass
+
         extra_env = {
             "WORLD_MCP_URL": f"http://127.0.0.1:{self.world_port}/mcp",
             "WORLD_APP_TOKEN": "holdout-app-token",
-            "PRODUCT_STATE_DB": str(self.state_db),
+            "PRODUCT_STATE_DB": str(run_state_db),
         }
         if self.approval_limit_usd is not None:
             extra_env["APP_APPROVAL_LIMIT_USD"] = str(self.approval_limit_usd)
@@ -150,6 +189,7 @@ class BlackBoxTestSession:
         self._proc = subprocess.Popen(
             [
                 sys.executable,
+                "-B",
                 "-m",
                 "uvicorn",
                 "app:app",
@@ -160,11 +200,12 @@ class BlackBoxTestSession:
                 "--log-level",
                 "error",
             ],
-            cwd=str(self.product_dir),
+            cwd=str(run_cwd),
             env=_scrubbed_env(extra_env),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            **popen_kwargs,
         )
 
         self.client = httpx.Client(base_url=f"http://127.0.0.1:{self.app_port}", timeout=20.0)
@@ -202,6 +243,22 @@ class BlackBoxTestSession:
         if self._world_srv:
             self._world_srv.shutdown()
             self._world_srv.server_close()
+        if self._sandbox_state_db is not None:
+            try:
+                self.state_db.parent.mkdir(parents=True, exist_ok=True)
+                for suffix in ("", "-wal", "-shm"):
+                    src_f = self._sandbox_state_db.parent / (self._sandbox_state_db.name + suffix)
+                    dst_f = self.state_db.parent / (self.state_db.name + suffix)
+                    if src_f.exists():
+                        shutil.copy2(src_f, dst_f)
+                    elif dst_f.exists() and suffix:
+                        dst_f.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._sandbox_state_db = None
+        if self._sandbox_dir is not None:
+            self._sandbox_dir.cleanup()
+            self._sandbox_dir = None
 
     def deliver(self, request_id: str, kind: str, virtual_now: str, payload: dict[str, Any]) -> httpx.Response:
         assert self.client is not None
@@ -527,13 +584,9 @@ class ExaminerStage:
             if isinstance(v, list)
         }
         still_missing = [rid for rid in required_rule_ids if not coverage_map.get(rid)]
-        missing_money = [rid for rid in still_missing if rid in money_rule_ids]
-        needs_review_non_money = [rid for rid in still_missing if rid not in money_rule_ids]
-        # Money-moving rules MUST be covered (hard safety requirement); soft/non-money rules (e.g. tone/style)
-        # are flagged for human review rather than forcing an otherwise valid product into $0 fallback.
-        if missing_money or (still_missing and not coverage_map):
+        if still_missing:
             raise RuntimeError(
-                f"Examiner coverage_map failed validation after repair; unmapped rules: {missing_money or still_missing}"
+                f"Examiner coverage_map failed validation after repair; unmapped rules: {still_missing}"
             )
         raw_money_list = parsed.get("money_tests") if isinstance(parsed.get("money_tests"), list) else []
         money_tests = [
@@ -542,7 +595,7 @@ class ExaminerStage:
             if str(x).split("::")[-1] in defined_set
         ]
 
-        return test_code, coverage_map, money_tests, needs_review_non_money
+        return test_code, coverage_map, money_tests, []
 
     def _generate_deterministic_holdouts(
         self,

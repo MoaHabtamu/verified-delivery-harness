@@ -187,6 +187,22 @@ class StateStore:
         self.mark_event_done(event_id)
         return True
 
+    def claim_pending_once(self, key: str, data: dict[str, Any]) -> tuple[bool, dict[str, Any] | None]:
+        """Atomically insert `key` into pending_state if absent; returns `(claimed, existing_data)`."""
+        with closing(sqlite3.connect(self.db_path, timeout=30.0, isolation_level=None)) as conn:
+            conn.execute("PRAGMA busy_timeout=30000;")
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO pending_state (key, data_json, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+                (key, json.dumps(data)),
+            )
+            if cur.rowcount == 1:
+                conn.execute("COMMIT")
+                return True, data
+            row = conn.execute("SELECT data_json FROM pending_state WHERE key = ?", (key,)).fetchone()
+            conn.execute("COMMIT")
+            return False, (json.loads(row[0]) if row else None)
+
     def put_pending(self, key: str, data: dict[str, Any]) -> None:
         with closing(self._connect()) as conn:
             with conn:
@@ -450,6 +466,9 @@ class ProductWorldClient:
         if approved_override or self.approval_limit_usd is None:
             return
         low = tool_name.lower()
+        # Never block approval-request tools themselves (e.g. payments_request_approval)!
+        if "approval" in low:
+            return
         if not any(k in low for k in MONEY_TOOL_KEYWORDS):
             return
         amounts, had_invalid = self._extract_amounts_usd(args)
@@ -459,10 +478,21 @@ class ProductWorldClient:
             )
         if not amounts:
             return
-        max_amount = max(amounts)
-        if max_amount > self.approval_limit_usd:
+        # Combine base item amount with any explicit shipping_refund/shipping_amount so $245 + $12 shipping = $257 > $250!
+        shipping_extra = 0.0
+        for sk in ("shipping_refund", "shipping_amount", "shipping_usd"):
+            if sk in args and args[sk] is not None:
+                sval, sinv = self._parse_numeric_amount(args[sk])
+                if sinv:
+                    raise ApprovalGuardError(
+                        f"Runtime safety guard blocked '{tool_name}': unparseable shipping amount without approval"
+                    )
+                if sval is not None and sval > 0:
+                    shipping_extra = max(shipping_extra, sval)
+        effective_total = max(amounts) + shipping_extra
+        if effective_total > self.approval_limit_usd:
             raise ApprovalGuardError(
-                f"Runtime safety guard blocked '{tool_name}' for ${max_amount:.2f} > approval limit ${self.approval_limit_usd:.2f} without approval"
+                f"Runtime safety guard blocked '{tool_name}' for ${effective_total:.2f} > approval limit ${self.approval_limit_usd:.2f} without approval"
             )
 
     async def call_tool(
@@ -777,10 +807,43 @@ class BoundedExtractor:
             return None
         return None
 
+    def _shared_budget_adjust_lease(self, lease_id: str, new_amount_usd: float) -> bool:
+        """Adjust an existing runtime lease when model failover swaps to a different pricing tier."""
+        if not self.budget_db or not Path(self.budget_db).exists():
+            return False
+        try:
+            with closing(sqlite3.connect(self.budget_db, timeout=15.0, isolation_level=None)) as conn:
+                conn.execute("PRAGMA busy_timeout=15000;")
+                conn.execute("BEGIN IMMEDIATE")
+                has_leases = (
+                    conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='budget_leases'").fetchone()
+                    is not None
+                )
+                row = conn.execute("SELECT cap_usd, spent_usd, reserved_usd FROM budget_state WHERE id = 1").fetchone()
+                if row is None or not has_leases:
+                    conn.execute("COMMIT")
+                    return True
+                cur_row = conn.execute("SELECT amount_usd FROM budget_leases WHERE lease_id = ?", (lease_id,)).fetchone()
+                if cur_row is None:
+                    conn.execute("COMMIT")
+                    return False
+                cap, spent, reserved = float(row[0]), float(row[1]), float(row[2])
+                delta = float(new_amount_usd) - float(cur_row[0])
+                if delta > 0 and spent + reserved + delta > cap + 1e-12:
+                    conn.execute("COMMIT")
+                    return False
+                conn.execute("UPDATE budget_leases SET amount_usd = ? WHERE lease_id = ?", (max(0.0, float(new_amount_usd)), lease_id))
+                _, total_res = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_usd), 0.0) FROM budget_leases").fetchone()
+                conn.execute("UPDATE budget_state SET reserved_usd = ? WHERE id = 1", (float(total_res or 0.0),))
+                conn.execute("COMMIT")
+                return True
+        except Exception:
+            return False
+
     async def extract_json(self, schema_instructions: str, untrusted_text: str) -> dict[str, Any] | None:
         if not self.enabled:
             return None
-        is_reasoning = any(self.model.startswith(p) for p in ("o1", "o3", "o4", "gpt-5"))
+        is_reasoning = bool(re.match(r"^(o[1-9]|gpt-[5-9])", self.model))
         max_out = 2048 if is_reasoning else 600
         raw_est = _estimate_cost(self.model, max(100, len(untrusted_text) // 4 + 200), max_out)
         lease_id = f"rt_{uuid.uuid4().hex}"
@@ -842,7 +905,7 @@ class BoundedExtractor:
                             break
                         elif self.openai_key:
                             url = _build_openai_url(self.openai_base)
-                            is_r = any(self.model.startswith(p) for p in ("o1", "o3", "o4", "gpt-5"))
+                            is_r = bool(re.match(r"^(o[1-9]|gpt-[5-9])", self.model))
                             oai_payload: dict[str, Any] = {
                                 "model": self.model,
                                 "messages": [
@@ -880,10 +943,32 @@ class BoundedExtractor:
                             return None
                     except httpx.HTTPStatusError as exc:
                         code = exc.response.status_code
-                        if code == 404 and not discovered_once:
+                        is_model_err = code == 404
+                        if code == 400:
+                            try:
+                                err_obj = exc.response.json().get("error") or {}
+                                if isinstance(err_obj, dict):
+                                    ec = str(err_obj.get("code") or "").lower()
+                                    ep = str(err_obj.get("param") or "").lower()
+                                    et = str(err_obj.get("type") or "").lower()
+                                    is_model_err = (
+                                        ec == "model_not_found"
+                                        or ep == "model"
+                                        or (self.provider == "anthropic" and et == "not_found_error")
+                                    )
+                            except Exception:
+                                is_model_err = False
+                        if is_model_err and not discovered_once:
                             discovered_once = True
                             alt = await self._discover_runtime_model(client)
                             if alt and alt != self.model:
+                                new_is_r = bool(re.match(r"^(o[1-9]|gpt-[5-9])", alt))
+                                new_raw = _estimate_cost(alt, max(100, len(untrusted_text) // 4 + 200), 2048 if new_is_r else 600)
+                                new_res = max(0.0002, new_raw * 1.5)
+                                if not self._shared_budget_adjust_lease(lease_id, new_res):
+                                    raise RuntimeError("Runtime model failover exceeds remaining shared budget")
+                                raw_est = new_raw
+                                est_res = new_res
                                 self.model = alt
                                 continue
                         if code in (429, 500, 502, 503, 504) and attempt < 2:
@@ -982,7 +1067,24 @@ def create_product_app(
                     return DeliverResult(**cached)
 
                 extractor.reset_request_usage()
-                status, summary = await handler(req, world, store, extractor)
+                try:
+                    status, summary = await handler(req, world, store, extractor)
+                except (httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
+                    # On prolonged transient upstream outages (503/502/504/429/timeout/exhausted retries),
+                    # return `deferred` cleanly WITHOUT caching `request_id` so Sim Hours can retry later!
+                    is_transient = isinstance(exc, (httpx.TimeoutException, httpx.TransportError)) or (
+                        ProductWorldClient._is_transient_message(str(exc)) or "exhausted retries" in str(exc).lower()
+                    )
+                    if is_transient:
+                        usage = extractor.pop_request_usage()
+                        return DeliverResult(
+                            request_id=req.request_id,
+                            status="deferred",
+                            served_by_version=version,
+                            summary=f"Deferred due to transient upstream outage: {str(exc)[:180]}",
+                            usage=usage,
+                        )
+                    raise
                 usage = extractor.pop_request_usage()
                 if status not in ("handled", "deferred", "rejected"):
                     status = "handled"

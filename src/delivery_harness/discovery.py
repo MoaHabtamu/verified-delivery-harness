@@ -4,6 +4,7 @@ resources/practice tools, and synthesizes a versioned, traceable ProductMold."""
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -129,14 +130,23 @@ class DiscoveryStage:
             if uri:
                 txt = await world.read_resource(uri)
                 if txt:
-                    resources_text[uri] = txt[:4000]
+                    resources_text[uri] = txt[:16000]
 
         sample_outputs: dict[str, Any] = {}
         read_prefixes = ("list_", "get_brief", "read_brief", "brief", "get_config", "get_policy", "get_rules")
-        mutating_verbs = (
-            "refund", "credit", "pay", "disburse", "transfer", "create", "update", "delete",
-            "send", "post", "set_", "approve", "request", "replace", "exchange", "label", "note", "reply",
+        # Match ONLY mutating action segments (never block read tools like `payments_get_order`, `credit_get_account`, `payables_get_invoice`!)
+        mutating_action_tokens = (
+            "refund", "disburse", "transfer", "create", "update", "delete", "remove", "cancel",
+            "send", "post", "set_", "approve", "request", "replace", "exchange", "label", "note", "reply", "issue", "payout", "charge",
         )
+
+        def _is_mutating_tool(name_low: str) -> bool:
+            parts = [p for p in re.split(r"[_.-]+", name_low) if p]
+            # Explicit read action verbs always override service prefixes (e.g. payments_get_order, credit_find_account)
+            if any(p in ("get", "find", "lookup", "list", "read", "fetch", "search", "view", "returns") for p in parts):
+                if not any(p in ("create", "update", "delete", "set", "post", "send", "issue", "refund", "approve", "request") for p in parts):
+                    return False
+            return any(tok in parts or tok in name_low for tok in mutating_action_tokens)
 
         def _store_sample(name: str, out: Any) -> None:
             serialized = json.dumps(out)
@@ -182,7 +192,7 @@ class DiscoveryStage:
             if probed_id_tools >= 6 or tool.name in sample_outputs:
                 continue
             name_low = tool.name.lower()
-            if any(v in name_low for v in mutating_verbs):
+            if _is_mutating_tool(name_low):
                 continue
             if not any(k in name_low for k in ("get_", "find_", "lookup_", "read_", "fetch_", "customer_")):
                 continue
@@ -226,34 +236,14 @@ class DiscoveryStage:
         t0 = time.monotonic()
         route: StageRoute = self.config.routes["discover"]
         is_change = order.kind == "change" and previous_mold is not None
-
-        view_data = await world.view()
-        tools_raw = await world.list_tools()
-        service_tools = [
-            ServiceToolSpec(
-                name=str(t.get("name", "")),
-                description=str(t.get("description", "")),
-                input_schema=t.get("inputSchema") or t.get("input_schema") or {},
-            )
-            for t in tools_raw
-            if t.get("name")
-            not in {
-                "view",
-                "ask_person",
-                "mark_build_complete",
-                "report_change_live",
-                "practice_reset",
-            }
-        ]
-        personas = _extract_personas(view_data)
-        resources_text, sample_outputs = await self._probe_practice_context(world, service_tools, view_data=view_data)
-
         turns: list[ConversationTurn] = []
-        total_in = 0
-        total_out = 0
-        total_cost = 0.0
-        actual_provider = route.provider if self.llm.is_available() else "deterministic"
-        actual_model = route.model if self.llm.is_available() else "rule-based-discovery"
+        usage_acc: dict[str, Any] = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost_usd": 0.0,
+            "provider": route.provider if self.llm.is_available() else "deterministic",
+            "model": route.model if self.llm.is_available() else "rule-based-discovery",
+        }
         max_q = 12 if is_change else min(self.config.max_discovery_questions, 55)
 
         async def ask(persona: dict[str, str], question: str) -> str:
@@ -279,6 +269,26 @@ class DiscoveryStage:
             return ans_text
 
         try:
+            view_data = await world.view()
+            tools_raw = await world.list_tools()
+            service_tools = [
+                ServiceToolSpec(
+                    name=str(t.get("name", "")),
+                    description=str(t.get("description", "")),
+                    input_schema=t.get("inputSchema") or t.get("input_schema") or {},
+                )
+                for t in tools_raw
+                if t.get("name")
+                not in {
+                    "view",
+                    "ask_person",
+                    "mark_build_complete",
+                    "report_change_live",
+                    "practice_reset",
+                }
+            ]
+            personas = _extract_personas(view_data)
+            resources_text, sample_outputs = await self._probe_practice_context(world, service_tools, view_data=view_data)
             # Round 1: structured baseline questions (ask every persona up to max_q, 1 focused Q on change orders)
             if personas:
                 for persona in personas:
@@ -327,6 +337,7 @@ class DiscoveryStage:
                             "sample_tool_outputs": sample_outputs or None,
                             "service_tools": [t.model_dump() for t in service_tools],
                             "personas": personas,
+                            "previous_mold": previous_mold.model_dump() if previous_mold else None,
                             "qa_so_far": [t.model_dump() for t in turns],
                         },
                         indent=2,
@@ -339,11 +350,11 @@ class DiscoveryStage:
                             json_mode=True,
                             max_tokens=2048,
                         )
-                        total_in += resp.input_tokens
-                        total_out += resp.output_tokens
-                        total_cost += resp.cost_usd
-                        actual_provider = resp.provider
-                        actual_model = resp.model
+                        usage_acc["input_tokens"] = int(usage_acc["input_tokens"]) + resp.input_tokens
+                        usage_acc["output_tokens"] = int(usage_acc["output_tokens"]) + resp.output_tokens
+                        usage_acc["cost_usd"] = float(usage_acc["cost_usd"]) + resp.cost_usd
+                        usage_acc["provider"] = resp.provider
+                        usage_acc["model"] = resp.model
                         plan = extract_json_object(resp.text)
                         questions = plan.get("questions") or []
                         if plan.get("done") or not questions:
@@ -356,8 +367,19 @@ class DiscoveryStage:
                             pid = str(item.get("persona_id", ""))
                             qtext = str(item.get("question", "")).strip()
                             if pid in persona_map and qtext:
-                                await ask(persona_map[pid], qtext)
-                                asked_any = True
+                                try:
+                                    await ask(persona_map[pid], qtext)
+                                    asked_any = True
+                                except Exception as ask_exc:
+                                    turns.append(
+                                        ConversationTurn(
+                                            turn_id=f"Q{len(turns) + 1}",
+                                            persona_id=pid,
+                                            persona_name=persona_map[pid]["name"],
+                                            question=qtext,
+                                            answer=f"[ask_person error: {ask_exc}]",
+                                        )
+                                    )
                         if not asked_any:
                             break
                     except (BudgetExceededError, KillSwitchTriggeredError):
@@ -386,7 +408,7 @@ class DiscoveryStage:
 
             # Synthesize structured ProductMold
             if self.llm.is_available():
-                mold, syn_in, syn_out, syn_cost, syn_prov, syn_mod = await self._synthesize_mold_llm(
+                mold = await self._synthesize_mold_llm(
                     route=route,
                     order=order,
                     product_id=product_id,
@@ -398,12 +420,8 @@ class DiscoveryStage:
                     turns=turns,
                     previous_mold=previous_mold,
                     conv_rel=conv_rel,
+                    usage_acc=usage_acc,
                 )
-                total_in += syn_in
-                total_out += syn_out
-                total_cost += syn_cost
-                actual_provider = syn_prov
-                actual_model = syn_mod
             else:
                 mold = self._synthesize_mold_deterministic(
                     order=order,
@@ -425,11 +443,11 @@ class DiscoveryStage:
                     version=version,
                     stage="discover",
                     harness=route.harness,
-                    provider=actual_provider,
-                    model=actual_model,
-                    input_tokens=total_in,
-                    output_tokens=total_out,
-                    cost_usd=total_cost,
+                    provider=str(usage_acc["provider"]),
+                    model=str(usage_acc["model"]),
+                    input_tokens=int(usage_acc["input_tokens"]),
+                    output_tokens=int(usage_acc["output_tokens"]),
+                    cost_usd=float(usage_acc["cost_usd"]),
                     duration_s=time.monotonic() - t0,
                     outcome="ok",
                     notes=f"Asked {len(turns)} questions across {len(personas)} personas; extracted {len(mold.rules)} rules",
@@ -445,11 +463,11 @@ class DiscoveryStage:
                     version=version,
                     stage="discover",
                     harness=route.harness,
-                    provider=actual_provider,
-                    model=actual_model,
-                    input_tokens=total_in,
-                    output_tokens=total_out,
-                    cost_usd=total_cost,
+                    provider=str(usage_acc["provider"]),
+                    model=str(usage_acc["model"]),
+                    input_tokens=int(usage_acc["input_tokens"]),
+                    output_tokens=int(usage_acc["output_tokens"]),
+                    cost_usd=float(usage_acc["cost_usd"]),
                     duration_s=time.monotonic() - t0,
                     outcome="failed",
                     notes=f"Discovery failed: {exc}",
@@ -471,7 +489,8 @@ class DiscoveryStage:
         turns: list[ConversationTurn],
         previous_mold: ProductMold | None,
         conv_rel: str,
-    ) -> tuple[ProductMold, int, int, float, str, str]:
+        usage_acc: dict[str, Any] | None = None,
+    ) -> ProductMold:
         allowed_cats = ", ".join(sorted(ALLOWED_RULE_CATEGORIES))
         system = (
             "Synthesize a complete, unambiguous ProductMold JSON from the client request, world view, "
@@ -505,11 +524,13 @@ class DiscoveryStage:
             indent=2,
         )
 
-        total_in = 0
-        total_out = 0
-        total_cost = 0.0
-        used_provider = route.provider
-        used_model = route.model
+        acc = usage_acc if usage_acc is not None else {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost_usd": 0.0,
+            "provider": route.provider,
+            "model": route.model,
+        }
         data: dict[str, Any] | None = None
         last_err: Exception | None = None
 
@@ -522,11 +543,11 @@ class DiscoveryStage:
                 json_mode=True,
                 max_tokens=6144,
             )
-            total_in += resp.input_tokens
-            total_out += resp.output_tokens
-            total_cost += resp.cost_usd
-            used_provider = resp.provider
-            used_model = resp.model
+            acc["input_tokens"] = int(acc["input_tokens"]) + resp.input_tokens
+            acc["output_tokens"] = int(acc["output_tokens"]) + resp.output_tokens
+            acc["cost_usd"] = float(acc["cost_usd"]) + resp.cost_usd
+            acc["provider"] = resp.provider
+            acc["model"] = resp.model
             try:
                 parsed = extract_json_object(resp.text)
                 if not isinstance(parsed, dict):
@@ -559,6 +580,12 @@ class DiscoveryStage:
                         is_default=bool(r.get("is_default", False)),
                     )
                 )
+        # Preserve prior rules on change orders if the model omitted unchanged rules
+        if previous_mold is not None:
+            new_ids = {r.id for r in rules}
+            for prev_r in previous_mold.rules:
+                if prev_r.id not in new_ids:
+                    rules.append(prev_r)
         if not rules:
             rules = [
                 MoldRule(
@@ -568,9 +595,9 @@ class DiscoveryStage:
                     category="operational",
                     moves_money=False,
                     deterministic=True,
-                    source="request_text",
+                    source="default",
                     reason="Fallback rule extracted from client request when model returned empty rules",
-                    is_default=False,
+                    is_default=True,
                 )
             ]
 
@@ -585,7 +612,23 @@ class DiscoveryStage:
 
         raw_kinds = [str(x) for x in (data.get("delivery_kinds") or []) if str(x).strip()]
         if not raw_kinds:
-            raw_kinds = previous_mold.delivery_kinds if previous_mold else ["ticket.created", "approval.decided"]
+            if previous_mold and previous_mold.delivery_kinds:
+                raw_kinds = list(previous_mold.delivery_kinds)
+            else:
+                raw_kinds = ["ticket.created", "approval.decided"]
+                decisions.append(
+                    MoldDecision(
+                        topic="delivery_kinds",
+                        decision="Defaulted delivery_kinds to ['ticket.created', 'approval.decided']",
+                        source="default",
+                        reason="Model did not specify delivery_kinds during synthesis",
+                        is_default=True,
+                    )
+                )
+
+        approval_limit = data.get("approval_limit_usd")
+        if approval_limit is None and previous_mold is not None:
+            approval_limit = previous_mold.approval_limit_usd
 
         mold = ProductMold(
             product_id=product_id,
@@ -601,14 +644,14 @@ class DiscoveryStage:
             rules=rules,
             decisions=decisions,
             services=service_tools,
-            approval_limit_usd=data.get("approval_limit_usd"),
-            approval_channel=data.get("approval_channel"),
-            reply_signature=data.get("reply_signature"),
+            approval_limit_usd=approval_limit,
+            approval_channel=data.get("approval_channel") or (previous_mold.approval_channel if previous_mold else None),
+            reply_signature=data.get("reply_signature") or (previous_mold.reply_signature if previous_mold else None),
             change_notes=[str(x) for x in (data.get("change_notes") or [])],
             conversation_file=conv_rel,
         )
         self._ensure_standard_defaults(mold)
-        return mold, total_in, total_out, total_cost, used_provider, used_model
+        return mold
 
     def _synthesize_mold_deterministic(
         self,

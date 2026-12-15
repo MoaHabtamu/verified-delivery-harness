@@ -338,12 +338,12 @@ async def test_failed_stage_ledger_records_partial_spend_and_truncation_retry(tm
     # 3. Truncated code fence stripping in extract_python_code
     assert extract_python_code("```python\ndef f():\n    return 1") == "def f():\n    return 1\n"
 
-    # 4. Non-money unmapped rule flagged in `needs_human_review_rules` instead of aborting build into fallback!
+    # 4. ANY unmapped rule (even moves_money=False, e.g. safety escalation) MUST fail validation strictly!
     mold_soft = ProductMold(
         product_id="softco", version="v1", client_name="SoftCo", order_id="o-soft", run_id="r-soft", summary="s",
         rules=[
             MoldRule(id="R1", title="Money rule", description="refund", moves_money=True),
-            MoldRule(id="R2", title="Tone rule", description="friendly tone", moves_money=False),
+            MoldRule(id="SAFE1", title="Safety escalation", description="fraud-flagged vendors go to person", moves_money=False),
         ],
     )
     soft_n = {"n": 0}
@@ -361,9 +361,8 @@ async def test_failed_stage_ledger_records_partial_spend_and_truncation_retry(tm
         )
 
     llm.complete = soft_ex_llm  # type: ignore[method-assign]
-    cdir, _ = await examiner.run(order=order, mold=mold_soft)
-    cmap = json.loads((cdir / "coverage_map.json").read_text(encoding="utf-8"))
-    assert cmap["needs_human_review_rules"] == ["R2"]
+    with pytest.raises(RuntimeError, match="SAFE1"):
+        await examiner.run(order=order, mold=mold_soft)
 
 
 @pytest.mark.asyncio
@@ -497,3 +496,200 @@ def test_money(case):
     )
     impl_r, exam_r = orch._resolve_order_routes(llm_dual)
     assert impl_r.provider != exam_r.provider
+
+
+@pytest.mark.asyncio
+async def test_blind_r2_probes_all_closed(tmp_path: Path, monkeypatch):
+    """Direct verification of ALL Blind R2 probes (Opus, Sol, and Neon)."""
+    from delivery_harness.discovery import DiscoveryStage
+    from delivery_harness.models import DeliveryLogEntry, MoldDecision, ServiceToolSpec
+    from delivery_harness.product_template.runtime_lib import DeliverPayload
+    from delivery_harness.security import verify_simhours_request
+
+    # 1. Non-ASCII bearer token returns clean AuthResult(ok=False) (401, never 500)
+    auth = verify_simhours_request(
+        secret="ascii-secret",
+        authorization_header="Bearer tok-émoji-🔑",
+        signature_header="t=1,v1=abc",
+        raw_body=b"{}",
+    )
+    assert auth.ok is False
+
+    # 2. MoldDecision enforces is_default=True when source=="default"; approval_limit parses first number only
+    d_rec = MoldDecision(topic="t", decision="d", source="default", is_default=False)
+    assert d_rec.is_default is True
+    m_lim = ProductMold(
+        product_id="p", version="v1", client_name="C", order_id="o", run_id="r", summary="s",
+        approval_limit_usd="$250 (exactly $250 does not need approval)",  # type: ignore[arg-type]
+    )
+    assert m_lim.approval_limit_usd == pytest.approx(250.0)
+
+    # 3. Approval guard allows `payments_request_approval` AND blocks `$245 + $12 shipping = $257 > $250`!
+    store_g = StateStore(tmp_path / "g2.sqlite")
+    wc = ProductWorldClient("http://127.0.0.1:1/mcp", "tok", store_g, approval_limit_usd=250.0)
+    try:
+        wc._check_approval_guard("payments_request_approval", {"amount": 500.0}, approved_override=False)
+        with pytest.raises(ApprovalGuardError):
+            wc._check_approval_guard("payments_refund", {"amount": 245.0, "shipping_refund": 12.0}, approved_override=False)
+    finally:
+        await wc.aclose()
+
+    # 4. Halden extraction: "never worn" & "haven't used it" -> unused=True; "cut his hand"/"fractured wrist" -> injury; "2026" != order_number
+    v1_dir, rules_v1, ext_v1 = _load_generated_halden(tmp_path, holiday=False)
+    assert ext_v1.extract_deterministic("Never worn, want a refund")["unused"] is True
+    assert ext_v1.extract_deterministic("I haven't used it at all")["unused"] is True
+    assert ext_v1.extract_deterministic("My son cut his hand on the sharp edge")["injury_or_safety"] is True
+    assert ext_v1.extract_deterministic("I fractured my wrist using this")["injury_or_safety"] is True
+    assert ext_v1.extract_deterministic("Bought this in 2026")["order_number"] is None
+
+    # Multi-line unmatched requested item asks for clarification instead of refunding lines[0]
+    dec_multi = rules_v1.evaluate_return(
+        facts={"unused": True, "item_name": "nonexistent sleeping bag"},
+        order={
+            "delivery_date": "2026-12-01",
+            "lines": [
+                {"line_id": "L1", "name": "Jacket", "price_paid": 180},
+                {"line_id": "L2", "name": "Boots", "price_paid": 160},
+            ],
+        },
+        virtual_now="2026-12-14T10:00:00Z",
+    )
+    assert dec_multi.action == "ask_id"
+
+    # 5. Concurrent defective replacement tickets -> ONLY 1 `payments_replacement`; $245 + $12 approval requests $257!
+    for m in ("rules", "extractor", "runtime_lib"):
+        sys.modules.pop(m, None)
+    sys.path.insert(0, str(v1_dir))
+    try:
+        spec = importlib.util.spec_from_file_location(f"app_r2_{id(tmp_path)}", v1_dir / "app.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[f"app_r2_{id(tmp_path)}"] = mod
+        spec.loader.exec_module(mod)
+        handler = mod.handle_delivery
+    finally:
+        sys.path.remove(str(v1_dir))
+
+    class RaceWorld:
+        def __init__(self):
+            self.replacements: list[dict] = []
+            self.approvals: list[dict] = []
+
+        async def call_tool(self, name: str, args: dict | None = None, *, idempotency_key: str | None = None, approved_override: bool = False):
+            a = dict(args or {})
+            if name == "payments_get_order":
+                if a.get("order_id") == "ORD-245":
+                    return {
+                        "order_id": "ORD-245", "customer_email": "c@x.com", "delivery_date": "2026-12-10",
+                        "shipping_fee": 12.0, "gift": False,
+                        "lines": [{"line_id": "L1", "name": "Tent", "price_paid": 245.0, "already_refunded": 0.0}],
+                    }
+                return {
+                    "order_id": "ORD-RACE", "customer_email": "r@x.com", "delivery_date": "2026-12-10",
+                    "shipping_fee": 0.0, "gift": False,
+                    "lines": [{"line_id": "L1", "name": "Headlamp", "price_paid": 45.0, "already_refunded": 0.0}],
+                }
+            if name == "helpdesk_customer_returns":
+                return {"count": 0}
+            if name == "payments_replacement":
+                await asyncio.sleep(0.05)
+                self.replacements.append(a)
+                return {"ok": True, "out_of_stock": False}
+            if name == "teamchat_request_approval":
+                self.approvals.append(a)
+                return {"approval_id": "APR-257"}
+            return {"ok": True}
+
+    rw = RaceWorld()
+    st_race = StateStore(tmp_path / "race.sqlite")
+    ext_rt = BoundedExtractor()
+    await asyncio.gather(
+        handler(DeliverPayload(request_id="r1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T1", "order_id": "ORD-RACE", "body": "Headlamp arrived cracked"}), rw, st_race, ext_rt),
+        handler(DeliverPayload(request_id="r2", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T2", "order_id": "ORD-RACE", "body": "Headlamp arrived cracked"}), rw, st_race, ext_rt),
+    )
+    assert len(rw.replacements) == 1
+
+    # $245 + $12 shipping defective declined replacement -> requests approval for $257.00 (NOT $245!)
+    st_257, _ = await handler(
+        DeliverPayload(request_id="r257", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T257", "order_id": "ORD-245", "body": "Defective tent, decline replacement"}),
+        rw, st_race, ext_rt,
+    )
+    assert st_257 == "deferred"
+    assert rw.approvals[-1]["amount"] == pytest.approx(257.00)
+
+    # 6. Discovery probes `payments_get_order` and `payments_find_orders` (not blocked by "pay" prefix!)
+    cfg = HarnessConfig.from_env(base_dir=tmp_path / "disc")
+    ledger = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir)
+    llm_d = MeteredLLMClient(cfg)
+    disc = DiscoveryStage(cfg, llm_d, ledger)
+
+    class ProbeWorld:
+        async def list_resources(self): return []
+        async def call_tool(self, name, args):
+            if name == "payments_get_order":
+                return {"order_id": args["order_id"], "lines": [{"price_paid": 100}]}
+            if name == "payments_find_orders":
+                return {"orders": [{"order_id": "ORD-1"}]}
+            return {}
+
+    _, samples = await disc._probe_practice_context(
+        ProbeWorld(),  # type: ignore[arg-type]
+        [
+            ServiceToolSpec(name="payments_get_order", input_schema={"required": ["order_id"]}),
+            ServiceToolSpec(name="payments_find_orders", input_schema={"required": ["email"]}),
+        ],
+        view_data={"sample_order": {"order_id": "ORD-1", "customer_email": "a@b.com"}},
+    )
+    assert "payments_get_order" in samples
+    assert "payments_find_orders" in samples
+
+    # 7. RESULTS.md includes `Rejected` column so counts add up!
+    for idx, st in enumerate(("handled", "deferred", "rejected")):
+        ledger.record_delivery(
+            DeliveryLogEntry(
+                run_id="r1", product_id="p1", request_id=f"req-{idx}", kind="ticket.created",
+                virtual_now="2026-12-14T10:00:00Z", served_by_version="v1", status=st, latency_ms=10.0,
+            )
+        )
+    res_md = ledger.write_results_md().read_text(encoding="utf-8")
+    assert "| Rejected |" in res_md
+    assert "| `r1` | `p1` | 3 | 1 | 1 | 1 | 0 |" in res_md
+
+    # 8. Gate rejects non-strict XPASS money test AND never leaks raw AssertionError expectations!
+    repos = RepoManager(cfg)
+    gate = ReleaseGate(cfg, ledger, repos)
+    pdir = repos.ensure_product_repo("p-xpass", "XCo")
+    (pdir / "app.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
+    (pdir / "rules.py").write_text("from decimal import Decimal\nX = Decimal('10.00')\n", encoding="utf-8")
+    sha = repos.commit_all(pdir, stage="implement", summary="init", issue_id="1", run_id="r", order_id="o", product_id="p-xpass", version="v1")
+    cdir = repos.ensure_checks_repo("p-xpass", "XCo")
+    (cdir / "test_holdout.py").write_text(
+        '''import pytest
+@pytest.mark.xfail(reason="non-strict xpass")
+def test_money_xpass():
+    assert True
+
+def test_secret_assert():
+    assert 900.0 == 873.21, "HOLDOUT-SECRET-873.21"
+''',
+        encoding="utf-8",
+    )
+    (cdir / "coverage_map.json").write_text(
+        json.dumps({"rule_coverage": {"R1": ["test_money_xpass"]}, "money_tests": ["test_money_xpass"]}),
+        encoding="utf-8",
+    )
+    order = SubmitOrderRequest(
+        order_id="o", run_id="r", kind="new_product", client_name="XCo", request_text="t",
+        world=WorldConfig(mcp_url="http://127.0.0.1:1/mcp", factory_token="f", app_token="a"),
+        virtual_now="2026-12-14T00:00:00Z",
+    )
+    mold = ProductMold(
+        product_id="p-xpass", version="v1", client_name="XCo", order_id="o", run_id="r", summary="s",
+        rules=[MoldRule(id="R1", title="Money", description="d", moves_money=True)],
+    )
+    rep = gate.evaluate(order=order, mold=mold, product_dir=pdir, checks_dir=cdir, commit_sha=sha, attempt=2, max_mutants=0)
+    assert rep.passed is False
+    assert rep.money_checks_pass_k is False
+    assert not any("HOLDOUT-SECRET-873.21" in s for s in rep.failure_summary)
+    assert (cfg.gate_reports_dir / "p-xpass-v1.attempt-2.json").exists()
+

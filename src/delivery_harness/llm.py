@@ -806,7 +806,7 @@ class MeteredLLMClient:
         json_mode: bool,
     ) -> dict[str, Any]:
         url = build_openai_chat_url(base_url)
-        is_reasoning = any(model.startswith(p) for p in ("o1", "o3", "o4", "gpt-5"))
+        is_reasoning = bool(re.match(r"^(o[1-9]|gpt-[5-9])", model))
         payload: dict[str, Any] = {
             "model": model,
             "messages": [

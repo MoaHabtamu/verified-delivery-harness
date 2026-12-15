@@ -238,8 +238,8 @@ class LedgerStore:
                 "",
                 "## Deliveries Summary (with Cost per Delivery)",
                 "",
-                "| Run ID | Product | Deliveries | Handled | Deferred | Errors | Avg Latency (ms) | Replays Cached | Total Cost (USD) | Cost / Delivery (USD) |",
-                "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+                "| Run ID | Product | Deliveries | Handled | Deferred | Rejected | Errors | Avg Latency (ms) | Replays Cached | Total Cost (USD) | Cost / Delivery (USD) |",
+                "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
             ]
         )
         by_run: dict[tuple[str, str], list[DeliveryLogEntry]] = defaultdict(list)
@@ -248,16 +248,17 @@ class LedgerStore:
         for (rid, pid), items in sorted(by_run.items()):
             handled = sum(1 for i in items if i.status == "handled")
             deferred = sum(1 for i in items if i.status == "deferred")
+            rejected = sum(1 for i in items if i.status == "rejected")
             errors = sum(1 for i in items if i.status == "error")
             replays = sum(1 for i in items if i.cached_replay)
             avg_lat = sum(i.latency_ms for i in items) / len(items) if items else 0.0
             tot_c = sum(i.cost_usd for i in items)
             cpd = tot_c / len(items) if items else 0.0
             lines.append(
-                f"| `{rid}` | `{pid}` | {len(items)} | {handled} | {deferred} | {errors} | {avg_lat:.1f} | {replays} | ${tot_c:.6f} | ${cpd:.6f} |"
+                f"| `{rid}` | `{pid}` | {len(items)} | {handled} | {deferred} | {rejected} | {errors} | {avg_lat:.1f} | {replays} | ${tot_c:.6f} | ${cpd:.6f} |"
             )
         if not by_run:
-            lines.append("| *(no deliveries yet)* | - | 0 | 0 | 0 | 0 | 0.0 | 0 | $0.000000 | $0.000000 |")
+            lines.append("| *(no deliveries yet)* | - | 0 | 0 | 0 | 0 | 0 | 0.0 | 0 | $0.000000 | $0.000000 |")
 
         lines.extend(
             [
