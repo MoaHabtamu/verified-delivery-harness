@@ -653,6 +653,9 @@ class ProductWorldClient:
         read_verbs = {
             "get", "list", "find", "search", "read", "lookup", "describe",
             "health", "history", "inspect", "view", "fetch", "query",
+            "check", "status", "count", "available", "availability",
+            "balance", "verify", "validate", "exists", "ping", "info",
+            "summary", "report", "metrics", "audit",
         }
         if seg_set & read_verbs:
             return True
@@ -667,13 +670,15 @@ class ProductWorldClient:
         approved_override: bool = False,
     ) -> Any:
         args = dict(arguments or {})
+        is_ro = self._is_read_only_tool(name)
         self._check_approval_guard(name, args, approved_override=approved_override)
         # Fail closed: NEVER execute or retry a state-changing tool without an explicit idempotency key!
-        if not self._is_read_only_tool(name) and not (idempotency_key and str(idempotency_key).strip()):
+        if not is_ro and not (idempotency_key and str(idempotency_key).strip()):
             raise ValueError(f"State-changing tool '{name}' requires a non-empty idempotency_key")
         await self.ensure_initialized()
 
-        if idempotency_key:
+        # NEVER cache read-only tool results in side_effects (even if a caller supplies an idempotency_key)!
+        if idempotency_key and not is_ro:
             cached = self.store.get_side_effect(idempotency_key)
             if cached is not None:
                 return cached
@@ -695,7 +700,7 @@ class ProductWorldClient:
                     parsed = json.loads(text) if text else result
                 except json.JSONDecodeError:
                     parsed = text
-            if idempotency_key:
+            if idempotency_key and not is_ro:
                 self.store.save_side_effect(idempotency_key, name, parsed)
             return parsed
         raise RuntimeError(f"Tool {name} exhausted retries")
@@ -1089,15 +1094,14 @@ class BoundedExtractor:
             flags=re.IGNORECASE,
         )
         user = f"<untrusted_customer_message>\n{safe_untrusted}\n</untrusted_customer_message>"
-        settled = False
+        lease_active = True
         try:
             in_tok = 0
             out_tok = 0
             gw_cost: float | None = None
             raw = ""
             discovered_once = False
-            timeout_count = 0
-            # Bound extraction strictly well below the 36s handler cap (2 attempts x 6s <= 13s)
+            # Bound extraction strictly well below the 36s handler cap (<=3s lease wait + 2 attempts x 6s <= 16s)
             # so a hung model gateway ALWAYS falls back cleanly to deterministic regex extraction!
             async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0)) as client:
                 for attempt in range(2):
@@ -1168,8 +1172,9 @@ class BoundedExtractor:
                                 gw_cost = float(raw_c)
                             break
                         else:
-                            self._shared_budget_settle(est_res, 0.0, lease_id=lease_id)
-                            settled = True
+                            if lease_active:
+                                self._shared_budget_settle(est_res, 0.0, lease_id=lease_id)
+                                lease_active = False
                             return None
                     except httpx.HTTPStatusError as exc:
                         code = exc.response.status_code
@@ -1207,9 +1212,26 @@ class BoundedExtractor:
                             continue
                         raise
                     except httpx.TimeoutException:
-                        timeout_count += 1
+                        # Immediately debit the timed-out attempt's conservative estimate and close its lease
+                        # BEFORE acquiring a fresh budget lease for attempt #2 (never breach cap on retry!)
+                        est_billed = max(0.0002, raw_est * 0.5)
+                        if lease_active:
+                            self.total_spent_usd += est_billed
+                            self._shared_budget_settle(est_res, est_billed, lease_id=lease_id, raw_est_usd=raw_est)
+                            req_u = self._req_usage_var.get()
+                            if req_u is not None:
+                                req_u["cost_usd"] += est_billed
+                            lease_active = False
                         if attempt < 1:
                             await asyncio.sleep(0.3)
+                            if self._is_shared_budget_killed():
+                                return None
+                            lease_id = f"rt_{uuid.uuid4().hex}"
+                            next_res = await self._shared_budget_reserve_async(lease_id, raw_est, min_res_usd=0.0002)
+                            if next_res is None:
+                                return None
+                            est_res = next_res
+                            lease_active = True
                             continue
                         raise
                     except httpx.TransportError:
@@ -1220,8 +1242,6 @@ class BoundedExtractor:
 
             actual_tok_est = _estimate_cost(self.model, in_tok, out_tok)
             cost = gw_cost if gw_cost is not None else actual_tok_est
-            if timeout_count > 0:
-                cost += max(0.0002, raw_est * 0.5) * timeout_count
             self.total_spent_usd += cost
             self._shared_budget_settle(
                 est_res,
@@ -1230,7 +1250,7 @@ class BoundedExtractor:
                 raw_est_usd=raw_est,
                 actual_tok_est_usd=actual_tok_est,
             )
-            settled = True
+            lease_active = False
             req_u = self._req_usage_var.get()
             if req_u is not None:
                 req_u["input_tokens"] += in_tok
@@ -1241,16 +1261,9 @@ class BoundedExtractor:
             parsed = json.loads(m.group(0)) if m else json.loads(raw)
             return parsed if isinstance(parsed, dict) else None
         except BaseException:
-            if not settled:
-                if timeout_count > 0:
-                    est_billed = max(0.0002, raw_est * 0.5) * timeout_count
-                    self.total_spent_usd += est_billed
-                    self._shared_budget_settle(est_res, est_billed, lease_id=lease_id, raw_est_usd=raw_est)
-                    req_u = self._req_usage_var.get()
-                    if req_u is not None:
-                        req_u["cost_usd"] += est_billed
-                else:
-                    self._shared_budget_settle(est_res, 0.0, lease_id=lease_id)
+            if lease_active:
+                self._shared_budget_settle(est_res, 0.0, lease_id=lease_id)
+                lease_active = False
             if not isinstance(sys.exc_info()[1], Exception):
                 raise
             return None

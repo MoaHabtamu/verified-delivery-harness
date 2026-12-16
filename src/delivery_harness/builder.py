@@ -268,7 +268,7 @@ class BuilderStage:
                         model=actual_model,
                         input_tokens=in_tok,
                         output_tokens=out_tok,
-                        cost_usd=cost,
+                        cost_usd=max(cost, sum(stage_spends)),
                         duration_s=time.monotonic() - t0,
                         outcome="ok",
                         commit_sha=commit_sha,
@@ -486,7 +486,7 @@ class BuilderStage:
                         model=str(usage_acc["model"]),
                         input_tokens=int(usage_acc["input_tokens"]),
                         output_tokens=int(usage_acc["output_tokens"]),
-                        cost_usd=float(usage_acc["cost_usd"]),
+                        cost_usd=max(float(usage_acc["cost_usd"]), sum(stage_spends)),
                         duration_s=time.monotonic() - t0,
                         outcome=outcome,  # type: ignore[arg-type]
                         commit_sha=commit_sha,
@@ -1791,19 +1791,24 @@ async def handle_delivery(
             elif len(matched_line_names) == 1 and not facts.get("item_name"):
                 facts["item_name"] = matched_line_names[0]
 
-        # Open payment dispute on the fetched order ALWAYS triggers R11 escalation (bypassing pinned decisions!)
+        # Open payment dispute on the fetched order ALWAYS triggers R11 escalation (bypassing pinned decisions & in-flight retries!)
         if order_obj and order_obj.get("open_dispute"):
             has_safety_escalation = True
 
         part_key = str(facts.get("returned_kit_part") or "").strip().lower()
         part_suffix = f":{{part_key}}" if part_key else ""
 
-        # Resume any crash-interrupted in-flight settlement for this exact ticket BEFORE policy-pinning replay
+        # Resume any crash-interrupted in-flight settlement for this exact ticket BEFORE policy-pinning replay,
+        # EXCEPT when R11 safety/legal/open-dispute escalation is active (in which case abort uncompleted payout & escalate!)
         if order_obj:
             for ln in order_obj.get("lines") or []:
                 lid = str(ln.get("line_id") or ln.get("id") or "line-1")
-                in_flight_rec = store.get_pending(f"line_in_flight_settlement:{{order_obj['order_id']}}:{{lid}}{{part_suffix}}")
+                in_flight_key = f"line_in_flight_settlement:{{order_obj['order_id']}}:{{lid}}{{part_suffix}}"
+                in_flight_rec = store.get_pending(in_flight_key)
                 if in_flight_rec and in_flight_rec.get("ticket_id") == ticket_id:
+                    if has_safety_escalation or store.get_pending(f"ticket_escalated:{{ticket_id}}") is not None:
+                        store.delete_pending(in_flight_key)
+                        break
                     await _execute_money_action(
                         world=world,
                         store=store,
@@ -1870,6 +1875,21 @@ async def handle_delivery(
                     approved_override=False, part_key=p_part,
                 )
                 return "handled", f"Issued accepted store credit ${{p_amt:.2f}} for ticket {{ticket_id}}"
+            # Customer follow-up (ticket.updated / customer.message) accepting an exchange on a prior late-return offer (E3)!
+            if (
+                prior_ticket_dec.get("action") == "offer_credit_or_exchange"
+                and facts.get("accepts_exchange")
+                and prior_ticket_dec.get("order_id")
+            ):
+                if order_obj is None:
+                    res_p = await world.call_tool("payments_get_order", {{"order_id": prior_ticket_dec["order_id"]}})
+                    if isinstance(res_p, dict) and res_p.get("order_id"):
+                        order_obj = res_p
+                if facts.get("unused") is None:
+                    facts["unused"] = True
+                facts["accepts_exchange"] = True
+                if prior_ticket_dec.get("item_name") and not facts.get("item_name"):
+                    facts["item_name"] = prior_ticket_dec["item_name"]
             # Customer follow-up (ticket.updated / customer.message) declining an earlier defective replacement (E4)!
             if (
                 prior_ticket_dec.get("action") == "replacement"

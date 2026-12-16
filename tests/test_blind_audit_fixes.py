@@ -2411,6 +2411,322 @@ async def test_blind_r8_probes_all_closed(tmp_path: Path, monkeypatch: pytest.Mo
     assert s1._internal_secret != s2._internal_secret and len(s1._internal_secret) >= 32
 
 
+@pytest.mark.asyncio
+async def test_blind_r9_probes_all_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Close ALL Blind Audit R9 findings from Sol, Opus, and Neon."""
+    import importlib.util
+
+    from delivery_harness.config import HarnessConfig
+    from delivery_harness.discovery import DiscoveryStage
+    from delivery_harness.ledger import LedgerStore
+    from delivery_harness.llm import LLMResponse, MeteredLLMClient, SharedBudgetLedger
+    from delivery_harness.models import (
+        ConversationTurn,
+        ProductMold,
+        SubmitOrderRequest,
+        WorldConfig,
+    )
+    from delivery_harness.product_template.runtime_lib import (
+        BoundedExtractor,
+        DeliverPayload,
+        ProductWorldClient,
+        StateStore,
+    )
+
+    cfg = HarnessConfig.from_env(base_dir=tmp_path / "r9_ws")
+    ledger = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir)
+    wc_cfg = WorldConfig(mcp_url="http://127.0.0.1/mcp", factory_token="f", app_token="a")
+
+    # 1. Sol Blocker #1: Halden in-flight settlement retry MUST NOT refund if open_dispute appeared before retry!
+    v1_dir, _, _ = _load_generated_halden(tmp_path / "r9_halden", holiday=False)
+    for k in ("rules", "extractor", "runtime_lib"):
+        sys.modules.pop(k, None)
+    sys.path.insert(0, str(v1_dir))
+    try:
+        spec = importlib.util.spec_from_file_location("halden_r9_app", v1_dir / "app.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        h_r9 = mod.handle_delivery
+    finally:
+        if str(v1_dir) in sys.path:
+            sys.path.remove(str(v1_dir))
+
+    st_r9 = StateStore(tmp_path / "r9_state.sqlite")
+    ext_r9 = BoundedExtractor()
+
+    class R9DisputeWorld:
+        def __init__(self) -> None:
+            self.fail_refund_once = True
+            self.open_dispute = False
+            self.refunds: list[dict] = []
+            self.statuses: dict[str, str] = {}
+
+        async def call_tool(self, name: str, arguments: dict | None = None, *, idempotency_key=None, approved_override=False):
+            a = arguments or {}
+            if name == "payments_get_order":
+                oid = a["order_id"]
+                if oid == "ORD-R9-DISP":
+                    return {
+                        "order_id": oid,
+                        "delivery_date": "2026-12-01",
+                        "gift": False,
+                        "shipping_fee": 0.0,
+                        "customer_email": "r9@x.com",
+                        "open_dispute": self.open_dispute,
+                        "lines": [{"line_id": "L1", "name": "Jacket", "price_paid": 180.0}],
+                    }
+                if oid == "ORD-R9-EXCH":
+                    return {
+                        "order_id": oid,
+                        "delivery_date": "2026-10-20",
+                        "gift": False,
+                        "shipping_fee": 0.0,
+                        "customer_email": "ex@x.com",
+                        "open_dispute": False,
+                        "lines": [{"line_id": "L1", "name": "Boots", "price_paid": 160.0}],
+                    }
+            if name == "helpdesk_customer_returns":
+                return {"count": 0}
+            if name == "payments_refund":
+                if self.fail_refund_once:
+                    self.fail_refund_once = False
+                    raise RuntimeError("503 refund timeout before moving money")
+                self.refunds.append(a)
+                return {"ok": True}
+            if name == "helpdesk_set_status":
+                self.statuses[str(a.get("ticket_id"))] = str(a.get("status"))
+            return {"ok": True}
+
+    rw9 = R9DisputeWorld()
+    with pytest.raises(RuntimeError, match="refund timeout"):
+        await h_r9(
+            DeliverPayload(
+                request_id="r9-d1",
+                kind="ticket.created",
+                virtual_now="2026-12-14T10:00:00Z",
+                payload={"ticket_id": "T-R9-D", "order_id": "ORD-R9-DISP", "body": "Unused jacket refund"},
+            ),
+            rw9,
+            st_r9,
+            ext_r9,
+        )
+    assert st_r9.get_pending("line_in_flight_settlement:ORD-R9-DISP:L1") is not None
+    # Dispute opens before retry!
+    rw9.open_dispute = True
+    await h_r9(
+        DeliverPayload(
+            request_id="r9-d2",
+            kind="ticket.created",
+            virtual_now="2026-12-14T10:02:00Z",
+            payload={"ticket_id": "T-R9-D", "order_id": "ORD-R9-DISP", "body": "Unused jacket refund"},
+        ),
+        rw9,
+        st_r9,
+        ext_r9,
+    )
+    assert not rw9.refunds, f"Dispute opened before retry; must NOT refund: {rw9.refunds}"
+    assert rw9.statuses["T-R9-D"] == "with_person"
+
+    # Neon minor #2: E3 accepts_exchange follow-up on ticket.updated without repeating order_id or unused!
+    await h_r9(
+        DeliverPayload(
+            request_id="r9-ex1",
+            kind="ticket.created",
+            virtual_now="2026-12-14T10:00:00Z",
+            payload={"ticket_id": "T-R9-EX", "order_id": "ORD-R9-EXCH", "body": "Unused boots, want refund"},
+        ),
+        rw9,
+        st_r9,
+        ext_r9,
+    )
+    assert rw9.statuses["T-R9-EX"] == "waiting_on_customer"
+    s_ex, sum_ex = await h_r9(
+        DeliverPayload(
+            request_id="r9-ex2",
+            kind="ticket.updated",
+            virtual_now="2026-12-14T10:05:00Z",
+            payload={"ticket_id": "T-R9-EX", "body": "I want an exchange please"},
+        ),
+        rw9,
+        st_r9,
+        ext_r9,
+    )
+    assert s_ex == "handled" and "exchange" in sum_ex.lower() and rw9.statuses["T-R9-EX"] == "solved"
+
+    # 2. Sol Blocker #2: Runtime BoundedExtractor timeout retry MUST settle attempt #1 & acquire fresh lease (never breach cap!)
+    b_rt = tmp_path / "rt_tight_r9.sqlite"
+    sbl_rt = SharedBudgetLedger(b_rt, 0.00059)
+    monkeypatch.setenv("APP_BUDGET_DB", str(b_rt))
+    monkeypatch.setenv("APP_OPENAI_API_KEY", "sk-rt")
+    monkeypatch.setenv("APP_OPENAI_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("APP_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("APP_LLM_MODEL", "gpt-4o-mini")
+    be_rt = BoundedExtractor()
+    be_rt.reset_request_usage()
+    rt_calls = {"n": 0}
+
+    async def _rt_timeout_then_ok(self_c, *args, **kwargs):
+        rt_calls["n"] += 1
+        if rt_calls["n"] == 1:
+            raise httpx.ReadTimeout("simulated runtime timeout")
+        raise AssertionError("Attempt #2 must NOT be sent when remaining cap cannot cover a fresh lease!")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _rt_timeout_then_ok)
+    out_rt = await be_rt.extract_json("schema", "hello customer text")
+    assert out_rt is None
+    assert rt_calls["n"] == 1
+    cap_rt, spent_rt, res_rt = sbl_rt.snapshot()
+    assert spent_rt <= cap_rt + 1e-9 and res_rt == 0.0
+    assert be_rt.pop_request_usage()["cost_usd"] == pytest.approx(spent_rt)
+
+    # 3. Sol Blocker #3: Successful DiscoveryStage reconciles swallowed adaptive follow-up timeout debits!
+    llm_disc = MeteredLLMClient(
+        cfg,
+        model_gateway={"openai_base_url": "http://127.0.0.1:1/v1", "api_key": "sk-d"},
+        budget_usd=5.0,
+        budget_db_path=tmp_path / "disc_r9.sqlite",
+    )
+    disc_calls = {"n": 0}
+
+    async def _disc_openai(**kwargs):
+        disc_calls["n"] += 1
+        # First 2 attempts are the adaptive follow-up (both time out -> debited to SQLite & swallowed by discovery!)
+        if disc_calls["n"] <= 2:
+            raise httpx.ReadTimeout("followup timeout")
+        return {
+            "text": json.dumps({
+                "summary": "S",
+                "delivery_kinds": ["ticket.created"],
+                "payload_schemas": {"ticket.created": {"fields": ["ticket_id"]}},
+                "rules": [{"id": "R1", "title": "T", "description": "D", "source": "ops v1:Q1", "is_default": False}],
+                "decisions": [],
+            }),
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "cost_usd": 0.001,
+            "finish_reason": "stop",
+        }
+
+    monkeypatch.setattr(llm_disc, "_call_openai", _disc_openai)
+
+    class StubWorldR9:
+        async def view(self):
+            return {"personas": [{"id": "ops", "name": "Ops"}]}
+
+        async def list_tools(self):
+            return []
+
+        async def list_resources(self):
+            return []
+
+        async def ask_person(self, pid, q):
+            return {"answer": "Keep it simple."}
+
+    disc_stage = DiscoveryStage(cfg, llm_disc, ledger)
+    ord_disc = SubmitOrderRequest(
+        order_id="ord-d9", run_id="run-d9", kind="new_product", client_name="DiscCo",
+        request_text="Simple workflow", world=wc_cfg, virtual_now="2026-12-14T00:00:00Z",
+    )
+    await disc_stage.run(order=ord_disc, product_id="disc-co", version="v1", world=StubWorldR9())  # type: ignore[arg-type]
+    stages_d9 = [s for s in ledger.load_stages() if s.order_id == "ord-d9" and s.stage == "discover"]
+    assert len(stages_d9) == 1 and stages_d9[0].outcome == "ok"
+    _, sql_spent_d9, _ = llm_disc._budget_ledger.snapshot()
+    assert stages_d9[0].cost_usd == pytest.approx(sql_spent_d9, rel=1e-4)
+    assert stages_d9[0].cost_usd > 0.005  # Includes swallowed follow-up timeout debits!
+
+    # 4. Opus Blocker #1: All 5 non-$N currency wordings + exotic fallback preserve exact approval_limit_usd!
+    async def _run_limit_case(answer_text: str, model_limit: float, *, kind: str = "new_product", prev_limit: float | None = None):
+        class _LimLLM:
+            async def complete(self, **kwargs):
+                return LLMResponse(
+                    text=json.dumps({
+                        "summary": "S",
+                        "delivery_kinds": ["ticket.created"],
+                        "payload_schemas": {"ticket.created": {"fields": ["ticket_id"]}},
+                        "approval_limit_usd": model_limit,
+                        "rules": [{"id": "R1", "title": "Limit", "description": "Approval rule", "source": "ops v1:Q1", "is_default": False}],
+                        "decisions": [],
+                    }),
+                    provider="openai", model="gpt-4o", input_tokens=5, output_tokens=5, cost_usd=0.001, duration_s=0.01,
+                )
+
+        ds = DiscoveryStage(cfg, _LimLLM(), ledger)  # type: ignore[arg-type]
+        pm = ProductMold(product_id="p", version="v1", client_name="C", order_id="o0", run_id="r", summary="s", approval_limit_usd=prev_limit) if prev_limit is not None else None
+        od = SubmitOrderRequest(
+            order_id="o-lim", run_id="r", kind=kind, client_name="C",  # type: ignore[arg-type]
+            request_text=answer_text if kind == "change" else "Handle invoices",
+            world=wc_cfg, virtual_now="2026-12-14T00:00:00Z",
+        )
+        return await ds._synthesize_mold_llm(
+            route=cfg.routes["discover"], order=od, product_id="p", version="v2" if kind == "change" else "v1",
+            view_data={}, resources_text={}, sample_outputs={}, service_tools=[],
+            turns=[ConversationTurn(turn_id="v1:Q1", persona_id="ops", persona_name="Ops", question="approval limit?", answer=answer_text)],
+            previous_mold=pm, conv_rel="conversations/p-o.json",
+        )
+
+    assert (await _run_limit_case("Anything over $500 needs approval.", 500.0)).approval_limit_usd == pytest.approx(500.0)
+    assert (await _run_limit_case("Over 500 dollars needs approval. Callout fee is $25.", 500.0)).approval_limit_usd == pytest.approx(500.0)
+    assert (await _run_limit_case("Invoices over $2k require finance approval.", 2000.0)).approval_limit_usd == pytest.approx(2000.0)
+    assert (await _run_limit_case("Payments over €500 need approval.", 500.0)).approval_limit_usd == pytest.approx(500.0)
+    assert (await _run_limit_case("Amounts over five hundred dollars need approval.", 500.0)).approval_limit_usd == pytest.approx(500.0)
+    assert (await _run_limit_case("Drop the approval limit to 150 dollars.", 150.0, kind="change", prev_limit=250.0)).approval_limit_usd == pytest.approx(150.0)
+    # Exotic wording not matched by regex keeps model's 500.0 (never clears to None!) and marks default
+    m_exotic = await _run_limit_case("Over half a grand needs approval.", 500.0)
+    assert m_exotic.approval_limit_usd == pytest.approx(500.0)
+    assert any(d.topic == "approval_limit_usd" and d.is_default for d in m_exotic.decisions)
+
+    # 5. Opus Smaller Finding #1: inventory_check_stock, schedule_availability, payments_status are read-only & NEVER cached!
+    st_ro9 = StateStore(tmp_path / "ro9.sqlite")
+    wc_ro9 = ProductWorldClient("http://127.0.0.1:1/mcp", "tok", st_ro9, approval_limit_usd=100.0)
+    stock_val = {"n": 5}
+
+    async def _fake_rpc(method, params=None):
+        if method == "tools/call":
+            return {"structuredContent": {"stock": stock_val["n"]}}
+        return {}
+
+    wc_ro9._initialized = True
+    monkeypatch.setattr(wc_ro9, "_rpc", _fake_rpc)
+    try:
+        for tname in ("inventory_check_stock", "schedule_availability", "payments_status"):
+            assert wc_ro9._is_read_only_tool(tname) is True, tname
+        r_first = await wc_ro9.call_tool("inventory_check_stock", {"sku": "A1"}, idempotency_key="fixed-key")
+        assert r_first["stock"] == 5
+        stock_val["n"] = 0
+        r_second = await wc_ro9.call_tool("inventory_check_stock", {"sku": "A1"}, idempotency_key="fixed-key")
+        assert r_second["stock"] == 0  # Read tool NEVER stale-cached!
+    finally:
+        await wc_ro9.aclose()
+
+    # 6. Opus Smaller Finding #2: _synthesize_mold_llm bumps max_tokens from 6144 -> 12288 on length truncation!
+    seen_max_tokens: list[int] = []
+
+    class TruncMoldLLM:
+        async def complete(self, **kwargs):
+            seen_max_tokens.append(int(kwargs.get("max_tokens", 0)))
+            if len(seen_max_tokens) == 1:
+                return LLMResponse(text='{"summary": "trunc', provider="openai", model="gpt-4o", input_tokens=10, output_tokens=6144, cost_usd=0.01, duration_s=0.1, finish_reason="length")
+            return LLMResponse(
+                text=json.dumps({
+                    "summary": "Complete", "delivery_kinds": ["ticket.created"],
+                    "payload_schemas": {"ticket.created": {"fields": ["ticket_id"]}},
+                    "rules": [{"id": "R1", "title": "T", "description": "D", "source": "request_text", "is_default": False}],
+                    "decisions": [],
+                }),
+                provider="openai", model="gpt-4o", input_tokens=10, output_tokens=50, cost_usd=0.01, duration_s=0.1, finish_reason="stop",
+            )
+
+    ds_trunc = DiscoveryStage(cfg, TruncMoldLLM(), ledger)  # type: ignore[arg-type]
+    m_tr = await ds_trunc._synthesize_mold_llm(
+        route=cfg.routes["discover"], order=ord_disc, product_id="p-tr", version="v1",
+        view_data={}, resources_text={}, sample_outputs={}, service_tools=[],
+        turns=[], previous_mold=None, conv_rel="conversations/p-tr.json",
+    )
+    assert seen_max_tokens == [6144, 12288] and m_tr.summary == "Complete"
+
+
+
 
 
 

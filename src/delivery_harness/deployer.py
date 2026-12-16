@@ -301,6 +301,8 @@ class BlueGreenDeployer:
         if dep is None or dep.process.poll() is not None:
             return
         try:
+            if dep.pending_world_token or dep.pending_extra_env:
+                await self._trigger_activate(dep)
             headers = {"X-Harness-Internal-Secret": dep.internal_secret} if dep.internal_secret else {}
             await self._http.post(f"{dep.base_url}/_resume_retries", headers=headers, timeout=5.0)
         except Exception:

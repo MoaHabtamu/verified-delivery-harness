@@ -401,7 +401,7 @@ class ExaminerStage:
                         model=str(usage_acc["model"]),
                         input_tokens=int(usage_acc["input_tokens"]),
                         output_tokens=int(usage_acc["output_tokens"]),
-                        cost_usd=float(usage_acc["cost_usd"]),
+                        cost_usd=max(float(usage_acc["cost_usd"]), sum(stage_spends)),
                         duration_s=time.monotonic() - t0,
                         outcome="ok",
                         commit_sha=commit_sha,

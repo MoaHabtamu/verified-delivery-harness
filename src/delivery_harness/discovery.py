@@ -321,8 +321,12 @@ class DiscoveryStage:
                 ]
                 personas = _extract_personas(view_data)
                 resources_text, sample_outputs = await self._probe_practice_context(world, service_tools, view_data=view_data)
-                # Round 1: structured baseline questions (skip any exact (persona_id, question) already asked in prior attempt)
-                asked_pairs = {(t.persona_id, t.question.strip()) for t in turns}
+                # Round 1: structured baseline questions (skip any exact (persona_id, question) already answered cleanly)
+                asked_pairs = {
+                    (t.persona_id, t.question.strip())
+                    for t in turns
+                    if not str(t.answer or "").startswith("[ask_person error:")
+                }
                 if personas:
                     for persona in personas:
                         base_qs = _baseline_questions_for_persona(persona, is_change=is_change)
@@ -482,7 +486,7 @@ class DiscoveryStage:
                         model=str(usage_acc["model"]),
                         input_tokens=int(usage_acc["input_tokens"]),
                         output_tokens=int(usage_acc["output_tokens"]),
-                        cost_usd=float(usage_acc["cost_usd"]),
+                        cost_usd=max(float(usage_acc["cost_usd"]), sum(stage_spends)),
                         duration_s=time.monotonic() - t0,
                         outcome="ok",
                         notes=f"Asked {len(turns)} questions across {len(personas)} personas; extracted {len(mold.rules)} rules",
@@ -570,6 +574,7 @@ class DiscoveryStage:
         data: dict[str, Any] | None = None
         last_err: Exception | None = None
 
+        max_out_tokens = 6144
         for attempt in range(2):
             prompt_user = user if attempt == 0 else (user + f"\n\nPrevious JSON parse/validation error: {last_err}. Return strictly valid JSON.")
             resp = await self.llm.complete(
@@ -577,13 +582,17 @@ class DiscoveryStage:
                 system=system,
                 user=prompt_user,
                 json_mode=True,
-                max_tokens=6144,
+                max_tokens=max_out_tokens,
             )
             acc["input_tokens"] = int(acc["input_tokens"]) + resp.input_tokens
             acc["output_tokens"] = int(acc["output_tokens"]) + resp.output_tokens
             acc["cost_usd"] = float(acc["cost_usd"]) + resp.cost_usd
             acc["provider"] = resp.provider
             acc["model"] = resp.model
+            if getattr(resp, "finish_reason", "") in ("length", "max_tokens") and attempt == 0:
+                max_out_tokens = 12288
+                last_err = ValueError("Response truncated at max_tokens")
+                continue
             try:
                 parsed = extract_json_object(resp.text)
                 if not isinstance(parsed, dict):
@@ -592,6 +601,7 @@ class DiscoveryStage:
                 break
             except Exception as exc:
                 last_err = exc
+                max_out_tokens = 12288
 
         if data is None:
             raise RuntimeError(f"Failed to synthesize valid mold JSON: {last_err}")
@@ -636,19 +646,87 @@ class DiscoveryStage:
             grounded_non_turn_sources.add("resource")
         tool_name_set = {t.name.lower() for t in service_tools if t.name}
         turn_ref_re = re.compile(r"\b(?:v\d+:)?Q\d+\b")
-        dollar_re = re.compile(r"\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)")
+        currency_prefix_re = re.compile(
+            r"(?:[\$€£¥]|\b(?:usd|eur|gbp|cad|aud|chf|nzd|sgd|hkd)\s+)(\d+(?:,\d{3})*(?:\.\d+)?)\s*([kKmM]\b)?",
+            re.IGNORECASE,
+        )
+        currency_suffix_re = re.compile(
+            r"\b(\d+(?:,\d{3})*(?:\.\d+)?)\s*([kKmM])?\s*(?:dollars?|usd|euros?|eur|pounds?|gbp|bucks?|cad|aud|chf)\b",
+            re.IGNORECASE,
+        )
         days_re = re.compile(r"\b(\d+)\s*(?:-\s*)?(?:calendar\s+|business\s+|working\s+)?days?\b", re.IGNORECASE)
         weeks_re = re.compile(r"\b(\d+)\s*(?:-\s*)?weeks?\b", re.IGNORECASE)
         months_re = re.compile(r"\b(\d+)\s*(?:-\s*)?months?\b", re.IGNORECASE)
         years_re = re.compile(r"\b(\d+)\s*(?:-\s*)?years?\b", re.IGNORECASE)
 
+        _num_units = {
+            "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+            "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+            "seventeen": 17, "eighteen": 18, "nineteen": 19,
+        }
+        _num_tens = {
+            "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+        }
+        _num_words_all = set(_num_units) | set(_num_tens) | {"hundred", "thousand", "million", "a", "an", "and"}
+        _word_currency_re = re.compile(
+            r"\b((?:(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|a|an|and)[\s-]+)+)(?:dollars?|usd|euros?|eur|pounds?|gbp|bucks?)\b",
+            re.IGNORECASE,
+        )
+
+        def _parse_number_words(phrase: str) -> float | None:
+            toks = [t for t in re.split(r"[\s-]+", phrase.strip().lower()) if t and t != "and"]
+            if not toks or not any(t in _num_units or t in _num_tens or t in ("hundred", "thousand", "million") for t in toks):
+                return None
+            total = 0
+            current = 0
+            for t in toks:
+                if t in ("a", "an"):
+                    if current == 0:
+                        current = 1
+                elif t in _num_units:
+                    current += _num_units[t]
+                elif t in _num_tens:
+                    current += _num_tens[t]
+                elif t == "hundred":
+                    current = (current or 1) * 100
+                elif t == "thousand":
+                    total += (current or 1) * 1000
+                    current = 0
+                elif t == "million":
+                    total += (current or 1) * 1_000_000
+                    current = 0
+                else:
+                    return None
+            val = total + current
+            return float(val) if val > 0 else None
+
         def _extract_dollars(text: str) -> set[float]:
+            src_txt = text or ""
             vals: set[float] = set()
-            for m in dollar_re.findall(text or ""):
+            for num_s, mult_s in currency_prefix_re.findall(src_txt):
                 try:
-                    vals.add(round(float(m.replace(",", "")), 2))
+                    n = float(num_s.replace(",", ""))
+                    if mult_s and mult_s.lower() == "k":
+                        n *= 1000.0
+                    elif mult_s and mult_s.lower() == "m":
+                        n *= 1_000_000.0
+                    vals.add(round(n, 2))
                 except ValueError:
                     pass
+            for num_s, mult_s in currency_suffix_re.findall(src_txt):
+                try:
+                    n = float(num_s.replace(",", ""))
+                    if mult_s and mult_s.lower() == "k":
+                        n *= 1000.0
+                    elif mult_s and mult_s.lower() == "m":
+                        n *= 1_000_000.0
+                    vals.add(round(n, 2))
+                except ValueError:
+                    pass
+            for phrase in _word_currency_re.findall(src_txt):
+                parsed_w = _parse_number_words(phrase)
+                if parsed_w is not None:
+                    vals.add(round(parsed_w, 2))
             return vals
 
         def _extract_days(text: str) -> set[int]:
@@ -881,52 +959,57 @@ class DiscoveryStage:
                 approval_limit = None
         if approval_limit is not None:
             disclosed_dollars: set[float] = _extract_dollars(order.request_text)
-            approval_turn_dollars: set[float] = set()
+            approval_clause_dollars: set[float] = set()
+            approval_kw = ("approval", "approve", "limit", "threshold", "sign-off", "signoff")
+
+            def _scan_approval_clauses(txt: str) -> None:
+                for clause in re.split(r"[.!?\n;]+", txt or ""):
+                    if any(k in clause.lower() for k in approval_kw):
+                        approval_clause_dollars.update(_extract_dollars(clause))
+
+            _scan_approval_clauses(order.request_text)
             for t in turns:
                 ans_dollars = _extract_dollars(t.answer)
                 disclosed_dollars |= ans_dollars
-                t_combined = f"{t.question}\n{t.answer}".lower()
-                if any(k in t_combined for k in ("approval", "approve", "limit", "threshold", "sign-off", "signoff")):
-                    approval_turn_dollars |= ans_dollars
+                _scan_approval_clauses(t.answer)
+                # Also allow a short direct answer to an explicit approval question (e.g. Q: "approval limit?" A: "$50")
+                if any(k in (t.question or "").lower() for k in approval_kw) and len(ans_dollars) == 1:
+                    approval_clause_dollars |= ans_dollars
             for r_txt in (resources_text.values() if isinstance(resources_text, dict) else []):
                 disclosed_dollars |= _extract_dollars(str(r_txt))
+                _scan_approval_clauses(str(r_txt))
             if previous_mold is not None and previous_mold.approval_limit_usd is not None:
                 disclosed_dollars.add(round(float(previous_mold.approval_limit_usd), 2))
+
             if round(approval_limit, 2) not in disclosed_dollars:
-                if len(approval_turn_dollars) == 1:
-                    grounded_lim = next(iter(approval_turn_dollars))
+                # NEVER silently clear a valid limit to None, NEVER revert a change order to a stale previous limit,
+                # and NEVER substitute an unrelated fee from another sentence! Only ground when a new_product has
+                # an unambiguous single dollar amount inside an explicit approval clause and the synthesized number
+                # does not appear anywhere in the source text.
+                bare_num_present = bool(re.search(rf"\b{int(approval_limit)}\b", order.request_text + "\n" + "\n".join(t.answer for t in turns))) if approval_limit == int(approval_limit) else False
+                if order.kind != "change" and len(approval_clause_dollars) == 1 and not bare_num_present:
+                    grounded_lim = next(iter(approval_clause_dollars))
                     decisions.append(
                         MoldDecision(
                             topic="approval_limit_usd",
-                            decision=f"Grounded approval_limit_usd to ${grounded_lim:.2f} (rejected ungrounded synthesized value ${approval_limit:.2f})",
+                            decision=f"Grounded approval_limit_usd to ${grounded_lim:.2f} (replaced ungrounded synthesized value ${approval_limit:.2f})",
                             source="default",
-                            reason="Synthesized approval_limit_usd did not match any dollar amount disclosed in Q&A answers, request, or resources",
+                            reason="Synthesized approval_limit_usd did not match any disclosed amount while an approval clause specified a single unambiguous threshold",
                             is_default=True,
                         )
                     )
                     approval_limit = grounded_lim
-                elif previous_mold is not None and previous_mold.approval_limit_usd is not None:
-                    decisions.append(
-                        MoldDecision(
-                            topic="approval_limit_usd",
-                            decision=f"Preserved previous approval_limit_usd=${previous_mold.approval_limit_usd:.2f} (rejected ungrounded synthesized value ${approval_limit:.2f})",
-                            source="previous_mold",
-                            reason="Synthesized approval_limit_usd did not match any disclosed dollar amount",
-                            is_default=False,
-                        )
-                    )
-                    approval_limit = previous_mold.approval_limit_usd
                 else:
+                    # Keep the model's value rather than clearing or reverting to a stale limit, and flag it explicitly!
                     decisions.append(
                         MoldDecision(
                             topic="approval_limit_usd",
-                            decision=f"Cleared ungrounded synthesized approval_limit_usd=${approval_limit:.2f} to null",
+                            decision=f"Kept synthesized approval_limit_usd=${approval_limit:.2f} (not directly matched by currency parser)",
                             source="default",
-                            reason="Synthesized approval_limit_usd did not match any dollar amount disclosed in Q&A answers, request, or resources",
+                            reason="Retained model-synthesized approval_limit_usd and flagged as default because no exact currency pattern matched",
                             is_default=True,
                         )
                     )
-                    approval_limit = None
         if approval_limit is None and previous_mold is not None:
             approval_limit = previous_mold.approval_limit_usd
 
