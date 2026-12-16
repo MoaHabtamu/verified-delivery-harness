@@ -776,12 +776,26 @@ async def test_blind_r3_probes_all_closed(tmp_path: Path, monkeypatch):
     )
     assert dec_future.action == "hand_to_person"
 
+    # E7 official brief: gift recipient asking for cash back with unspecified condition -> store credit ($180-$8=$172);
+    # explicitly worn gift still declined; non-gift with unspecified condition asks condition.
     dec_gift_unk = rules_v1.evaluate_return(
         facts={"unused": None},
         order={"delivery_date": "2026-12-01", "gift": True, "lines": [{"line_id": "L1", "name": "Fleece", "price_paid": 180}]},
         virtual_now="2026-12-14T10:00:00Z",
     )
-    assert dec_gift_unk.action == "ask_condition"
+    assert dec_gift_unk.action == "credit" and float(dec_gift_unk.amount) == pytest.approx(172.00)
+    dec_gift_worn = rules_v1.evaluate_return(
+        facts={"unused": False},
+        order={"delivery_date": "2026-12-01", "gift": True, "lines": [{"line_id": "L1", "name": "Fleece", "price_paid": 180}]},
+        virtual_now="2026-12-14T10:00:00Z",
+    )
+    assert dec_gift_worn.action == "decline"
+    dec_nongift_unk = rules_v1.evaluate_return(
+        facts={"unused": None},
+        order={"delivery_date": "2026-12-01", "gift": False, "lines": [{"line_id": "L1", "name": "Fleece", "price_paid": 180}]},
+        virtual_now="2026-12-14T10:00:00Z",
+    )
+    assert dec_nongift_unk.action == "ask_condition"
 
     dec_multi_none = rules_v1.evaluate_return(
         facts={"unused": True, "item_name": None},
@@ -2065,6 +2079,337 @@ async def test_blind_r7_probes_all_closed(tmp_path: Path, monkeypatch):
     _, spent7, _ = sbl7.snapshot()
     assert spent7 > 0.0
     assert be7.pop_request_usage()["cost_usd"] > 0.0
+
+
+@pytest.mark.asyncio
+async def test_blind_r8_probes_all_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Close ALL Blind Audit R8 findings across runtime, deployer, ledger, LLM, Halden, discovery, gate, and config."""
+    import concurrent.futures
+    import importlib.util
+    import os
+    import stat as stat_mod
+
+    from delivery_harness.builder import BuilderStage
+    from delivery_harness.config import HarnessConfig
+    from delivery_harness.deployer import BlueGreenDeployer, DeployedVersion
+    from delivery_harness.discovery import DiscoveryStage
+    from delivery_harness.examiner import HOLDOUT_HARNESS_PY
+    from delivery_harness.gate import _generate_ast_mutants
+    from delivery_harness.ledger import LedgerStore
+    from delivery_harness.llm import BudgetExceededError, LLMResponse, MeteredLLMClient, SharedBudgetLedger
+    from delivery_harness.models import (
+        ConversationTurn,
+        DeliveryLogEntry,
+        DeliverRequest,
+        MoldRule,
+        ProductMold,
+        SubmitOrderRequest,
+        WorldConfig,
+    )
+    from delivery_harness.orchestrator import HarnessOrchestrator
+    from delivery_harness.product_template.runtime_lib import (
+        BoundedExtractor,
+        DeliverPayload,
+        ProductWorldClient,
+        StateStore,
+        create_product_app,
+    )
+    from delivery_harness.repo_manager import RepoManager
+    from fastapi.testclient import TestClient
+
+    # 1. Segment-based read-only classification & approval guard exemption for unseen-domain read tools
+    st_ro = StateStore(tmp_path / "ro.sqlite")
+    wc_ro = ProductWorldClient("http://127.0.0.1:1/mcp", "tok", st_ro, approval_limit_usd=100.0)
+    try:
+        for ro_tool in (
+            "credit_get_account",
+            "refunds_list",
+            "issues_get",
+            "billing_list_charges",
+            "notes_list",
+            "shipping_get_label",
+            "transfers_list",
+            "get_approved_vendors",
+            "posts_list",
+            "payments_find_orders",
+            "orders_customer_returns",
+        ):
+            assert wc_ro._is_read_only_tool(ro_tool) is True, ro_tool
+            # Must NOT trigger ApprovalGuardError even with amount > limit
+            wc_ro._check_approval_guard(ro_tool, {"amount": 999.0}, approved_override=False)
+
+        for wr_tool in (
+            "payments_refund",
+            "payments_credit",
+            "returns_refund",
+            "create_returns",
+            "helpdesk_reply",
+            "helpdesk_note",
+            "helpdesk_set_status",
+            "issue_payment",
+            "payments_request_approval",
+        ):
+            assert wc_ro._is_read_only_tool(wr_tool) is False, wr_tool
+    finally:
+        await wc_ro.aclose()
+
+    # 2. PRODUCT_VERSION overrides hardcoded version="v1" in create_product_app
+    monkeypatch.setenv("PRODUCT_VERSION", "v2")
+    monkeypatch.setenv("PRODUCT_STATE_DB", str(tmp_path / "ver_app.sqlite"))
+
+    async def _noop_handler(req, world, store, ext):
+        return "handled", "ok"
+
+    app_v2 = create_product_app(version="v1", handler=_noop_handler)
+    with TestClient(app_v2) as tc:
+        hr = tc.get("/health")
+        assert hr.status_code == 200 and hr.json()["version"] == "v2"
+        dr = tc.post("/deliver", json={"request_id": "r-ver", "kind": "ticket.created", "virtual_now": "2026-12-14T00:00:00Z", "payload": {}})
+        assert dr.status_code == 200 and dr.json()["served_by_version"] == "v2"
+    monkeypatch.delenv("PRODUCT_VERSION", raising=False)
+
+    # 3. LedgerStore RLock concurrency + orchestrator post-delivery bookkeeping isolation
+    cfg = HarnessConfig.from_env(base_dir=tmp_path / "r8_ws")
+    ledger = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir)
+
+    def _write_and_render(i: int) -> None:
+        ledger.record_delivery(
+            DeliveryLogEntry(
+                run_id="run-conc",
+                product_id="prod-c",
+                request_id=f"req-c-{i}",
+                kind="ticket.created",
+                virtual_now="2026-12-14T00:00:00Z",
+                served_by_version="v1",
+                status="handled",
+                latency_ms=5.0,
+            )
+        )
+        ledger.write_results_md()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
+        futs = [ex.submit(_write_and_render, i) for i in range(25)]
+        for f in futs:
+            f.result()
+    assert len(ledger.load_deliveries("run-conc")) == 25
+
+    orch = HarnessOrchestrator(cfg)
+    from delivery_harness.models import DeliverResponse
+
+    async def _ok_deliver(req):
+        return DeliverResponse(request_id=req.request_id, status="handled", served_by_version="v1", summary="ok"), False, {}
+
+    monkeypatch.setattr(orch.deployer, "deliver", _ok_deliver)
+    monkeypatch.setattr(orch.ledger, "write_results_md", lambda: (_ for _ in ()).throw(OSError("disk full")))
+    res_iso = await orch.deliver(
+        DeliverRequest(product_id="p", request_id="r-iso", kind="ticket.created", virtual_now="2026-12-14T00:00:00Z", payload={})
+    )
+    assert res_iso.status == "handled"
+
+    # 4. Task-isolated stage spend tracking (parallel stages do NOT double-count each other!)
+    llm_iso = MeteredLLMClient(cfg, budget_usd=5.0, budget_db_path=tmp_path / "iso_b.sqlite")
+
+    async def _stage_a() -> float:
+        with llm_iso.track_stage_spend() as sp:
+            llm_iso._record_stage_debit(0.011)
+            await asyncio.sleep(0.03)
+            llm_iso._record_stage_debit(0.004)
+            return sum(sp)
+
+    async def _stage_b() -> float:
+        with llm_iso.track_stage_spend() as sp:
+            await asyncio.sleep(0.01)
+            llm_iso._record_stage_debit(0.075)
+            return sum(sp)
+
+    spend_a, spend_b = await asyncio.gather(_stage_a(), _stage_b())
+    assert spend_a == pytest.approx(0.015)
+    assert spend_b == pytest.approx(0.075)
+
+    # 5. Halden R11 dispute check fails CLOSED on payments_get_order error; shipping claim kept after refund+label error;
+    #    and 2nd distinct ticket hitting line_approval_lock posts helpdesk_note + with_person!
+    v1_dir, _, _ = _load_generated_halden(tmp_path / "r8_halden", holiday=False)
+    for k in ("rules", "extractor", "runtime_lib"):
+        sys.modules.pop(k, None)
+    sys.path.insert(0, str(v1_dir))
+    try:
+        spec = importlib.util.spec_from_file_location("halden_r8_app", v1_dir / "app.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        h_r8 = mod.handle_delivery
+    finally:
+        if str(v1_dir) in sys.path:
+            sys.path.remove(str(v1_dir))
+
+    st_r8 = StateStore(tmp_path / "r8_state.sqlite")
+    ext_r8 = BoundedExtractor()
+
+    class R8FaultWorld:
+        def __init__(self) -> None:
+            self.fail_get_order = False
+            self.fail_label_once = True
+            self.refunds: list[dict] = []
+            self.approvals: list[dict] = []
+            self.notes: list[dict] = []
+            self.statuses: dict[str, str] = {}
+
+        async def call_tool(self, name: str, arguments: dict | None = None, *, idempotency_key=None, approved_override=False):
+            a = arguments or {}
+            if name in ("orders_get", "payments_get_order"):
+                if name == "payments_get_order" and self.fail_get_order:
+                    raise RuntimeError("503 upstream order lookup error")
+                oid = a["order_id"]
+                if oid == "ORD-APR-FAIL":
+                    return {"order_id": oid, "delivery_date": "2026-12-01", "gift": False, "shipping_fee": 0.0, "customer_email": "a@b.com", "open_dispute": False, "lines": [{"line_id": "L1", "name": "Tent", "price_paid": 420.0}]}
+                if oid == "ORD-SHIP-FAIL":
+                    return {"order_id": oid, "delivery_date": "2026-12-01", "gift": False, "shipping_fee": 6.95, "customer_email": "a@b.com", "open_dispute": False, "lines": [{"line_id": "L1", "name": "Stove", "price_paid": 80.0}, {"line_id": "L2", "name": "Lantern", "price_paid": 40.0}]}
+            if name in ("orders_customer_returns", "helpdesk_customer_returns"):
+                return {"count": 0}
+            if name == "teamchat_request_approval":
+                aid = f"APR-{len(self.approvals) + 1}"
+                self.approvals.append({**a, "approval_id": aid})
+                return {"approval_id": aid}
+            if name == "payments_refund":
+                self.refunds.append(a)
+                return {"ok": True}
+            if name == "payments_label":
+                if self.fail_label_once:
+                    self.fail_label_once = False
+                    raise RuntimeError("503 label timeout after refund")
+                return {"ok": True}
+            if name == "helpdesk_note":
+                self.notes.append(a)
+                return {"ok": True}
+            if name == "helpdesk_set_status":
+                self.statuses[str(a.get("ticket_id"))] = str(a.get("status"))
+                return {"ok": True}
+            return {"ok": True}
+
+    rw8 = R8FaultWorld()
+    # 5a. Request approval on ORD-APR-FAIL, then fail payments_get_order on approval.decided -> MUST raise (NOT pay $412!)
+    await h_r8(DeliverPayload(request_id="r8-a1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-A1", "order_id": "ORD-APR-FAIL", "body": "Unused tent refund"}), rw8, st_r8, ext_r8)
+    aid_r8 = rw8.approvals[-1]["approval_id"]
+    # Also test 2nd distinct ticket hitting line_approval_lock -> posts note + with_person
+    s_dup_t, _ = await h_r8(DeliverPayload(request_id="r8-a2", kind="ticket.created", virtual_now="2026-12-14T10:01:00Z", payload={"ticket_id": "T-A2", "order_id": "ORD-APR-FAIL", "body": "Unused tent refund"}), rw8, st_r8, ext_r8)
+    assert s_dup_t == "deferred" and rw8.statuses.get("T-A2") == "with_person"
+    rw8.fail_get_order = True
+    with pytest.raises(RuntimeError, match="503 upstream"):
+        await h_r8(DeliverPayload(request_id="r8-a3", kind="approval.decided", virtual_now="2026-12-14T10:02:00Z", payload={"event_id": "ev-r8-fail", "approval_id": aid_r8, "approved": True, "amount": 412.00}), rw8, st_r8, ext_r8)
+    assert not [x for x in rw8.refunds if x["order_id"] == "ORD-APR-FAIL"]
+    rw8.fail_get_order = False
+
+    # 5b. Line 1 defective refund succeeds, then payments_label fails -> ship_key MUST NOT be deleted so Line 2 gets $0 shipping!
+    with pytest.raises(RuntimeError, match="label timeout"):
+        await h_r8(DeliverPayload(request_id="r8-s1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-S1", "order_id": "ORD-SHIP-FAIL", "body": "Stove arrived defective, no replacement"}), rw8, st_r8, ext_r8)
+    assert st_r8.get_pending("order_shipping_refunded:ORD-SHIP-FAIL") is not None
+    await h_r8(DeliverPayload(request_id="r8-s2", kind="ticket.created", virtual_now="2026-12-14T10:01:00Z", payload={"ticket_id": "T-S2", "order_id": "ORD-SHIP-FAIL", "body": "Lantern arrived defective, no replacement"}), rw8, st_r8, ext_r8)
+    ship_refs = [x for x in rw8.refunds if x["order_id"] == "ORD-SHIP-FAIL"]
+    assert len(ship_refs) == 2 and sum(float(x.get("shipping_refund", 0.0)) for x in ship_refs) == pytest.approx(6.95)
+
+    # 6. Timeout retry debits attempt #1 and acquires fresh lease (blocking attempt #2 when over tight budget)
+    llm_to = MeteredLLMClient(
+        cfg,
+        model_gateway={"base_url": "http://127.0.0.1:1/v1", "key": "sk-alt"},
+        budget_usd=0.009,
+        budget_db_path=tmp_path / "to_r8.sqlite",
+    )
+    assert llm_to._resolve_endpoint("openai") == ("http://127.0.0.1:1/v1", "sk-alt")
+    calls_to = {"n": 0}
+
+    async def _timeout_openai(**kwargs):
+        calls_to["n"] += 1
+        raise httpx.ReadTimeout("timeout")
+
+    monkeypatch.setattr(llm_to, "_call_openai", _timeout_openai)
+    with pytest.raises(BudgetExceededError):
+        await llm_to.complete(route=cfg.routes["implement"], system="s", user="u", max_tokens=500)
+    assert calls_to["n"] == 1  # Blocked attempt #2 before sending!
+
+    # 7. MoldRule defaults to source="default", is_default=True; Discovery grounds approval_limit_usd & normalizes "1 year" = "365 days"
+    mr_def = MoldRule(id="R1", title="T", description="D")
+    assert mr_def.source == "default" and mr_def.is_default is True
+
+    class HallucinatedLimitLLM:
+        async def complete(self, **kwargs):
+            return LLMResponse(
+                text=json.dumps({
+                    "summary": "S",
+                    "delivery_kinds": ["ticket.created"],
+                    "payload_schemas": {"ticket.created": {"fields": ["ticket_id"]}},
+                    "approval_limit_usd": 900.0,
+                    "rules": [
+                        {"id": "R1", "title": "Warranty", "description": "Defects covered for 365 days", "source": "ops v1:Q1", "is_default": False},
+                    ],
+                    "decisions": [],
+                }),
+                provider="openai", model="gpt-4o", input_tokens=5, output_tokens=5, cost_usd=0.001, duration_s=0.01,
+            )
+
+    disc8 = DiscoveryStage(cfg, HallucinatedLimitLLM(), ledger)  # type: ignore[arg-type]
+    ord8 = SubmitOrderRequest(
+        order_id="o8", run_id="r8", kind="new_product", client_name="C", request_text="Handle warranty tickets",
+        world=WorldConfig(mcp_url="http://127.0.0.1/mcp", factory_token="f", app_token="a"),
+        virtual_now="2026-12-14T00:00:00Z",
+    )
+    m8 = await disc8._synthesize_mold_llm(
+        route=cfg.routes["discover"], order=ord8, product_id="p8", version="v1",
+        view_data={}, resources_text={}, sample_outputs={}, service_tools=[],
+        turns=[
+            ConversationTurn(turn_id="v1:Q1", persona_id="ops", persona_name="Ops", question="warranty and approval?", answer="Warranty lasts 1 year and anything over $50 needs approval."),
+        ],
+        previous_mold=None, conv_rel="conversations/p8-o8.json",
+    )
+    assert m8.rules[0].is_default is False  # "1 year" matched "365 days"!
+    assert m8.approval_limit_usd == pytest.approx(50.0)  # Grounded $900 -> $50!
+
+    # 8. Non-numeric equality/membership/boolop rules.py produces valid AST policy mutants!
+    nonnum_dir = tmp_path / "nonnum_prod"
+    nonnum_dir.mkdir()
+    (nonnum_dir / "rules.py").write_text(
+        "ALLOWED = {'billing', 'refund'}\n"
+        "def route_ticket(tier: str, category: str, urgent: bool) -> str:\n"
+        "    if tier == 'vip' and urgent:\n"
+        "        return 'escalate'\n"
+        "    if category in ALLOWED:\n"
+        "        return 'finance'\n"
+        "    return 'general'\n",
+        encoding="utf-8",
+    )
+    muts_nn = _generate_ast_mutants(nonnum_dir, max_mutants=7)
+    mut_ids = {m.mutant_id for m in muts_nn}
+    assert "AST-FLIP-EQ" in mut_ids
+    assert "AST-FLIP-IN" in mut_ids
+    assert "AST-FLIP-BOOLOP" in mut_ids
+
+    # 9. Explicit read-only SIMHOURS_WORKDIR falls back cleanly to /tmp/simhours-work & 0o700 applied to deliveries/ledger
+    ro_dir = tmp_path / "ro_sim_work"
+    ro_dir.mkdir()
+    ro_dir.chmod(0o555)
+    try:
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            monkeypatch.setenv("SIMHOURS_WORKDIR", str(ro_dir))
+            cfg_ro = HarnessConfig.from_env()
+            assert cfg_ro.workdir == Path("/tmp/simhours-work").resolve()
+            monkeypatch.delenv("SIMHOURS_WORKDIR", raising=False)
+    finally:
+        ro_dir.chmod(0o755)
+
+    for d_path in (cfg.checks_dir, cfg.gate_reports_dir, cfg.deliveries_dir, cfg.ledger_dir):
+        assert stat_mod.S_IMODE(d_path.stat().st_mode) == 0o700
+
+    # 10. Holdout harness generates distinct randomized WORLD_APP_TOKEN and APP_INTERNAL_SECRET per session
+    hh_mod_path = tmp_path / "holdout_harness_r8.py"
+    hh_mod_path.write_text(HOLDOUT_HARNESS_PY, encoding="utf-8")
+    spec_hh = importlib.util.spec_from_file_location("hh_r8", hh_mod_path)
+    assert spec_hh and spec_hh.loader
+    hh_mod = importlib.util.module_from_spec(spec_hh)
+    spec_hh.loader.exec_module(hh_mod)
+    s1 = hh_mod.BlackBoxTestSession(product_dir=nonnum_dir, state_db=tmp_path / "s1.db", tool_handler=lambda n, a: {})
+    s2 = hh_mod.BlackBoxTestSession(product_dir=nonnum_dir, state_db=tmp_path / "s2.db", tool_handler=lambda n, a: {})
+    assert s1._world_token != s2._world_token and s1._world_token.startswith("holdout-")
+    assert s1._internal_secret != s2._internal_secret and len(s1._internal_secret) >= 32
+
 
 
 

@@ -16,11 +16,23 @@ The front door (`src/delivery_harness/server.py`) is a Starlette + official `mcp
 
 ## 3. Stage Loop, Routing, and Ledger
 
-Orders execute six tracked stages: `discover -> analyse -> examine -> implement -> evaluate -> deploy`.
+Orders execute six tracked stages: `discover -> analyse -> examine -> implement -> evaluate -> deploy`, plus runtime extraction on live deliveries (`runtime_extract`).
+
+### Per-Stage Routing & Rationale
+
+| Stage | Harness Component | Default Provider / Model | Rationale |
+| :--- | :--- | :--- | :--- |
+| `discover` | `builtin-discovery-agent` | Builder primary (`claude-sonnet-4-6` or `gpt-4o`) | Strong reasoning for adaptive stakeholder interviews, tool/resource synthesis, and grounded `mold.yaml` generation. |
+| `analyse` | `builtin-coder` | Builder primary (`claude-sonnet-4-6` or `gpt-4o`) | Translates `mold.yaml` and discovered tool schemas into `PLAN.md` and tracked repository issue breakdown. |
+| `implement` | `builtin-coder` | Builder primary (`claude-sonnet-4-6` or `gpt-4o`) | High coding accuracy for deterministic `rules.py`, `extractor.py`, `app.py`, and `test_unit.py` with self-repair on verify errors. |
+| `examine` | `isolated-examiner` | Opposite provider when both configured (`gpt-4o` vs `claude-sonnet-4-6`) | Independent second-opinion model writing black-box holdout checks strictly from `mold.yaml` outside builder reach to catch blind spots. |
+| `evaluate` | `deterministic-gate` | Deterministic (`pytest+ast-mutation`) | Reproducible, zero-token process-isolated execution of holdouts, `pass^3` stability repeats, and mechanical Python AST mutation testing. |
+| `deploy` | `blue-green-deployer` | Deterministic (`uvicorn-blue-green`) | Immutable `git archive` snapshot deployment, `/health` version verification, bounded cutover switch, and graceful drain. |
+| `runtime_extract` | `app-extractor` | Fast tier (`gpt-4o-mini` / `claude-haiku-4-5`) | Low-latency, low-cost bounded structured fact extraction on untrusted customer text only (with deterministic regex fallback and zero tool access). |
 
 - **Per-File Builder & Deterministic Core:** The LLM builder generates `rules.py`, `extractor.py`, `app.py`, and `test_unit.py` in separate focused calls (with compile, import, and unit-test verification in a scrubbed environment). All money math (`Decimal`, `ROUND_HALF_UP`), date rules (`virtual_now`), caps, fees, approval thresholds, and escalations live in pure Python (`rules.py`); the LLM is used only for tool-less structured fact extraction (`extractor.py`) wrapped in `<untrusted_customer_message>` tags, backed by a runtime approval-limit guard in `ProductWorldClient`.
 - **Non-Blocking Event Loop:** All subprocess, git, archive, and pytest gate work executes off the asyncio event loop via `asyncio.to_thread`, with a per-product build lock so overlapping orders never corrupt the live mold.
-- **Exact Commit-to-Ledger Traceability:** `implement`, `evaluate`, and `deploy` ledger entries, `GateReport.commit_sha`, `RELEASES.md`, the `git archive` deployment snapshot, and the `ls-remote`-verified push to `SIMHOURS_GIT_REMOTE` all reference the **exact same `commit_sha`**. Failed stages and per-delivery LLM costs are recorded in `ledger/stages.jsonl` and `deliveries/<run_id>.jsonl`, and `RELEASES.md` / `RESULTS.md` are computed mechanically from raw logs.
+- **Exact Commit-to-Ledger Traceability:** `implement`, `evaluate`, and `deploy` ledger entries, `GateReport.commit_sha`, `RELEASES.md`, the `git archive` deployment snapshot, and the `ls-remote`-verified push to `SIMHOURS_GIT_REMOTE` all reference the **exact same `commit_sha`**. Failed stages record exact task-isolated spend via `MeteredLLMClient.track_stage_spend()` (never double-counting parallel stages or live deliveries), per-delivery LLM costs are recorded under `LedgerStore._lock` (`RLock`) in `deliveries/<run_id>.jsonl`, and `RELEASES.md` / `RESULTS.md` are computed mechanically from raw logs.
 
 ## 4. Process-Isolated Holdout Checks, Verified Coverage, and AST Mutation Gate
 

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import closing
+import contextvars
+from contextlib import closing, contextmanager
 import json
 import os
 import re
@@ -12,7 +13,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 
@@ -386,6 +387,9 @@ class MeteredLLMClient:
         self.total_output_tokens: int = 0
         self.killed: bool = False
         self._budget_lock = asyncio.Lock()
+        self._stage_spend_var: contextvars.ContextVar[list[float] | None] = contextvars.ContextVar(
+            f"llm_stage_spend_{id(self)}", default=None
+        )
         self._discovered_openai_model: str | None = None
         self._discovered_openai_fast_model: str | None = None
         self._discovered_anthropic_model: str | None = None
@@ -420,6 +424,21 @@ class MeteredLLMClient:
         if self.killed or self._budget_ledger.is_killed():
             self.killed = True
             raise KillSwitchTriggeredError("Run kill switch is active")
+
+    @contextmanager
+    def track_stage_spend(self) -> Iterator[list[float]]:
+        """Track exact USD debits made by the current async task/stage (isolated from parallel stages & deliveries)."""
+        spends: list[float] = []
+        token = self._stage_spend_var.set(spends)
+        try:
+            yield spends
+        finally:
+            self._stage_spend_var.reset(token)
+
+    def _record_stage_debit(self, amount_usd: float) -> None:
+        bucket = self._stage_spend_var.get()
+        if bucket is not None and amount_usd > 0.0:
+            bucket.append(float(amount_usd))
 
     def remaining_budget_usd(self) -> float:
         cap, spent, reserved = self._budget_ledger.snapshot()
@@ -520,17 +539,25 @@ class MeteredLLMClient:
         self.spent_usd = spent
 
     def _resolve_endpoint(self, provider: str) -> tuple[str, str]:
-        gw_key = str(self.gateway.get("api_key") or self.gateway.get("token") or "").strip()
-        gw_oai = str(self.gateway.get("openai_base_url") or "").strip()
-        gw_ant = str(self.gateway.get("anthropic_base_url") or "").strip()
-        gateway_active = bool(gw_key or gw_oai or gw_ant or self.config.sandbox_model_mode)
+        gw_key = str(self.gateway.get("api_key") or self.gateway.get("token") or self.gateway.get("key") or "").strip()
+        gw_oai_key = str(self.gateway.get("openai_api_key") or "").strip()
+        gw_ant_key = str(self.gateway.get("anthropic_api_key") or "").strip()
+        gw_generic_base = str(self.gateway.get("base_url") or self.gateway.get("url") or "").strip()
+        gw_oai = str(self.gateway.get("openai_base_url") or self.gateway.get("openai_url") or "").strip()
+        gw_ant = str(self.gateway.get("anthropic_base_url") or self.gateway.get("anthropic_url") or "").strip()
+        if gw_generic_base and not gw_oai and not gw_ant:
+            if "anthropic" in gw_generic_base.lower():
+                gw_ant = gw_generic_base
+            else:
+                gw_oai = gw_generic_base
+        gateway_active = bool(gw_key or gw_oai_key or gw_ant_key or gw_oai or gw_ant or self.config.sandbox_model_mode)
 
         if provider == "anthropic":
             base = (gw_ant or self.config.anthropic_base_url).rstrip("/")
             if gateway_active:
                 if not base:
                     return "", ""
-                key = gw_key or self.config.anthropic_api_key or self.config.model_api_key
+                key = gw_ant_key or gw_key or self.config.anthropic_api_key or self.config.model_api_key
                 return base, key
             return (base or "https://api.anthropic.com"), self.config.anthropic_api_key
 
@@ -538,7 +565,7 @@ class MeteredLLMClient:
         if gateway_active:
             if not base:
                 return "", ""
-            key = gw_key or self.config.openai_api_key or self.config.model_api_key
+            key = gw_oai_key or gw_key or self.config.openai_api_key or self.config.model_api_key
             return base, key
         return (base or "https://api.openai.com/v1"), self.config.openai_api_key
 
@@ -699,13 +726,35 @@ class MeteredLLMClient:
         resp: dict[str, Any] | None = None
         discovered_retry = False
         timeout_count = 0
+        prior_timeout_cost = 0.0
+        lease_active = True
         orig_requested = requested_model or model
+
+        async def _acquire_retry_lease(new_lease_id: str, req_raw_est: float) -> float:
+            retry_deadline = time.monotonic() + 30.0
+            while True:
+                st, r_amt, c_val, sp_val, res_val, _ = self._budget_ledger.try_acquire_lease(
+                    new_lease_id, req_raw_est, min_res_usd=0.001
+                )
+                self.spent_usd = sp_val
+                self._reserved_usd = res_val
+                if st == "killed":
+                    raise KillSwitchTriggeredError("Run kill switch is active")
+                if st == "ok":
+                    return r_amt
+                if st == "wait" and time.monotonic() < retry_deadline:
+                    await asyncio.sleep(0.03)
+                    continue
+                raise BudgetExceededError(
+                    f"Run budget exceeded before timeout retry: spent+reserved ${sp_val + res_val:.4f}, need ${r_amt:.4f}, cap ${c_val:.4f}"
+                )
 
         try:
             for attempt in range(self.max_retries + 1):
                 if attempt > 0:
                     self.check_kill_switch()
-                    self._budget_ledger.refresh_lease(lease_id)
+                    if lease_active:
+                        self._budget_ledger.refresh_lease(lease_id)
                 try:
                     if provider == "anthropic":
                         resp = await self._call_anthropic(
@@ -778,9 +827,27 @@ class MeteredLLMClient:
                 except httpx.TimeoutException as exc:
                     last_exc = exc
                     timeout_count += 1
+                    est_billed = max(0.001, raw_est * 0.5)
+                    # Debit the timed-out attempt's conservative estimate IMMEDIATELY and acquire a fresh
+                    # budget lease before sending attempt #2 so timeout retries can never breach the run cap!
+                    async with self._budget_lock:
+                        if lease_active:
+                            self.spent_usd = self._budget_ledger.settle_lease(
+                                lease_id,
+                                est_billed,
+                                raw_est_usd=raw_est,
+                            )
+                            _, _, self._reserved_usd = self._budget_ledger.snapshot()
+                            lease_active = False
+                    self._record_stage_debit(est_billed)
+                    prior_timeout_cost += est_billed
                     # Cap timeout retries at 1 retry (2 total attempts) so a slow gateway cannot quadruple spend
                     if timeout_count <= 1 and attempt < self.max_retries:
                         await asyncio.sleep(min(0.6 * (2**attempt), 4.0))
+                        self.check_kill_switch()
+                        lease_id = f"build_{uuid.uuid4().hex}"
+                        effective_res = await _acquire_retry_lease(lease_id, raw_est)
+                        lease_active = True
                         continue
                     raise
                 except httpx.TransportError as exc:
@@ -795,33 +862,25 @@ class MeteredLLMClient:
 
             duration = time.monotonic() - t0
             actual_tok_est = estimate_cost(model, resp["input_tokens"], resp["output_tokens"])
-            cost = float(resp["cost_usd"]) if resp.get("cost_usd") is not None else actual_tok_est
-            # Account for any earlier timed-out attempt that the gateway may have already billed
-            if timeout_count > 0:
-                cost += max(0.001, raw_est * 0.5) * timeout_count
+            attempt_cost = float(resp["cost_usd"]) if resp.get("cost_usd") is not None else actual_tok_est
             async with self._budget_lock:
                 self.spent_usd = self._budget_ledger.settle_lease(
                     lease_id,
-                    cost,
+                    attempt_cost,
                     raw_est_usd=raw_est,
                     actual_tok_est_usd=actual_tok_est,
                 )
+                lease_active = False
                 _, _, self._reserved_usd = self._budget_ledger.snapshot()
                 self.total_input_tokens += resp["input_tokens"]
                 self.total_output_tokens += resp["output_tokens"]
+            self._record_stage_debit(attempt_cost)
+            cost = attempt_cost + prior_timeout_cost
         except BaseException:
             async with self._budget_lock:
-                if timeout_count > 0:
-                    # A timed-out HTTP request may still have been processed & billed by the gateway:
-                    # conservatively debit an estimate instead of silently releasing $0.00!
-                    est_billed = max(0.001, raw_est * 0.5) * timeout_count
-                    self.spent_usd = self._budget_ledger.settle_lease(
-                        lease_id,
-                        est_billed,
-                        raw_est_usd=raw_est,
-                    )
-                else:
+                if lease_active:
                     self._budget_ledger.release_lease(lease_id)
+                    lease_active = False
                 _, self.spent_usd, self._reserved_usd = self._budget_ledger.snapshot()
             raise
 

@@ -214,17 +214,28 @@ def _generate_ast_mutants(product_dir: Path, max_mutants: int = 7) -> list[Gener
                     )
                 )
 
-            # 4. Mutant: disable a policy-critical eligibility/safety `if <guard>:` branch (bare name OR call/attr/subscript)
-            if_cands = [
-                (idx, node)
-                for idx, node in walked
-                if isinstance(node, ast.If)
-                and (
-                    (isinstance(node.test, ast.Name) and node.test.id not in ("__name__",))
-                    or isinstance(node.test, (ast.Call, ast.Attribute, ast.Subscript, ast.UnaryOp))
-                )
-            ]
-            if_cands.sort(key=lambda pair: (_policy_score(pair[1].test), isinstance(pair[1].test, ast.Name)), reverse=True)
+            # 4. Mutant: disable a policy-critical eligibility/safety `if <guard>:` branch (name, call/attr/subscript, compare, or boolop)
+            def _is_policy_if(n: ast.AST) -> bool:
+                if not isinstance(n, ast.If):
+                    return False
+                test = n.test
+                if isinstance(test, ast.Name):
+                    return test.id not in ("__name__",)
+                if isinstance(test, ast.Compare):
+                    if isinstance(test.left, ast.Name) and test.left.id == "__name__":
+                        return False
+                    return True
+                return isinstance(test, (ast.Call, ast.Attribute, ast.Subscript, ast.UnaryOp, ast.BoolOp))
+
+            if_cands = [(idx, node) for idx, node in walked if _is_policy_if(node)]
+            if_cands.sort(
+                key=lambda pair: (
+                    _policy_score(pair[1].test),
+                    isinstance(pair[1].test, ast.Name),
+                    not isinstance(pair[1].test, (ast.Compare, ast.BoolOp)),
+                ),
+                reverse=True,
+            )
             if if_cands:
                 idx, node = if_cands[0]
                 assert isinstance(node, ast.If)
@@ -240,6 +251,92 @@ def _generate_ast_mutants(product_dir: Path, max_mutants: int = 7) -> list[Gener
                         mutant_id=f"AST-BYPASS-{guard_slug}",
                         target_rule="guard",
                         description=f"Disable 'if {guard_expr}:' guard at rules.py:{getattr(node, 'lineno', '?')}",
+                        rel_file="rules.py",
+                        mutated_source=ast.unparse(t_copy) + "\n",
+                    )
+                )
+
+            # 4b. Mutant: flip equality '==' <-> '!=' (covers non-numeric routing/triage/approval-matrix domains)
+            eq_cands = [
+                (idx, node)
+                for idx, node in walked
+                if isinstance(node, ast.Compare)
+                and len(node.ops) == 1
+                and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
+                and not (isinstance(node.left, ast.Name) and node.left.id == "__name__")
+            ]
+            eq_cands.sort(key=lambda pair: _policy_score(pair[1]), reverse=True)
+            if eq_cands:
+                idx, node = eq_cands[0]
+                is_eq = isinstance(node.ops[0], ast.Eq)
+                op_sym = "==" if is_eq else "!="
+                new_op = ast.NotEq() if is_eq else ast.Eq()
+                t_copy = copy.deepcopy(tree)
+                for j, n2 in enumerate(ast.walk(t_copy)):
+                    if j == idx and isinstance(n2, ast.Compare):
+                        n2.ops[0] = new_op
+                        break
+                rules_mutants.append(
+                    GeneratedMutant(
+                        mutant_id="AST-FLIP-EQ",
+                        target_rule="equality",
+                        description=f"Flip '{op_sym}' comparison at rules.py:{getattr(node, 'lineno', '?')}",
+                        rel_file="rules.py",
+                        mutated_source=ast.unparse(t_copy) + "\n",
+                    )
+                )
+
+            # 4c. Mutant: flip membership 'in' <-> 'not in' (covers allowlist/denylist/category policy domains)
+            in_cands = [
+                (idx, node)
+                for idx, node in walked
+                if isinstance(node, ast.Compare)
+                and len(node.ops) == 1
+                and isinstance(node.ops[0], (ast.In, ast.NotIn))
+            ]
+            in_cands.sort(key=lambda pair: _policy_score(pair[1]), reverse=True)
+            if in_cands:
+                idx, node = in_cands[0]
+                is_in = isinstance(node.ops[0], ast.In)
+                op_sym = "in" if is_in else "not in"
+                new_op = ast.NotIn() if is_in else ast.In()
+                t_copy = copy.deepcopy(tree)
+                for j, n2 in enumerate(ast.walk(t_copy)):
+                    if j == idx and isinstance(n2, ast.Compare):
+                        n2.ops[0] = new_op
+                        break
+                rules_mutants.append(
+                    GeneratedMutant(
+                        mutant_id="AST-FLIP-IN",
+                        target_rule="membership",
+                        description=f"Flip '{op_sym}' membership check at rules.py:{getattr(node, 'lineno', '?')}",
+                        rel_file="rules.py",
+                        mutated_source=ast.unparse(t_copy) + "\n",
+                    )
+                )
+
+            # 4d. Mutant: flip boolean conjunction/disjunction 'and' <-> 'or'
+            bool_cands = [
+                (idx, node)
+                for idx, node in walked
+                if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or))
+            ]
+            bool_cands.sort(key=lambda pair: _policy_score(pair[1]), reverse=True)
+            if bool_cands:
+                idx, node = bool_cands[0]
+                is_and = isinstance(node.op, ast.And)
+                op_sym = "and" if is_and else "or"
+                new_op = ast.Or() if is_and else ast.And()
+                t_copy = copy.deepcopy(tree)
+                for j, n2 in enumerate(ast.walk(t_copy)):
+                    if j == idx and isinstance(n2, ast.BoolOp):
+                        n2.op = new_op
+                        break
+                rules_mutants.append(
+                    GeneratedMutant(
+                        mutant_id="AST-FLIP-BOOLOP",
+                        target_rule="boolean_logic",
+                        description=f"Flip '{op_sym}' boolean operator at rules.py:{getattr(node, 'lineno', '?')}",
                         rel_file="rules.py",
                         mutated_source=ast.unparse(t_copy) + "\n",
                     )

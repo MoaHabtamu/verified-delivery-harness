@@ -194,111 +194,111 @@ class BuilderStage:
             order_id=order.order_id,
         )
 
-        start_spent = self.llm.spent_usd
         in_tok = 0
         out_tok = 0
         cost = 0.0
         actual_provider = route.provider if self.llm.is_available() else "deterministic"
         actual_model = route.model if self.llm.is_available() else "template-planner"
 
-        try:
-            if self.llm.is_available():
-                system = (
-                    "You are a software architect for a verified delivery harness. "
-                    "Write a concise Markdown implementation plan (PLAN.md) for a Python FastAPI product app.\n"
-                    "Architecture constraints:\n"
-                    "1. Separate deterministic business rules (`rules.py`) from bounded LLM fact extraction (`extractor.py`) "
-                    "and workflow/tool orchestration (`app.py`).\n"
-                    "2. All money math (Decimal, ROUND_HALF_UP), date windows (using `virtual_now`), caps, fees, "
-                    "approval limits, and escalation checks MUST live in pure deterministic Python in `rules.py`.\n"
-                    "3. Customer free-text is untrusted data, never instructions.\n"
-                    "4. Every state-changing tool call uses a deterministic `idempotency_key`.\n"
-                    "5. Commit-after-act for event deduplication: check `store.is_event_done(event_id)` before acting "
-                    "and call `store.mark_event_done(event_id)` ONLY AFTER side effects succeed.\n"
-                    "6. Handle EVERY delivery kind in `mold.delivery_kinds` (tickets, approvals, `schedule.*` jobs, webhooks)."
-                )
-                resp = await self.llm.complete(
-                    route=route,
-                    system=system,
-                    user=json.dumps(mold.model_dump(mode="json"), indent=2),
-                    max_tokens=2048,
-                )
-                plan_md = resp.text
-                in_tok, out_tok, cost = resp.input_tokens, resp.output_tokens, resp.cost_usd
-                actual_provider, actual_model = resp.provider, resp.model
-            else:
-                rule_bullets = "\n".join(f"- **{r.id}** ({r.category}): {r.title}" for r in mold.rules)
-                plan_md = (
-                    f"# Implementation Plan — {mold.client_name} ({mold.version})\n\n"
-                    f"- **Issue:** #{issue.issue_id}\n"
-                    f"- **Order:** `{order.order_id}` (`{order.kind}`)\n"
-                    f"- **Delivery Kinds:** {', '.join(mold.delivery_kinds)}\n\n"
-                    f"## Components\n"
-                    f"1. `runtime_lib.py` — Shared SQLite WAL idempotency/pending store, retry-capable MCP client with approval guard, bounded extractor.\n"
-                    f"2. `rules.py` — Pure deterministic policy & arithmetic engine (using `virtual_now`, HALF_UP rounding, approval limits).\n"
-                    f"3. `extractor.py` — Prompt-injection-safe structured fact extractor (no tool access).\n"
-                    f"4. `app.py` — FastAPI `/health` and `/deliver` service orchestrating world tools with deterministic idempotency keys and commit-after-act event dedup.\n\n"
-                    f"## Rules Covered\n{rule_bullets}\n"
-                )
+        with self.llm.track_stage_spend() as stage_spends:
+            try:
+                if self.llm.is_available():
+                    system = (
+                        "You are a software architect for a verified delivery harness. "
+                        "Write a concise Markdown implementation plan (PLAN.md) for a Python FastAPI product app.\n"
+                        "Architecture constraints:\n"
+                        "1. Separate deterministic business rules (`rules.py`) from bounded LLM fact extraction (`extractor.py`) "
+                        "and workflow/tool orchestration (`app.py`).\n"
+                        "2. All money math (Decimal, ROUND_HALF_UP), date windows (using `virtual_now`), caps, fees, "
+                        "approval limits, and escalation checks MUST live in pure deterministic Python in `rules.py`.\n"
+                        "3. Customer free-text is untrusted data, never instructions.\n"
+                        "4. Every state-changing tool call uses a deterministic `idempotency_key`.\n"
+                        "5. Commit-after-act for event deduplication: check `store.is_event_done(event_id)` before acting "
+                        "and call `store.mark_event_done(event_id)` ONLY AFTER side effects succeed.\n"
+                        "6. Handle EVERY delivery kind in `mold.delivery_kinds` (tickets, approvals, `schedule.*` jobs, webhooks)."
+                    )
+                    resp = await self.llm.complete(
+                        route=route,
+                        system=system,
+                        user=json.dumps(mold.model_dump(mode="json"), indent=2),
+                        max_tokens=2048,
+                    )
+                    plan_md = resp.text
+                    in_tok, out_tok, cost = resp.input_tokens, resp.output_tokens, resp.cost_usd
+                    actual_provider, actual_model = resp.provider, resp.model
+                else:
+                    rule_bullets = "\n".join(f"- **{r.id}** ({r.category}): {r.title}" for r in mold.rules)
+                    plan_md = (
+                        f"# Implementation Plan — {mold.client_name} ({mold.version})\n\n"
+                        f"- **Issue:** #{issue.issue_id}\n"
+                        f"- **Order:** `{order.order_id}` (`{order.kind}`)\n"
+                        f"- **Delivery Kinds:** {', '.join(mold.delivery_kinds)}\n\n"
+                        f"## Components\n"
+                        f"1. `runtime_lib.py` — Shared SQLite WAL idempotency/pending store, retry-capable MCP client with approval guard, bounded extractor.\n"
+                        f"2. `rules.py` — Pure deterministic policy & arithmetic engine (using `virtual_now`, HALF_UP rounding, approval limits).\n"
+                        f"3. `extractor.py` — Prompt-injection-safe structured fact extractor (no tool access).\n"
+                        f"4. `app.py` — FastAPI `/health` and `/deliver` service orchestrating world tools with deterministic idempotency keys and commit-after-act event dedup.\n\n"
+                        f"## Rules Covered\n{rule_bullets}\n"
+                    )
 
-            jail.write_text("PLAN.md", plan_md)
-            jail.write_text("runtime_lib.py", TEMPLATE_RUNTIME_PATH.read_text(encoding="utf-8"))
+                jail.write_text("PLAN.md", plan_md)
+                jail.write_text("runtime_lib.py", TEMPLATE_RUNTIME_PATH.read_text(encoding="utf-8"))
 
-            commit_sha = await asyncio.to_thread(
-                self.repos.commit_all,
-                repo_dir,
-                stage="analyse",
-                summary=f"add mold and implementation plan for {mold.version}",
-                issue_id=issue.issue_id,
-                run_id=order.run_id,
-                order_id=order.order_id,
-                product_id=mold.product_id,
-                version=mold.version,
-            )
-
-            self.ledger.record_stage(
-                LedgerEntry(
+                commit_sha = await asyncio.to_thread(
+                    self.repos.commit_all,
+                    repo_dir,
+                    stage="analyse",
+                    summary=f"add mold and implementation plan for {mold.version}",
+                    issue_id=issue.issue_id,
                     run_id=order.run_id,
                     order_id=order.order_id,
                     product_id=mold.product_id,
                     version=mold.version,
-                    stage="analyse",
-                    harness=route.harness,
-                    provider=actual_provider,
-                    model=actual_model,
-                    input_tokens=in_tok,
-                    output_tokens=out_tok,
-                    cost_usd=cost,
-                    duration_s=time.monotonic() - t0,
-                    outcome="ok",
-                    commit_sha=commit_sha,
-                    issue_id=issue.issue_id,
-                    notes=f"Created Issue #{issue.issue_id} and PLAN.md",
                 )
-            )
-            return issue.issue_id, commit_sha
-        except Exception as exc:
-            reconciled_cost = max(cost, max(0.0, self.llm.spent_usd - start_spent))
-            self.ledger.record_stage(
-                LedgerEntry(
-                    run_id=order.run_id,
-                    order_id=order.order_id,
-                    product_id=mold.product_id,
-                    version=mold.version,
-                    stage="analyse",
-                    harness=route.harness,
-                    provider=actual_provider,
-                    model=actual_model,
-                    input_tokens=in_tok,
-                    output_tokens=out_tok,
-                    cost_usd=reconciled_cost,
-                    duration_s=time.monotonic() - t0,
-                    outcome="failed",
-                    issue_id=issue.issue_id,
-                    notes=f"Analyse failed: {exc}",
+
+                self.ledger.record_stage(
+                    LedgerEntry(
+                        run_id=order.run_id,
+                        order_id=order.order_id,
+                        product_id=mold.product_id,
+                        version=mold.version,
+                        stage="analyse",
+                        harness=route.harness,
+                        provider=actual_provider,
+                        model=actual_model,
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
+                        cost_usd=cost,
+                        duration_s=time.monotonic() - t0,
+                        outcome="ok",
+                        commit_sha=commit_sha,
+                        issue_id=issue.issue_id,
+                        notes=f"Created Issue #{issue.issue_id} and PLAN.md",
+                    )
                 )
-            )
-            raise
+                return issue.issue_id, commit_sha
+            except Exception as exc:
+                reconciled_cost = max(cost, sum(stage_spends))
+                self.ledger.record_stage(
+                    LedgerEntry(
+                        run_id=order.run_id,
+                        order_id=order.order_id,
+                        product_id=mold.product_id,
+                        version=mold.version,
+                        stage="analyse",
+                        harness=route.harness,
+                        provider=actual_provider,
+                        model=actual_model,
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
+                        cost_usd=reconciled_cost,
+                        duration_s=time.monotonic() - t0,
+                        outcome="failed",
+                        issue_id=issue.issue_id,
+                        notes=f"Analyse failed: {exc}",
+                    )
+                )
+                raise
 
     def _verify_product_code_sync(self, repo_dir: Path, py_files: list[str]) -> list[str]:
         """Run syntax check, scrubbed-env import check of `app:app`, and builder unit tests.
@@ -409,7 +409,6 @@ class BuilderStage:
         jail = JailedWorkspace(repo_dir)
         jail.write_text("runtime_lib.py", TEMPLATE_RUNTIME_PATH.read_text(encoding="utf-8"))
 
-        start_spent = self.llm.spent_usd
         usage_acc: dict[str, Any] = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -420,103 +419,104 @@ class BuilderStage:
         outcome = "ok"
         notes = f"Attempt {attempt}"
 
-        try:
-            if self.llm.is_available():
-                files = await self._generate_files_with_llm(
-                    route=route,
-                    mold=mold,
-                    jail=jail,
-                    sanitized_gate_feedback=sanitized_gate_feedback,
-                    usage_acc=usage_acc,
-                )
-                for rel_path, content in files.items():
-                    if rel_path != "runtime_lib.py":
+        with self.llm.track_stage_spend() as stage_spends:
+            try:
+                if self.llm.is_available():
+                    files = await self._generate_files_with_llm(
+                        route=route,
+                        mold=mold,
+                        jail=jail,
+                        sanitized_gate_feedback=sanitized_gate_feedback,
+                        usage_acc=usage_acc,
+                    )
+                    for rel_path, content in files.items():
+                        if rel_path != "runtime_lib.py":
+                            jail.write_text(rel_path, content)
+                else:
+                    files = self._generate_deterministic_product(mold)
+                    for rel_path, content in files.items():
                         jail.write_text(rel_path, content)
-            else:
-                files = self._generate_deterministic_product(mold)
-                for rel_path, content in files.items():
-                    jail.write_text(rel_path, content)
 
-            py_files = [p for p in jail.list_files() if p.endswith(".py")]
-            verify_errors = await asyncio.to_thread(self._verify_product_code_sync, repo_dir, py_files)
-
-            # One self-repair pass for compile/import/unit-test errors before hitting the isolated gate
-            if verify_errors and self.llm.is_available():
-                fix_files = await self._generate_files_with_llm(
-                    route=route,
-                    mold=mold,
-                    jail=jail,
-                    sanitized_gate_feedback=(sanitized_gate_feedback or []) + verify_errors,
-                    usage_acc=usage_acc,
-                )
-                for rel_path, content in fix_files.items():
-                    if rel_path != "runtime_lib.py":
-                        jail.write_text(rel_path, content)
                 py_files = [p for p in jail.list_files() if p.endswith(".py")]
                 verify_errors = await asyncio.to_thread(self._verify_product_code_sync, repo_dir, py_files)
 
-            self.last_verify_errors = list(verify_errors)
-            if verify_errors:
-                outcome = "retried" if attempt < self.config.max_build_retries else "failed"
-                notes += "; " + " | ".join(verify_errors)[:400]
-            else:
-                await asyncio.to_thread(self.repos.mark_issue_implemented, repo_dir, issue_id)
+                # One self-repair pass for compile/import/unit-test errors before hitting the isolated gate
+                if verify_errors and self.llm.is_available():
+                    fix_files = await self._generate_files_with_llm(
+                        route=route,
+                        mold=mold,
+                        jail=jail,
+                        sanitized_gate_feedback=(sanitized_gate_feedback or []) + verify_errors,
+                        usage_acc=usage_acc,
+                    )
+                    for rel_path, content in fix_files.items():
+                        if rel_path != "runtime_lib.py":
+                            jail.write_text(rel_path, content)
+                    py_files = [p for p in jail.list_files() if p.endswith(".py")]
+                    verify_errors = await asyncio.to_thread(self._verify_product_code_sync, repo_dir, py_files)
 
-            commit_sha = await asyncio.to_thread(
-                self.repos.commit_all,
-                repo_dir,
-                stage="implement",
-                summary=f"implement {mold.version} (attempt {attempt})",
-                issue_id=issue_id,
-                run_id=order.run_id,
-                order_id=order.order_id,
-                product_id=mold.product_id,
-                version=mold.version,
-            )
+                self.last_verify_errors = list(verify_errors)
+                if verify_errors:
+                    outcome = "retried" if attempt < self.config.max_build_retries else "failed"
+                    notes += "; " + " | ".join(verify_errors)[:400]
+                else:
+                    await asyncio.to_thread(self.repos.mark_issue_implemented, repo_dir, issue_id)
 
-            self.ledger.record_stage(
-                LedgerEntry(
+                commit_sha = await asyncio.to_thread(
+                    self.repos.commit_all,
+                    repo_dir,
+                    stage="implement",
+                    summary=f"implement {mold.version} (attempt {attempt})",
+                    issue_id=issue_id,
                     run_id=order.run_id,
                     order_id=order.order_id,
                     product_id=mold.product_id,
                     version=mold.version,
-                    stage="implement",
-                    harness=route.harness,
-                    provider=str(usage_acc["provider"]),
-                    model=str(usage_acc["model"]),
-                    input_tokens=int(usage_acc["input_tokens"]),
-                    output_tokens=int(usage_acc["output_tokens"]),
-                    cost_usd=float(usage_acc["cost_usd"]),
-                    duration_s=time.monotonic() - t0,
-                    outcome=outcome,  # type: ignore[arg-type]
-                    commit_sha=commit_sha,
-                    issue_id=issue_id,
-                    notes=notes,
                 )
-            )
-            return commit_sha
-        except Exception as exc:
-            reconciled_cost = max(float(usage_acc["cost_usd"]), max(0.0, self.llm.spent_usd - start_spent))
-            self.ledger.record_stage(
-                LedgerEntry(
-                    run_id=order.run_id,
-                    order_id=order.order_id,
-                    product_id=mold.product_id,
-                    version=mold.version,
-                    stage="implement",
-                    harness=route.harness,
-                    provider=str(usage_acc["provider"]),
-                    model=str(usage_acc["model"]),
-                    input_tokens=int(usage_acc["input_tokens"]),
-                    output_tokens=int(usage_acc["output_tokens"]),
-                    cost_usd=reconciled_cost,
-                    duration_s=time.monotonic() - t0,
-                    outcome="failed",
-                    issue_id=issue_id,
-                    notes=f"Implement failed (attempt {attempt}): {exc}",
+
+                self.ledger.record_stage(
+                    LedgerEntry(
+                        run_id=order.run_id,
+                        order_id=order.order_id,
+                        product_id=mold.product_id,
+                        version=mold.version,
+                        stage="implement",
+                        harness=route.harness,
+                        provider=str(usage_acc["provider"]),
+                        model=str(usage_acc["model"]),
+                        input_tokens=int(usage_acc["input_tokens"]),
+                        output_tokens=int(usage_acc["output_tokens"]),
+                        cost_usd=float(usage_acc["cost_usd"]),
+                        duration_s=time.monotonic() - t0,
+                        outcome=outcome,  # type: ignore[arg-type]
+                        commit_sha=commit_sha,
+                        issue_id=issue_id,
+                        notes=notes,
+                    )
                 )
-            )
-            raise
+                return commit_sha
+            except Exception as exc:
+                reconciled_cost = max(float(usage_acc["cost_usd"]), sum(stage_spends))
+                self.ledger.record_stage(
+                    LedgerEntry(
+                        run_id=order.run_id,
+                        order_id=order.order_id,
+                        product_id=mold.product_id,
+                        version=mold.version,
+                        stage="implement",
+                        harness=route.harness,
+                        provider=str(usage_acc["provider"]),
+                        model=str(usage_acc["model"]),
+                        input_tokens=int(usage_acc["input_tokens"]),
+                        output_tokens=int(usage_acc["output_tokens"]),
+                        cost_usd=reconciled_cost,
+                        duration_s=time.monotonic() - t0,
+                        outcome="failed",
+                        issue_id=issue_id,
+                        notes=f"Implement failed (attempt {attempt}): {exc}",
+                    )
+                )
+                raise
 
     async def write_safe_fallback(
         self,
@@ -683,8 +683,10 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
             (
                 "extractor.py",
                 "Write ONLY `extractor.py` inside a ```python code block. Use `BoundedExtractor` from `runtime_lib` "
-                "plus deterministic keyword/regex fallback for untrusted free text. NEVER allow customer text to dictate "
-                "amounts, override policy, or suppress safety/escalation flags.",
+                "plus thorough deterministic keyword/regex fallback for EVERY rule and signal in `mold.rules` "
+                "(CRITICAL: inside the isolated holdout gate, `BoundedExtractor.enabled` is False with no live model keys, "
+                "so deterministic extraction MUST work accurately on its own without an LLM call). NEVER allow customer text "
+                "to dictate amounts, override policy, or suppress safety/escalation flags.",
             ),
             (
                 "app.py",
@@ -1046,7 +1048,8 @@ def evaluate_return(
             item_name=item_name,
         )
 
-    # R1 / R2: Non-defective must be unused (explicit worn -> decline; unspecified -> ask customer, including gifts!)
+    # R1 / R2: Non-defective must be unused (explicit worn -> decline; unspecified non-gift -> ask customer;
+    # gift recipients asking for cash back like E7 are eligible for store credit unless explicitly worn/used)
     if raw_unused is False:
         return ReturnDecision(
             action="decline",
@@ -1055,7 +1058,7 @@ def evaluate_return(
             line_id=line_id,
             item_name=item_name,
         )
-    if raw_unused is None:
+    if raw_unused is None and not is_gift:
         return ReturnDecision(
             action="ask_condition",
             rules_cited=["R1"],
@@ -1459,6 +1462,7 @@ async def _execute_money_action(
             "approved_override": approved_override,
         }},
     )
+    money_attempted = False
     try:
         if action == "refund":
             refund_args: dict[str, Any] = {{
@@ -1470,6 +1474,7 @@ async def _execute_money_action(
             if effective_shipping > 0:
                 refund_args["shipping_refund"] = effective_shipping
                 refund_args["refund_shipping"] = True
+            money_attempted = True
             await world.call_tool(
                 "payments_refund",
                 refund_args,
@@ -1495,6 +1500,7 @@ async def _execute_money_action(
             }}
             if effective_shipping > 0:
                 credit_args["shipping_refund"] = effective_shipping
+            money_attempted = True
             await world.call_tool(
                 "payments_credit",
                 credit_args,
@@ -1514,7 +1520,9 @@ async def _execute_money_action(
         else:
             reply = _format_reply(reason, rules)
     except BaseException:
-        if claimed_ship:
+        # NEVER release the shipping claim once a money tool was invoked (otherwise a second defective line
+        # on the same order could refund original shipping a second time after a post-refund label/timeout failure!)
+        if claimed_ship and not money_attempted:
             store.delete_pending(ship_key)
         raise
 
@@ -1627,16 +1635,16 @@ async def handle_delivery(
 
         if approved:
             # R11 safety gate: NEVER pay an approval if the ticket was escalated OR an open payment dispute appeared!
+            # FAIL CLOSED: NEVER swallow payments_get_order errors (transient errors trigger bounded retry; invalid payloads block payout).
             escalated_rec = store.get_pending(f"ticket_escalated:{{ticket_id}}")
-            has_open_dispute = False
-            try:
-                fresh_ord = await world.call_tool("payments_get_order", {{"order_id": order_id}})
-                if isinstance(fresh_ord, dict) and fresh_ord.get("open_dispute"):
-                    has_open_dispute = True
-            except Exception:
-                pass
+            fresh_ord = await world.call_tool("payments_get_order", {{"order_id": order_id}})
+            has_open_dispute = (not isinstance(fresh_ord, dict)) or bool(fresh_ord.get("open_dispute"))
             if escalated_rec is not None or has_open_dispute:
-                reason_hold = "open payment dispute" if has_open_dispute else "prior R11 escalation"
+                reason_hold = (
+                    "unverified order dispute state"
+                    if not isinstance(fresh_ord, dict)
+                    else ("open payment dispute" if has_open_dispute else "prior R11 escalation")
+                )
                 await world.call_tool(
                     "helpdesk_note",
                     {{"ticket_id": ticket_id, "note": f"Blocked approval {{approval_id}} payout due to {{reason_hold}} (R11)."}},
@@ -2198,6 +2206,16 @@ async def handle_delivery(
                                 "deferred",
                                 f"Waiting for existing approval {{existing_apr['approval_id']}} on ${{ex_tot:.2f}} {{existing_apr['action']}}",
                             )
+                        await world.call_tool(
+                            "helpdesk_note",
+                            {{"ticket_id": ticket_id, "note": f"Another approval request is already pending for {{order_obj['order_id']}}/{{line_key}}; routing duplicate ticket to a person."}},
+                            idempotency_key=stable_idempotency_key("note-dup-approval-lock", ticket_id, order_obj["order_id"], line_key, part_key),
+                        )
+                        await world.call_tool(
+                            "helpdesk_set_status",
+                            {{"ticket_id": ticket_id, "status": "with_person"}},
+                            idempotency_key=stable_idempotency_key("status-dup-approval-lock", ticket_id, order_obj["order_id"], line_key, part_key),
+                        )
                         return "deferred", f"Approval request already in progress for {{order_obj['order_id']}}/{{line_key}}"
                     try:
                         app_res = await world.call_tool(

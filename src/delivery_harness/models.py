@@ -135,7 +135,7 @@ class MoldRule(BaseModel):
     category: str = "other"
     moves_money: bool = False
     deterministic: bool = True
-    source: str = "request_text"
+    source: str = "default"
     reason: str = "Derived from discovery"
     is_default: bool = False
 

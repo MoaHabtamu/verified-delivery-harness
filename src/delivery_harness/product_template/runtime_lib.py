@@ -611,6 +611,8 @@ class ProductWorldClient:
     def _check_approval_guard(self, tool_name: str, args: dict[str, Any], approved_override: bool) -> None:
         if approved_override or self.approval_limit_usd is None:
             return
+        if self._is_read_only_tool(tool_name):
+            return
         low = tool_name.lower()
         # Never block approval-request tools themselves (e.g. payments_request_approval)!
         if "approval" in low:
@@ -636,19 +638,25 @@ class ProductWorldClient:
 
     @staticmethod
     def _is_read_only_tool(tool_name: str) -> bool:
-        low = tool_name.lower()
-        # Reject any explicit mutating keyword even if combined with a read hint
-        if any(k in low for k in (
-            "refund", "credit", "pay_", "_pay", "payout", "transfer", "issue", "replace",
-            "exchange", "label", "reply", "note", "set_status", "request_approval", "approve",
-            "reject", "post", "create", "update", "delete", "send", "cancel", "void", "charge",
-        )):
+        normalized = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", tool_name).lower()
+        segs = [s for s in re.split(r"[_.\-/]+", normalized) if s]
+        seg_set = set(segs)
+        write_verbs = {
+            "create", "update", "delete", "set", "send", "execute", "run",
+            "submit", "issue", "void", "cancel", "request", "add", "remove",
+            "write", "put", "patch", "do", "make", "process", "initiate",
+            "approve", "reject", "reply", "charge", "payout", "replace",
+            "exchange", "post", "pay", "mutate", "modify", "trigger",
+        }
+        if seg_set & write_verbs:
             return False
-        return any(h in low for h in (
-            "get_", "_get", "list_", "_list", "find_", "_find", "search_", "_search",
-            "read_", "_read", "lookup", "describe", "health", "customer_returns",
-            "history", "inspect", "view", "fetch", "query",
-        ))
+        read_verbs = {
+            "get", "list", "find", "search", "read", "lookup", "describe",
+            "health", "history", "inspect", "view", "fetch", "query",
+        }
+        if seg_set & read_verbs:
+            return True
+        return "customer_returns" in normalized
 
     async def call_tool(
         self,
@@ -826,7 +834,7 @@ class BoundedExtractor:
             return "denied", 0.0
 
     async def _shared_budget_reserve_async(self, lease_id: str, raw_est_usd: float, min_res_usd: float = 0.0002) -> float | None:
-        deadline = time.monotonic() + 25.0
+        deadline = time.monotonic() + 3.0
         while True:
             status, res_amt = self._try_acquire_budget_lease_once(lease_id, raw_est_usd, min_res_usd=min_res_usd)
             if status == "ok":
@@ -1254,6 +1262,7 @@ def create_product_app(
     handler: Callable[[DeliverPayload, ProductWorldClient, StateStore, BoundedExtractor], Awaitable[tuple[str, str]]],
 ) -> FastAPI:
     """Create the FastAPI app for a product version with lazy env init, idempotency, and health endpoint."""
+    version = (os.getenv("PRODUCT_VERSION", version) or version).strip() or version
     ctx: dict[str, Any] = {}
 
     def _ensure_ctx() -> tuple[StateStore, ProductWorldClient, BoundedExtractor]:

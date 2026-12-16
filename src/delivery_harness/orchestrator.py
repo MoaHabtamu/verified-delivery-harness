@@ -163,10 +163,32 @@ class HarnessOrchestrator:
         attempt_version = self.deployer.active_version(req.product_id) or "none"
         try:
             resp, cached, usage = await self.deployer.deliver(req)
+        except Exception as exc:
             latency_ms = (time.monotonic() - t0) * 1000.0
-            in_tok = int(usage.get("input_tokens", 0))
-            out_tok = int(usage.get("output_tokens", 0))
-            cost_usd = float(usage.get("cost_usd", 0.0))
+            try:
+                self.ledger.record_delivery(
+                    DeliveryLogEntry(
+                        run_id=run_id,
+                        product_id=req.product_id,
+                        request_id=req.request_id,
+                        kind=req.kind,
+                        virtual_now=req.virtual_now,
+                        served_by_version=attempt_version,
+                        status="error",
+                        latency_ms=round(latency_ms, 2),
+                        error=str(exc)[:300],
+                    )
+                )
+                await asyncio.to_thread(self.ledger.write_results_md)
+            except Exception:
+                pass
+            raise
+
+        latency_ms = (time.monotonic() - t0) * 1000.0
+        in_tok = int(usage.get("input_tokens", 0))
+        out_tok = int(usage.get("output_tokens", 0))
+        cost_usd = float(usage.get("cost_usd", 0.0))
+        try:
             if cost_usd > 0 and run_id in self._run_llms:
                 self._run_llms[run_id].record_external_spend(cost_usd, in_tok, out_tok)
 
@@ -188,24 +210,9 @@ class HarnessOrchestrator:
                 )
             )
             await asyncio.to_thread(self.ledger.write_results_md)
-            return resp
-        except Exception as exc:
-            latency_ms = (time.monotonic() - t0) * 1000.0
-            self.ledger.record_delivery(
-                DeliveryLogEntry(
-                    run_id=run_id,
-                    product_id=req.product_id,
-                    request_id=req.request_id,
-                    kind=req.kind,
-                    virtual_now=req.virtual_now,
-                    served_by_version=attempt_version,
-                    status="error",
-                    latency_ms=round(latency_ms, 2),
-                    error=str(exc)[:300],
-                )
-            )
-            await asyncio.to_thread(self.ledger.write_results_md)
-            raise
+        except Exception:
+            pass
+        return resp
 
     def kill_run(self, run_id: str) -> None:
         from delivery_harness.llm import SharedBudgetLedger

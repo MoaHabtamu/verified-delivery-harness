@@ -22,7 +22,7 @@ class LedgerStore:
         self.ledger_dir = ledger_dir
         self.deliveries_dir = deliveries_dir
         self.base_dir = base_dir
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.ledger_dir.mkdir(parents=True, exist_ok=True)
         self.deliveries_dir.mkdir(parents=True, exist_ok=True)
 
@@ -39,18 +39,20 @@ class LedgerStore:
         return self.ledger_dir / "releases.jsonl"
 
     def record_stage(self, entry: LedgerEntry) -> None:
-        with self.ledger_file.open("a", encoding="utf-8") as f:
-            f.write(entry.model_dump_json() + "\n")
+        with self._lock:
+            with self.ledger_file.open("a", encoding="utf-8") as f:
+                f.write(entry.model_dump_json() + "\n")
 
     def load_stages(self) -> list[LedgerEntry]:
-        if not self.ledger_file.exists():
-            return []
-        entries: list[LedgerEntry] = []
-        for line in self.ledger_file.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line:
-                entries.append(LedgerEntry.model_validate_json(line))
-        return entries
+        with self._lock:
+            if not self.ledger_file.exists():
+                return []
+            entries: list[LedgerEntry] = []
+            for line in self.ledger_file.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line:
+                    entries.append(LedgerEntry.model_validate_json(line))
+            return entries
 
     def record_routing_change(
         self,
@@ -70,54 +72,60 @@ class LedgerStore:
             "reason": reason,
             "measured_effect": measured_effect,
         }
-        with self.routing_changes_file.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
+        with self._lock:
+            with self.routing_changes_file.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
 
     def load_routing_changes(self) -> list[dict]:
-        if not self.routing_changes_file.exists():
-            return []
-        out = []
-        for line in self.routing_changes_file.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line:
-                out.append(json.loads(line))
-        return out
+        with self._lock:
+            if not self.routing_changes_file.exists():
+                return []
+            out = []
+            for line in self.routing_changes_file.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line:
+                    out.append(json.loads(line))
+            return out
 
     def record_delivery(self, entry: DeliveryLogEntry) -> None:
         path = self.deliveries_dir / f"{entry.run_id}.jsonl"
-        with path.open("a", encoding="utf-8") as f:
-            f.write(entry.model_dump_json() + "\n")
+        with self._lock:
+            with path.open("a", encoding="utf-8") as f:
+                f.write(entry.model_dump_json() + "\n")
 
     def load_deliveries(self, run_id: str | None = None) -> list[DeliveryLogEntry]:
-        files = (
-            [self.deliveries_dir / f"{run_id}.jsonl"]
-            if run_id
-            else sorted(self.deliveries_dir.glob("*.jsonl"))
-        )
-        entries: list[DeliveryLogEntry] = []
-        for path in files:
-            if not path.exists():
-                continue
-            for line in path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line:
-                    entries.append(DeliveryLogEntry.model_validate_json(line))
-        return entries
+        with self._lock:
+            files = (
+                [self.deliveries_dir / f"{run_id}.jsonl"]
+                if run_id
+                else sorted(self.deliveries_dir.glob("*.jsonl"))
+            )
+            entries: list[DeliveryLogEntry] = []
+            for path in files:
+                if not path.exists():
+                    continue
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if line:
+                        entries.append(DeliveryLogEntry.model_validate_json(line))
+            return entries
 
     def record_release(self, release: ReleaseRecord) -> None:
-        with self.releases_file.open("a", encoding="utf-8") as f:
-            f.write(release.model_dump_json() + "\n")
-        self.write_releases_md()
+        with self._lock:
+            with self.releases_file.open("a", encoding="utf-8") as f:
+                f.write(release.model_dump_json() + "\n")
+            self.write_releases_md()
 
     def load_releases(self) -> list[ReleaseRecord]:
-        if not self.releases_file.exists():
-            return []
-        out = []
-        for line in self.releases_file.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line:
-                out.append(ReleaseRecord.model_validate_json(line))
-        return out
+        with self._lock:
+            if not self.releases_file.exists():
+                return []
+            out = []
+            for line in self.releases_file.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line:
+                    out.append(ReleaseRecord.model_validate_json(line))
+            return out
 
     def write_releases_md(self) -> Path:
         with self._lock:

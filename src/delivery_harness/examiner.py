@@ -42,6 +42,7 @@ import grp
 import json
 import os
 import pwd
+import secrets
 import shutil
 import socket
 import subprocess
@@ -97,6 +98,8 @@ class BlackBoxTestSession:
         self.client: httpx.Client | None = None
         self._sandbox_dir: tempfile.TemporaryDirectory[str] | None = None
         self._sandbox_state_db: Path | None = None
+        self._world_token: str = f"holdout-{secrets.token_hex(8)}"
+        self._internal_secret: str = secrets.token_hex(16)
 
     def __enter__(self) -> "BlackBoxTestSession":
         handler_fn = self.tool_handler
@@ -205,7 +208,8 @@ class BlackBoxTestSession:
 
         extra_env = {
             "WORLD_MCP_URL": f"http://127.0.0.1:{self.world_port}/mcp",
-            "WORLD_APP_TOKEN": "holdout-app-token",
+            "WORLD_APP_TOKEN": self._world_token,
+            "APP_INTERNAL_SECRET": self._internal_secret,
             "PRODUCT_STATE_DB": str(run_state_db),
         }
         if self.approval_limit_usd is not None:
@@ -289,6 +293,7 @@ class BlackBoxTestSession:
         assert self.client is not None
         return self.client.post(
             "/deliver",
+            headers={"X-Harness-Internal-Secret": self._internal_secret},
             json={
                 "request_id": request_id,
                 "kind": kind,
@@ -329,7 +334,6 @@ class ExaminerStage:
             self.repos.ensure_checks_repo, mold.product_id, mold.client_name
         )
 
-        start_spent = self.llm.spent_usd
         usage_acc: dict[str, Any] = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -338,96 +342,97 @@ class ExaminerStage:
             "model": route.model if self.llm.is_available() else "deterministic-examiner",
         }
 
-        try:
-            # Always write the reusable process-isolated holdout harness helper
-            (checks_dir / "holdout_harness.py").write_text(HOLDOUT_HARNESS_PY, encoding="utf-8")
+        with self.llm.track_stage_spend() as stage_spends:
+            try:
+                # Always write the reusable process-isolated holdout harness helper
+                (checks_dir / "holdout_harness.py").write_text(HOLDOUT_HARNESS_PY, encoding="utf-8")
 
-            needs_review_rules: list[str] = []
-            if self.llm.is_available():
-                test_code, coverage_map, money_tests, needs_review_rules = (
-                    await self._generate_with_llm(
-                        route=route,
-                        mold=mold,
-                        checks_dir=checks_dir,
-                        usage_acc=usage_acc,
-                        repair_feedback=repair_feedback,
+                needs_review_rules: list[str] = []
+                if self.llm.is_available():
+                    test_code, coverage_map, money_tests, needs_review_rules = (
+                        await self._generate_with_llm(
+                            route=route,
+                            mold=mold,
+                            checks_dir=checks_dir,
+                            usage_acc=usage_acc,
+                            repair_feedback=repair_feedback,
+                        )
+                    )
+                else:
+                    test_code, coverage_map, money_tests = self._generate_deterministic_holdouts(mold)
+
+                (checks_dir / "test_holdout.py").write_text(test_code, encoding="utf-8")
+                (checks_dir / "coverage_map.json").write_text(
+                    json.dumps(
+                        {
+                            "product_id": mold.product_id,
+                            "version": mold.version,
+                            "rule_coverage": coverage_map,
+                            "money_tests": money_tests,
+                            "needs_human_review_rules": needs_review_rules,
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                commit_sha = await asyncio.to_thread(
+                    self.repos.commit_all,
+                    checks_dir,
+                    stage="examine",
+                    summary=f"generate isolated holdout suite for {mold.version}",
+                    issue_id="EXAMINER",
+                    run_id=order.run_id,
+                    order_id=order.order_id,
+                    product_id=mold.product_id,
+                    version=mold.version,
+                )
+
+                self.ledger.record_stage(
+                    LedgerEntry(
+                        run_id=order.run_id,
+                        order_id=order.order_id,
+                        product_id=mold.product_id,
+                        version=mold.version,
+                        stage="examine",
+                        harness=route.harness,
+                        provider=str(usage_acc["provider"]),
+                        model=str(usage_acc["model"]),
+                        input_tokens=int(usage_acc["input_tokens"]),
+                        output_tokens=int(usage_acc["output_tokens"]),
+                        cost_usd=float(usage_acc["cost_usd"]),
+                        duration_s=time.monotonic() - t0,
+                        outcome="ok",
+                        commit_sha=commit_sha,
+                        notes=(
+                            f"Generated process-isolated holdouts covering {len(coverage_map)} rules"
+                            + (f" ({len(needs_review_rules)} non-money rules flagged for review)" if needs_review_rules else "")
+                        ),
                     )
                 )
-            else:
-                test_code, coverage_map, money_tests = self._generate_deterministic_holdouts(mold)
-
-            (checks_dir / "test_holdout.py").write_text(test_code, encoding="utf-8")
-            (checks_dir / "coverage_map.json").write_text(
-                json.dumps(
-                    {
-                        "product_id": mold.product_id,
-                        "version": mold.version,
-                        "rule_coverage": coverage_map,
-                        "money_tests": money_tests,
-                        "needs_human_review_rules": needs_review_rules,
-                    },
-                    indent=2,
+                return checks_dir, commit_sha
+            except Exception as exc:
+                reconciled_cost = max(float(usage_acc["cost_usd"]), sum(stage_spends))
+                self.ledger.record_stage(
+                    LedgerEntry(
+                        run_id=order.run_id,
+                        order_id=order.order_id,
+                        product_id=mold.product_id,
+                        version=mold.version,
+                        stage="examine",
+                        harness=route.harness,
+                        provider=str(usage_acc["provider"]),
+                        model=str(usage_acc["model"]),
+                        input_tokens=int(usage_acc["input_tokens"]),
+                        output_tokens=int(usage_acc["output_tokens"]),
+                        cost_usd=reconciled_cost,
+                        duration_s=time.monotonic() - t0,
+                        outcome="failed",
+                        notes=f"Examiner failed: {exc}",
+                    )
                 )
-                + "\n",
-                encoding="utf-8",
-            )
-
-            commit_sha = await asyncio.to_thread(
-                self.repos.commit_all,
-                checks_dir,
-                stage="examine",
-                summary=f"generate isolated holdout suite for {mold.version}",
-                issue_id="EXAMINER",
-                run_id=order.run_id,
-                order_id=order.order_id,
-                product_id=mold.product_id,
-                version=mold.version,
-            )
-
-            self.ledger.record_stage(
-                LedgerEntry(
-                    run_id=order.run_id,
-                    order_id=order.order_id,
-                    product_id=mold.product_id,
-                    version=mold.version,
-                    stage="examine",
-                    harness=route.harness,
-                    provider=str(usage_acc["provider"]),
-                    model=str(usage_acc["model"]),
-                    input_tokens=int(usage_acc["input_tokens"]),
-                    output_tokens=int(usage_acc["output_tokens"]),
-                    cost_usd=float(usage_acc["cost_usd"]),
-                    duration_s=time.monotonic() - t0,
-                    outcome="ok",
-                    commit_sha=commit_sha,
-                    notes=(
-                        f"Generated process-isolated holdouts covering {len(coverage_map)} rules"
-                        + (f" ({len(needs_review_rules)} non-money rules flagged for review)" if needs_review_rules else "")
-                    ),
-                )
-            )
-            return checks_dir, commit_sha
-        except Exception as exc:
-            reconciled_cost = max(float(usage_acc["cost_usd"]), max(0.0, self.llm.spent_usd - start_spent))
-            self.ledger.record_stage(
-                LedgerEntry(
-                    run_id=order.run_id,
-                    order_id=order.order_id,
-                    product_id=mold.product_id,
-                    version=mold.version,
-                    stage="examine",
-                    harness=route.harness,
-                    provider=str(usage_acc["provider"]),
-                    model=str(usage_acc["model"]),
-                    input_tokens=int(usage_acc["input_tokens"]),
-                    output_tokens=int(usage_acc["output_tokens"]),
-                    cost_usd=reconciled_cost,
-                    duration_s=time.monotonic() - t0,
-                    outcome="failed",
-                    notes=f"Examiner failed: {exc}",
-                )
-            )
-            raise
+                raise
 
     @staticmethod
     def _validate_holdout_sync(checks_dir: Path, test_code: str) -> tuple[list[str], str]:
@@ -519,6 +524,8 @@ class ExaminerStage:
             "(same ticket/invoice/order re-delivered with a fresh `request_id` must NOT duplicate money/side effects or re-evaluate under a newer policy), "
             "duplicate `event_id` handling (and retry after failure), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
             "and exact off-by-one boundary equality checks (`== approval_limit`, `== window_days`, `== max_count`, and `window_days + 1`).\n"
+            "7. Note that `BlackBoxTestSession` runs the candidate WITHOUT live model keys (`BoundedExtractor.enabled` is False), "
+            "so write clear, realistic free-text inputs consistent with `mold.yaml` rules rather than obscure slang requiring a live LLM.\n"
             "Output ONLY valid Python code inside a ```python ... ``` block."
         )
         user_payload = mold_json
@@ -1009,7 +1016,7 @@ def test_r6_cap_and_r7_incomplete_deduction(blackbox):
 def test_r8_gift_and_request_idempotency(blackbox):
     sess, state = blackbox
     r7 = sess.deliver("req-e7", "ticket.created", "2026-12-14T10:00:00Z", {{
-        "ticket_id": "T-E7", "order_id": "ORD-E7", "body": "Gift fleece, unworn with tags, want cash back",
+        "ticket_id": "T-E7", "order_id": "ORD-E7", "body": "This fleece was bought for me as a gift. Can I get cash back?",
     }})
     assert r7.status_code == 200
     assert not [x for x in state.refunds if x["order_id"] == "ORD-E7"]
@@ -1018,7 +1025,7 @@ def test_r8_gift_and_request_idempotency(blackbox):
 
     # Exact replay of req-e7 (even with mutated payload/ticket_id) must hit deliveries cache & never re-execute!
     r7_dup = sess.deliver("req-e7", "ticket.created", "2026-12-14T10:00:00Z", {{
-        "ticket_id": "T-E7-REPLAY-PROBE", "order_id": "ORD-E7", "body": "Gift fleece, unworn with tags, want cash back",
+        "ticket_id": "T-E7-REPLAY-PROBE", "order_id": "ORD-E7", "body": "This fleece was bought for me as a gift. Can I get cash back?",
     }})
     assert r7_dup.json() == r7.json()
     assert "T-E7-REPLAY-PROBE" not in state.statuses

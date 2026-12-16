@@ -268,7 +268,6 @@ class DiscoveryStage:
                         turns.append(ConversationTurn.model_validate(t_raw))
             except Exception:
                 pass
-        start_spent = self.llm.spent_usd
         usage_acc: dict[str, Any] = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -300,214 +299,217 @@ class DiscoveryStage:
             turns.append(turn)
             return ans_text
 
-        try:
-            view_data = await world.view()
-            tools_raw = await world.list_tools()
-            service_tools = [
-                ServiceToolSpec(
-                    name=str(t.get("name", "")),
-                    description=str(t.get("description", "")),
-                    input_schema=t.get("inputSchema") or t.get("input_schema") or {},
-                )
-                for t in tools_raw
-                if t.get("name")
-                not in {
-                    "view",
-                    "ask_person",
-                    "mark_build_complete",
-                    "report_change_live",
-                    "practice_reset",
-                }
-            ]
-            personas = _extract_personas(view_data)
-            resources_text, sample_outputs = await self._probe_practice_context(world, service_tools, view_data=view_data)
-            # Round 1: structured baseline questions (skip any exact (persona_id, question) already asked in prior attempt)
-            asked_pairs = {(t.persona_id, t.question.strip()) for t in turns}
-            if personas:
-                for persona in personas:
-                    base_qs = _baseline_questions_for_persona(persona, is_change=is_change)
-                    for q in base_qs:
-                        if len(turns) >= max_q:
-                            break
-                        if (persona["id"], q.strip()[:495]) in asked_pairs:
-                            continue
-                        try:
-                            await ask(persona, q)
-                            asked_pairs.add((persona["id"], q.strip()[:495]))
-                        except Exception as exc:
-                            turns.append(
-                                ConversationTurn(
-                                    turn_id=f"{version}:Q{len(turns) + 1}",
-                                    persona_id=persona["id"],
-                                    persona_name=persona["name"],
-                                    question=q,
-                                    answer=f"[ask_person error: {exc}]",
-                                )
-                            )
-
-            # Round 2 (adaptive LLM follow-up): uncover hidden rules, payloads, schedules, edge cases
-            # Allow 1 follow-up round on change orders and up to 3 rounds on new_product orders.
-            if self.llm.is_available() and personas and len(turns) < max_q:
-                max_followup_rounds = 1 if is_change else 3
-                for _round in range(max_followup_rounds):
-                    remaining = max_q - len(turns)
-                    if remaining <= 0:
-                        break
-                    plan_prompt = (
-                        "You are a principal product analyst conducting discovery for a software delivery harness.\n"
-                        "Review the client request, world view, resources, available service tools, personas, and Q&A so far.\n"
-                        "Identify ANY unstated rules, formulas, boundary conditions, exact delivery kinds & JSON payload fields "
-                        "(including scheduled jobs `schedule.*`, non-customer events, approvals, webhook duplicates), "
-                        "exact tool response fields, error handling, escalation rules, or reply formats that are still unclear.\n"
-                        f"Return JSON: {{\"done\": bool, \"questions\": [{{\"persona_id\": str, \"question\": str}}]}} "
-                        f"with at most {min(remaining, 8)} concise questions (<=450 chars each). "
-                        "Set done=true when all personas' knowledge has been thoroughly uncovered."
+        with self.llm.track_stage_spend() as stage_spends:
+            try:
+                view_data = await world.view()
+                tools_raw = await world.list_tools()
+                service_tools = [
+                    ServiceToolSpec(
+                        name=str(t.get("name", "")),
+                        description=str(t.get("description", "")),
+                        input_schema=t.get("inputSchema") or t.get("input_schema") or {},
                     )
-                    user_ctx = json.dumps(
-                        {
-                            "order_kind": order.kind,
-                            "client_name": order.client_name,
-                            "request_text": order.request_text,
-                            "view": view_data,
-                            "resources": resources_text or None,
-                            "sample_tool_outputs": sample_outputs or None,
-                            "service_tools": [t.model_dump() for t in service_tools],
-                            "personas": personas,
-                            "previous_mold": previous_mold.model_dump() if previous_mold else None,
-                            "qa_so_far": [t.model_dump() for t in turns],
-                        },
-                        indent=2,
-                    )
-                    try:
-                        resp = await self.llm.complete(
-                            route=route,
-                            system=plan_prompt,
-                            user=user_ctx,
-                            json_mode=True,
-                            max_tokens=2048,
-                        )
-                        usage_acc["input_tokens"] = int(usage_acc["input_tokens"]) + resp.input_tokens
-                        usage_acc["output_tokens"] = int(usage_acc["output_tokens"]) + resp.output_tokens
-                        usage_acc["cost_usd"] = float(usage_acc["cost_usd"]) + resp.cost_usd
-                        usage_acc["provider"] = resp.provider
-                        usage_acc["model"] = resp.model
-                        plan = extract_json_object(resp.text)
-                        questions = plan.get("questions") or []
-                        if plan.get("done") or not questions:
-                            break
-                        persona_map = {p["id"]: p for p in personas}
-                        asked_any = False
-                        for item in questions:
+                    for t in tools_raw
+                    if t.get("name")
+                    not in {
+                        "view",
+                        "ask_person",
+                        "mark_build_complete",
+                        "report_change_live",
+                        "practice_reset",
+                    }
+                ]
+                personas = _extract_personas(view_data)
+                resources_text, sample_outputs = await self._probe_practice_context(world, service_tools, view_data=view_data)
+                # Round 1: structured baseline questions (skip any exact (persona_id, question) already asked in prior attempt)
+                asked_pairs = {(t.persona_id, t.question.strip()) for t in turns}
+                if personas:
+                    for persona in personas:
+                        base_qs = _baseline_questions_for_persona(persona, is_change=is_change)
+                        for q in base_qs:
                             if len(turns) >= max_q:
                                 break
-                            pid = str(item.get("persona_id", ""))
-                            qtext = str(item.get("question", "")).strip()
-                            if pid in persona_map and qtext:
-                                try:
-                                    await ask(persona_map[pid], qtext)
-                                    asked_any = True
-                                except Exception as ask_exc:
-                                    turns.append(
-                                        ConversationTurn(
-                                            turn_id=f"{version}:Q{len(turns) + 1}",
-                                            persona_id=pid,
-                                            persona_name=persona_map[pid]["name"],
-                                            question=qtext,
-                                            answer=f"[ask_person error: {ask_exc}]",
-                                        )
+                            if (persona["id"], q.strip()[:495]) in asked_pairs:
+                                continue
+                            try:
+                                await ask(persona, q)
+                                asked_pairs.add((persona["id"], q.strip()[:495]))
+                            except Exception as exc:
+                                turns.append(
+                                    ConversationTurn(
+                                        turn_id=f"{version}:Q{len(turns) + 1}",
+                                        persona_id=persona["id"],
+                                        persona_name=persona["name"],
+                                        question=q,
+                                        answer=f"[ask_person error: {exc}]",
                                     )
-                        if not asked_any:
+                                )
+
+                # Round 2 (adaptive LLM follow-up): uncover hidden rules, payloads, schedules, edge cases
+                # Allow 1 follow-up round on change orders and up to 3 rounds on new_product orders.
+                if self.llm.is_available() and personas and len(turns) < max_q:
+                    max_followup_rounds = 1 if is_change else 3
+                    for _round in range(max_followup_rounds):
+                        remaining = max_q - len(turns)
+                        if remaining <= 0:
                             break
-                    except (BudgetExceededError, KillSwitchTriggeredError):
-                        raise
-                    except Exception:
-                        break
+                        plan_prompt = (
+                            "You are a principal product analyst conducting discovery for a software delivery harness.\n"
+                            "Review the client request, world view, resources, available service tools, personas, and Q&A so far.\n"
+                            "Identify ANY unstated rules, formulas, boundary conditions, exact delivery kinds & JSON payload fields "
+                            "(including scheduled jobs `schedule.*`, non-customer events, approvals, webhook duplicates), "
+                            "exact tool response fields, error handling, escalation rules, or reply formats that are still unclear.\n"
+                            f"Return JSON: {{\"done\": bool, \"questions\": [{{\"persona_id\": str, \"question\": str}}]}} "
+                            f"with at most {min(remaining, 8)} concise questions (<=450 chars each). "
+                            "Set done=true when all personas' knowledge has been thoroughly uncovered."
+                        )
+                        user_ctx = json.dumps(
+                            {
+                                "order_kind": order.kind,
+                                "client_name": order.client_name,
+                                "request_text": order.request_text,
+                                "view": view_data,
+                                "resources": resources_text or None,
+                                "sample_tool_outputs": sample_outputs or None,
+                                "service_tools": [t.model_dump() for t in service_tools],
+                                "personas": personas,
+                                "previous_mold": previous_mold.model_dump() if previous_mold else None,
+                                "qa_so_far": [t.model_dump() for t in turns],
+                            },
+                            indent=2,
+                        )
+                        try:
+                            resp = await self.llm.complete(
+                                route=route,
+                                system=plan_prompt,
+                                user=user_ctx,
+                                json_mode=True,
+                                max_tokens=2048,
+                            )
+                            usage_acc["input_tokens"] = int(usage_acc["input_tokens"]) + resp.input_tokens
+                            usage_acc["output_tokens"] = int(usage_acc["output_tokens"]) + resp.output_tokens
+                            usage_acc["cost_usd"] = float(usage_acc["cost_usd"]) + resp.cost_usd
+                            usage_acc["provider"] = resp.provider
+                            usage_acc["model"] = resp.model
+                            plan = extract_json_object(resp.text)
+                            questions = plan.get("questions") or []
+                            if plan.get("done") or not questions:
+                                break
+                            persona_map = {p["id"]: p for p in personas}
+                            asked_any = False
+                            for item in questions:
+                                if len(turns) >= max_q:
+                                    break
+                                pid = str(item.get("persona_id", ""))
+                                qtext = str(item.get("question", "")).strip()
+                                qkey = (pid, qtext[:495])
+                                if pid in persona_map and qtext and qkey not in asked_pairs:
+                                    try:
+                                        await ask(persona_map[pid], qtext)
+                                        asked_pairs.add(qkey)
+                                        asked_any = True
+                                    except Exception as ask_exc:
+                                        turns.append(
+                                            ConversationTurn(
+                                                turn_id=f"{version}:Q{len(turns) + 1}",
+                                                persona_id=pid,
+                                                persona_name=persona_map[pid]["name"],
+                                                question=qtext,
+                                                answer=f"[ask_person error: {ask_exc}]",
+                                            )
+                                        )
+                            if not asked_any:
+                                break
+                        except (BudgetExceededError, KillSwitchTriggeredError):
+                            raise
+                        except Exception:
+                            break
 
-            # Persist conversation log (JSON + Markdown, preserving any prior retry turns)
-            conv_payload = {
-                "product_id": product_id,
-                "version": version,
-                "order_id": order.order_id,
-                "run_id": order.run_id,
-                "client_name": order.client_name,
-                "order_kind": order.kind,
-                "request_text": order.request_text,
-                "personas": personas,
-                "resources": list(resources_text.keys()),
-                "turns": [t.model_dump() for t in turns],
-            }
-            conv_json_path.write_text(json.dumps(conv_payload, indent=2) + "\n", encoding="utf-8")
-            conv_md_path.write_text(self._render_conversation_md(conv_payload), encoding="utf-8")
+                # Persist conversation log (JSON + Markdown, preserving any prior retry turns)
+                conv_payload = {
+                    "product_id": product_id,
+                    "version": version,
+                    "order_id": order.order_id,
+                    "run_id": order.run_id,
+                    "client_name": order.client_name,
+                    "order_kind": order.kind,
+                    "request_text": order.request_text,
+                    "personas": personas,
+                    "resources": list(resources_text.keys()),
+                    "turns": [t.model_dump() for t in turns],
+                }
+                conv_json_path.write_text(json.dumps(conv_payload, indent=2) + "\n", encoding="utf-8")
+                conv_md_path.write_text(self._render_conversation_md(conv_payload), encoding="utf-8")
 
-            # Synthesize structured ProductMold
-            if self.llm.is_available():
-                mold = await self._synthesize_mold_llm(
-                    route=route,
-                    order=order,
-                    product_id=product_id,
-                    version=version,
-                    view_data=view_data,
-                    resources_text=resources_text,
-                    sample_outputs=sample_outputs,
-                    service_tools=service_tools,
-                    turns=turns,
-                    previous_mold=previous_mold,
-                    conv_rel=conv_rel,
-                    usage_acc=usage_acc,
-                )
-            else:
-                mold = self._synthesize_mold_deterministic(
-                    order=order,
-                    product_id=product_id,
-                    version=version,
-                    view_data=view_data,
-                    sample_outputs=sample_outputs,
-                    service_tools=service_tools,
-                    turns=turns,
-                    previous_mold=previous_mold,
-                    conv_rel=conv_rel,
-                )
+                # Synthesize structured ProductMold
+                if self.llm.is_available():
+                    mold = await self._synthesize_mold_llm(
+                        route=route,
+                        order=order,
+                        product_id=product_id,
+                        version=version,
+                        view_data=view_data,
+                        resources_text=resources_text,
+                        sample_outputs=sample_outputs,
+                        service_tools=service_tools,
+                        turns=turns,
+                        previous_mold=previous_mold,
+                        conv_rel=conv_rel,
+                        usage_acc=usage_acc,
+                    )
+                else:
+                    mold = self._synthesize_mold_deterministic(
+                        order=order,
+                        product_id=product_id,
+                        version=version,
+                        view_data=view_data,
+                        sample_outputs=sample_outputs,
+                        service_tools=service_tools,
+                        turns=turns,
+                        previous_mold=previous_mold,
+                        conv_rel=conv_rel,
+                    )
 
-            self.ledger.record_stage(
-                LedgerEntry(
-                    run_id=order.run_id,
-                    order_id=order.order_id,
-                    product_id=product_id,
-                    version=version,
-                    stage="discover",
-                    harness=route.harness,
-                    provider=str(usage_acc["provider"]),
-                    model=str(usage_acc["model"]),
-                    input_tokens=int(usage_acc["input_tokens"]),
-                    output_tokens=int(usage_acc["output_tokens"]),
-                    cost_usd=float(usage_acc["cost_usd"]),
-                    duration_s=time.monotonic() - t0,
-                    outcome="ok",
-                    notes=f"Asked {len(turns)} questions across {len(personas)} personas; extracted {len(mold.rules)} rules",
+                self.ledger.record_stage(
+                    LedgerEntry(
+                        run_id=order.run_id,
+                        order_id=order.order_id,
+                        product_id=product_id,
+                        version=version,
+                        stage="discover",
+                        harness=route.harness,
+                        provider=str(usage_acc["provider"]),
+                        model=str(usage_acc["model"]),
+                        input_tokens=int(usage_acc["input_tokens"]),
+                        output_tokens=int(usage_acc["output_tokens"]),
+                        cost_usd=float(usage_acc["cost_usd"]),
+                        duration_s=time.monotonic() - t0,
+                        outcome="ok",
+                        notes=f"Asked {len(turns)} questions across {len(personas)} personas; extracted {len(mold.rules)} rules",
+                    )
                 )
-            )
-            return mold, turns, conv_json_path
-        except Exception as exc:
-            reconciled_cost = max(float(usage_acc["cost_usd"]), max(0.0, self.llm.spent_usd - start_spent))
-            self.ledger.record_stage(
-                LedgerEntry(
-                    run_id=order.run_id,
-                    order_id=order.order_id,
-                    product_id=product_id,
-                    version=version,
-                    stage="discover",
-                    harness=route.harness,
-                    provider=str(usage_acc["provider"]),
-                    model=str(usage_acc["model"]),
-                    input_tokens=int(usage_acc["input_tokens"]),
-                    output_tokens=int(usage_acc["output_tokens"]),
-                    cost_usd=reconciled_cost,
-                    duration_s=time.monotonic() - t0,
-                    outcome="failed",
-                    notes=f"Discovery failed: {exc}",
+                return mold, turns, conv_json_path
+            except Exception as exc:
+                reconciled_cost = max(float(usage_acc["cost_usd"]), sum(stage_spends))
+                self.ledger.record_stage(
+                    LedgerEntry(
+                        run_id=order.run_id,
+                        order_id=order.order_id,
+                        product_id=product_id,
+                        version=version,
+                        stage="discover",
+                        harness=route.harness,
+                        provider=str(usage_acc["provider"]),
+                        model=str(usage_acc["model"]),
+                        input_tokens=int(usage_acc["input_tokens"]),
+                        output_tokens=int(usage_acc["output_tokens"]),
+                        cost_usd=reconciled_cost,
+                        duration_s=time.monotonic() - t0,
+                        outcome="failed",
+                        notes=f"Discovery failed: {exc}",
+                    )
                 )
-            )
-            raise
+                raise
 
     async def _synthesize_mold_llm(
         self,
@@ -636,6 +638,9 @@ class DiscoveryStage:
         turn_ref_re = re.compile(r"\b(?:v\d+:)?Q\d+\b")
         dollar_re = re.compile(r"\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)")
         days_re = re.compile(r"\b(\d+)\s*(?:-\s*)?(?:calendar\s+|business\s+|working\s+)?days?\b", re.IGNORECASE)
+        weeks_re = re.compile(r"\b(\d+)\s*(?:-\s*)?weeks?\b", re.IGNORECASE)
+        months_re = re.compile(r"\b(\d+)\s*(?:-\s*)?months?\b", re.IGNORECASE)
+        years_re = re.compile(r"\b(\d+)\s*(?:-\s*)?years?\b", re.IGNORECASE)
 
         def _extract_dollars(text: str) -> set[float]:
             vals: set[float] = set()
@@ -647,10 +652,30 @@ class DiscoveryStage:
             return vals
 
         def _extract_days(text: str) -> set[int]:
+            src_txt = text or ""
             vals: set[int] = set()
-            for m in days_re.findall(text or ""):
+            for m in days_re.findall(src_txt):
                 try:
                     vals.add(int(m))
+                except ValueError:
+                    pass
+            for m in weeks_re.findall(src_txt):
+                try:
+                    vals.add(int(m) * 7)
+                except ValueError:
+                    pass
+            for m in months_re.findall(src_txt):
+                try:
+                    n = int(m)
+                    vals.add(n * 30)
+                    vals.add(n * 31)
+                except ValueError:
+                    pass
+            for m in years_re.findall(src_txt):
+                try:
+                    n = int(m)
+                    vals.add(n * 365)
+                    vals.add(n * 366)
                 except ValueError:
                     pass
             return vals
@@ -847,7 +872,61 @@ class DiscoveryStage:
                         )
                     )
 
-        approval_limit = data.get("approval_limit_usd")
+        approval_limit_raw = data.get("approval_limit_usd")
+        approval_limit: float | None = None
+        if approval_limit_raw is not None:
+            try:
+                approval_limit = float(approval_limit_raw)
+            except (TypeError, ValueError):
+                approval_limit = None
+        if approval_limit is not None:
+            disclosed_dollars: set[float] = _extract_dollars(order.request_text)
+            approval_turn_dollars: set[float] = set()
+            for t in turns:
+                ans_dollars = _extract_dollars(t.answer)
+                disclosed_dollars |= ans_dollars
+                t_combined = f"{t.question}\n{t.answer}".lower()
+                if any(k in t_combined for k in ("approval", "approve", "limit", "threshold", "sign-off", "signoff")):
+                    approval_turn_dollars |= ans_dollars
+            for r_txt in (resources_text.values() if isinstance(resources_text, dict) else []):
+                disclosed_dollars |= _extract_dollars(str(r_txt))
+            if previous_mold is not None and previous_mold.approval_limit_usd is not None:
+                disclosed_dollars.add(round(float(previous_mold.approval_limit_usd), 2))
+            if round(approval_limit, 2) not in disclosed_dollars:
+                if len(approval_turn_dollars) == 1:
+                    grounded_lim = next(iter(approval_turn_dollars))
+                    decisions.append(
+                        MoldDecision(
+                            topic="approval_limit_usd",
+                            decision=f"Grounded approval_limit_usd to ${grounded_lim:.2f} (rejected ungrounded synthesized value ${approval_limit:.2f})",
+                            source="default",
+                            reason="Synthesized approval_limit_usd did not match any dollar amount disclosed in Q&A answers, request, or resources",
+                            is_default=True,
+                        )
+                    )
+                    approval_limit = grounded_lim
+                elif previous_mold is not None and previous_mold.approval_limit_usd is not None:
+                    decisions.append(
+                        MoldDecision(
+                            topic="approval_limit_usd",
+                            decision=f"Preserved previous approval_limit_usd=${previous_mold.approval_limit_usd:.2f} (rejected ungrounded synthesized value ${approval_limit:.2f})",
+                            source="previous_mold",
+                            reason="Synthesized approval_limit_usd did not match any disclosed dollar amount",
+                            is_default=False,
+                        )
+                    )
+                    approval_limit = previous_mold.approval_limit_usd
+                else:
+                    decisions.append(
+                        MoldDecision(
+                            topic="approval_limit_usd",
+                            decision=f"Cleared ungrounded synthesized approval_limit_usd=${approval_limit:.2f} to null",
+                            source="default",
+                            reason="Synthesized approval_limit_usd did not match any dollar amount disclosed in Q&A answers, request, or resources",
+                            is_default=True,
+                        )
+                    )
+                    approval_limit = None
         if approval_limit is None and previous_mold is not None:
             approval_limit = previous_mold.approval_limit_usd
 

@@ -100,27 +100,34 @@ class HarnessConfig:
 
     @classmethod
     def from_env(cls, base_dir: Path | None = None) -> "HarnessConfig":
+        def _is_writable_dir(target: Path) -> bool:
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+                probe = target / f".dh_write_probe_{os.getpid()}"
+                probe.touch(exist_ok=True)
+                probe.unlink(missing_ok=True)
+                return True
+            except OSError:
+                return False
+
         sim_workdir = os.getenv("SIMHOURS_WORKDIR")
         if base_dir is not None:
             root = base_dir.resolve()
             workdir = root / "workspace"
             evidence_root = root
         elif sim_workdir:
-            workdir = Path(sim_workdir).resolve()
+            candidate_workdir = Path(sim_workdir).resolve()
+            if _is_writable_dir(candidate_workdir):
+                workdir = candidate_workdir
+            else:
+                # Explicit SIMHOURS_WORKDIR pointed to a read-only filesystem (e.g. /app/workspace under --read-only)
+                workdir = Path("/tmp/simhours-work").resolve()
             root = workdir
             evidence_root = workdir
         else:
             cwd = Path.cwd().resolve()
             # On read-only container filesystems where SIMHOURS_WORKDIR is unset, fall back cleanly to /tmp/simhours-work
-            writable = os.access(cwd, os.W_OK)
-            if writable:
-                try:
-                    probe = cwd / ".dh_write_probe"
-                    probe.touch(exist_ok=True)
-                    probe.unlink(missing_ok=True)
-                except OSError:
-                    writable = False
-            if writable:
+            if _is_writable_dir(cwd):
                 root = cwd
                 workdir = root / "workspace"
                 evidence_root = root
@@ -283,9 +290,9 @@ class HarnessConfig:
             self.gate_reports_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
-        # Keep checks_dir and gate_reports_dir strictly 0o700 so unprivileged subprocesses
+        # Keep checks, gate_reports, deliveries, and ledger strictly 0o700 so unprivileged subprocesses
         # (builder verification, holdout candidate apps, and deployed live apps) get kernel EACCES.
-        for restricted in (self.checks_dir, self.gate_reports_dir):
+        for restricted in (self.checks_dir, self.gate_reports_dir, self.deliveries_dir, self.ledger_dir):
             try:
                 os.chmod(restricted, 0o700)
             except OSError:

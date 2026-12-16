@@ -217,13 +217,20 @@ class BlueGreenDeployer:
             )
         return candidate
 
-    async def _trigger_activate(self, dep: DeployedVersion) -> None:
+    async def _trigger_activate(
+        self,
+        dep: DeployedVersion,
+        *,
+        timeout_s: float = 5.0,
+        max_attempts: int = 3,
+    ) -> None:
         """Inject live world token & runtime LLM creds into a promoted candidate ONLY after promotion (with localhost retries)."""
         if not dep.pending_world_token and not dep.pending_extra_env:
             return
         headers = {"X-Harness-Internal-Secret": dep.internal_secret} if dep.internal_secret else {}
         last_exc: Exception | None = None
-        for attempt in range(3):
+        attempts = max(1, int(max_attempts))
+        for attempt in range(attempts):
             try:
                 r = await self._http.post(
                     f"{dep.base_url}/_activate",
@@ -232,7 +239,7 @@ class BlueGreenDeployer:
                         "world_app_token": dep.pending_world_token,
                         "extra_env": dep.pending_extra_env,
                     },
-                    timeout=5.0,
+                    timeout=timeout_s,
                 )
                 r.raise_for_status()
                 dep.pending_world_token = ""
@@ -240,7 +247,7 @@ class BlueGreenDeployer:
                 return
             except Exception as exc:
                 last_exc = exc
-                if attempt < 2:
+                if attempt < attempts - 1:
                     await asyncio.sleep(0.2 * (attempt + 1))
         if last_exc is not None:
             raise last_exc
@@ -271,11 +278,12 @@ class BlueGreenDeployer:
             except Exception:
                 await asyncio.to_thread(self._terminate_process, candidate)
                 raise
-            # World acknowledged v2: swap active pointer unconditionally and inject credentials (lazy retry on /deliver if hiccup)
+            # World acknowledged v2: swap active pointer unconditionally and do one bounded fast activation attempt
+            # (never hold the switch lock across multi-second retries; lazy activation on first /deliver recovers hiccups)
             self._active[candidate.product_id] = candidate
             if notified:
                 try:
-                    await self._trigger_activate(candidate)
+                    await self._trigger_activate(candidate, timeout_s=1.5, max_attempts=1)
                 except Exception:
                     pass
             return previous
@@ -330,6 +338,13 @@ class BlueGreenDeployer:
             try:
                 r = await self._http.get(f"{dep.base_url}/health", timeout=2.0)
                 if r.status_code == 200:
+                    try:
+                        data = r.json()
+                    except Exception:
+                        data = None
+                    if isinstance(data, dict) and data.get("version"):
+                        if str(data["version"]) != dep.version:
+                            return False
                     return True
             except httpx.HTTPError:
                 pass
@@ -462,7 +477,7 @@ class BlueGreenDeployer:
             resp = DeliverResponse(
                 request_id=req.request_id,
                 status=body.get("status", "handled"),
-                served_by_version=body.get("served_by_version", served_dep.version),
+                served_by_version=served_dep.version,
                 summary=body.get("summary", ""),
             )
             # ALWAYS cache the exact first response for strict same-ID replay consistency (outage recovery runs asynchronously via pending_retry)
