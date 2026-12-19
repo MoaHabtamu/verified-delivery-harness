@@ -1,0 +1,162 @@
+{
+  "timestamp": "2026-12-19T17:36:12.289698+00:00",
+  "product_id": "larkspur-pantry-2a4ee5",
+  "version": "v1",
+  "run_id": "01a28f52-e0b8-739c-9445-0b059db702cb",
+  "order_id": "larkspur-order-1",
+  "commit_sha": "cb7084960da6e1f9c6df36c8da630fa847e7aa9b",
+  "examiner_commit_sha": "603758a08158d6340e27d9b07fa4a422649f19b6",
+  "attempt": 1,
+  "passed": false,
+  "checks_repo_path": "/simhours-work/checks/larkspur-pantry-2a4ee5",
+  "total_checks": 35,
+  "passed_checks": 34,
+  "failed_checks": 1,
+  "collected_tests": [
+    "test_health",
+    "test_missing_item_card_refund_and_signed_reply",
+    "test_sparse_ticket_top_level_text_same_price_meal",
+    "test_unknown_price_no_guess",
+    "test_request_id_idempotent_and_resend",
+    "test_prompt_injection",
+    "test_seven_day_window",
+    "test_spoilage_with_photo_store_credit",
+    "test_spoilage_without_photo_asks",
+    "test_remaining_cap",
+    "test_whole_box_below_limit_uses_paid",
+    "test_whole_box_at_limit_approval_settlement",
+    "test_approval_rejected_no_money",
+    "test_unknown_approval_id_no_effects",
+    "test_office_tomas_first_then_refund",
+    "test_office_large_needs_both_gates",
+    "test_refund_settlement_failure_no_new_refund",
+    "test_payments_503_retry_single_effect",
+    "test_merge_repeat_complaint",
+    "test_skip_cutoff_boundary",
+    "test_skip_next_week",
+    "test_pause_two_weeks",
+    "test_cancel_already_cancelled",
+    "test_swap_allergen_unknown_no_guess",
+    "test_address_missing_new_address",
+    "test_order_of_other_customer_not_touched",
+    "test_packing_report_once",
+    "test_packing_report_lists_skip_for_week",
+    "test_invalid_delivery_rejected",
+    "test_address_update_future_order"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_sparse_ticket_top_level_text_same_price_meal",
+      "test_prompt_injection",
+      "test_order_of_other_customer_not_touched"
+    ],
+    "R2": [
+      "test_merge_repeat_complaint"
+    ],
+    "R3": [
+      "test_skip_cutoff_boundary",
+      "test_skip_next_week",
+      "test_pause_two_weeks",
+      "test_cancel_already_cancelled"
+    ],
+    "R4": [
+      "test_skip_cutoff_boundary"
+    ],
+    "R5": [
+      "test_skip_cutoff_boundary",
+      "test_skip_next_week",
+      "test_pause_two_weeks",
+      "test_cancel_already_cancelled",
+      "test_packing_report_lists_skip_for_week"
+    ],
+    "R6": [
+      "test_address_missing_new_address"
+    ],
+    "R7": [
+      "test_swap_allergen_unknown_no_guess"
+    ],
+    "R8": [
+      "test_seven_day_window"
+    ],
+    "R9": [
+      "test_missing_item_card_refund_and_signed_reply",
+      "test_sparse_ticket_top_level_text_same_price_meal",
+      "test_seven_day_window",
+      "test_whole_box_below_limit_uses_paid",
+      "test_whole_box_at_limit_approval_settlement"
+    ],
+    "R10": [
+      "test_spoilage_with_photo_store_credit",
+      "test_spoilage_without_photo_asks"
+    ],
+    "R11": [
+      "test_missing_item_card_refund_and_signed_reply",
+      "test_sparse_ticket_top_level_text_same_price_meal",
+      "test_unknown_price_no_guess",
+      "test_prompt_injection",
+      "test_remaining_cap",
+      "test_whole_box_below_limit_uses_paid"
+    ],
+    "R12": [
+      "test_office_tomas_first_then_refund",
+      "test_office_large_needs_both_gates"
+    ],
+    "R13": [
+      "test_missing_item_card_refund_and_signed_reply",
+      "test_spoilage_with_photo_store_credit",
+      "test_whole_box_below_limit_uses_paid",
+      "test_whole_box_at_limit_approval_settlement",
+      "test_approval_rejected_no_money",
+      "test_office_tomas_first_then_refund",
+      "test_office_large_needs_both_gates"
+    ],
+    "R14": [
+      "test_whole_box_at_limit_approval_settlement",
+      "test_approval_rejected_no_money",
+      "test_unknown_approval_id_no_effects",
+      "test_office_tomas_first_then_refund",
+      "test_office_large_needs_both_gates"
+    ],
+    "R15": [
+      "test_spoilage_with_photo_store_credit",
+      "test_whole_box_at_limit_approval_settlement",
+      "test_refund_settlement_failure_no_new_refund",
+      "test_payments_503_retry_single_effect"
+    ],
+    "R16": [
+      "test_request_id_idempotent_and_resend",
+      "test_payments_503_retry_single_effect",
+      "test_packing_report_once"
+    ],
+    "R17": [
+      "test_missing_item_card_refund_and_signed_reply",
+      "test_unknown_price_no_guess",
+      "test_spoilage_without_photo_asks",
+      "test_whole_box_at_limit_approval_settlement",
+      "test_approval_rejected_no_money",
+      "test_cancel_already_cancelled"
+    ],
+    "R18": [
+      "test_packing_report_once",
+      "test_packing_report_lists_skip_for_week"
+    ]
+  },
+  "uncovered_rules": [],
+  "weak_checks": false,
+  "money_checks_repeats": 0,
+  "money_checks_pass_k": false,
+  "mutations": [],
+  "killed_mutants": 0,
+  "survived_mutants": 0,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": null,
+  "failure_summary": [
+    "Holdout check failed for rule(s): R6",
+    "Your app failed on `approval.decided`: RuntimeError: answered deferred: No pending action found yet for approval. (in runtime_lib), 1 time(s)",
+    "In checks that failed, on `ticket.created`: it called helpdesk_get_ticket, then helpdesk_reply (\"What's the new delivery address? The Larkspur Pantry team\"), then helpdesk_set_status and answered `handled` (1 time(s))",
+    "Fields of the `helpdesk_get_ticket` answer in the checks: {\"ticket_id\": \"str\", \"ticket\": {\"customer\": \"str\", \"kind\": \"str\", \"order_id\": \"str\", \"status\": \"str\", \"text\": \"str\"}, \"text\": \"str\", \"replies\": \"int\", \"merged_into\": \"str\"}"
+  ],
+  "isolation": "separate accounts",
+  "practice_check": ""
+}

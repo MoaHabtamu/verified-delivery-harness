@@ -102,3 +102,36 @@ async def test_work_still_going_at_the_deadline_is_finished_not_started_again(tm
     else:
         assert finished == ["r1"] and after["pending"] == 0
         assert (after["reports"][0]["status"], after["reports"][0]["usage"]["input_tokens"]) == ("handled", 7)
+
+
+@pytest.mark.parametrize("down,tries", [(True, 2), (False, 1)])
+async def test_a_ticket_whose_outage_the_app_caught_itself_is_tried_again(tmp_path, monkeypatch, down, tries):
+    """Friday's third attempt: the app answered `deferred, retrying` to a 503, so the runtime saw no failure and nothing retried it."""
+    monkeypatch.setenv("PRODUCT_STATE_DB", str(tmp_path / "s.sqlite"))
+    monkeypatch.setenv("WORLD_MCP_URL", "http://w")
+    monkeypatch.setenv("WORLD_APP_TOKEN", "t")
+    started: list[str] = []
+
+    async def failing(_self, _name, _arguments, **_kw):
+        raise RuntimeError("World HTTP 503: busy" if down else "Tool orders_get error: order_unknown")
+
+    async def working(_self, _name, _arguments, **_kw):
+        return {"ok": True}
+
+    async def handler(req, world, _store, _extractor):
+        started.append(req.request_id)
+        monkeypatch.setattr(runtime_lib.ProductWorldClient, "_call_tool", failing if len(started) == 1 else working)
+        try:
+            await world.call_tool("orders_get", {"order_id": "O-1"})
+        except RuntimeError:
+            return "deferred", "Please bear with us."
+        return "handled", "Done"
+
+    app = runtime_lib.create_product_app(version="v1", handler=handler)
+    body = {"request_id": "r1", "kind": "ticket.created", "virtual_now": NOW, "payload": {"ticket_id": "T1"}}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://app") as client:
+        assert (await client.post("/deliver", json=body)).json()["status"] == "deferred"
+        await asyncio.sleep(1.4)
+        after = (await client.post("/_retry_reports", json={})).json()
+    assert started == ["r1"] * tries and after["pending"] == 0
+    assert [r["status"] for r in after["reports"]] == (["handled"] if down else [])

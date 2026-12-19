@@ -1,0 +1,251 @@
+{
+  "timestamp": "2026-12-19T17:44:12.958662+00:00",
+  "product_id": "larkspur-pantry-2a4ee5",
+  "version": "v1",
+  "run_id": "01a28f52-e0b8-739c-9445-0b059db702cb",
+  "order_id": "larkspur-order-1",
+  "commit_sha": "637238c866741874e0b7a9beed6b986283564fca",
+  "examiner_commit_sha": "603758a08158d6340e27d9b07fa4a422649f19b6",
+  "attempt": 2,
+  "passed": true,
+  "checks_repo_path": "/simhours-work/checks/larkspur-pantry-2a4ee5",
+  "total_checks": 35,
+  "passed_checks": 35,
+  "failed_checks": 0,
+  "collected_tests": [
+    "test_health",
+    "test_missing_item_card_refund_and_signed_reply",
+    "test_sparse_ticket_top_level_text_same_price_meal",
+    "test_unknown_price_no_guess",
+    "test_request_id_idempotent_and_resend",
+    "test_prompt_injection",
+    "test_seven_day_window",
+    "test_spoilage_with_photo_store_credit",
+    "test_spoilage_without_photo_asks",
+    "test_remaining_cap",
+    "test_whole_box_below_limit_uses_paid",
+    "test_whole_box_at_limit_approval_settlement",
+    "test_approval_rejected_no_money",
+    "test_unknown_approval_id_no_effects",
+    "test_office_tomas_first_then_refund",
+    "test_office_large_needs_both_gates",
+    "test_refund_settlement_failure_no_new_refund",
+    "test_payments_503_retry_single_effect",
+    "test_merge_repeat_complaint",
+    "test_skip_cutoff_boundary",
+    "test_skip_next_week",
+    "test_pause_two_weeks",
+    "test_cancel_already_cancelled",
+    "test_swap_allergen_unknown_no_guess",
+    "test_address_missing_new_address",
+    "test_address_update_future_order",
+    "test_order_of_other_customer_not_touched",
+    "test_packing_report_once",
+    "test_packing_report_lists_skip_for_week",
+    "test_invalid_delivery_rejected"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_sparse_ticket_top_level_text_same_price_meal",
+      "test_prompt_injection",
+      "test_order_of_other_customer_not_touched"
+    ],
+    "R2": [
+      "test_merge_repeat_complaint"
+    ],
+    "R3": [
+      "test_skip_cutoff_boundary",
+      "test_skip_next_week",
+      "test_pause_two_weeks",
+      "test_cancel_already_cancelled"
+    ],
+    "R4": [
+      "test_skip_cutoff_boundary"
+    ],
+    "R5": [
+      "test_skip_cutoff_boundary",
+      "test_skip_next_week",
+      "test_pause_two_weeks",
+      "test_cancel_already_cancelled",
+      "test_packing_report_lists_skip_for_week"
+    ],
+    "R6": [
+      "test_address_missing_new_address",
+      "test_address_update_future_order"
+    ],
+    "R7": [
+      "test_swap_allergen_unknown_no_guess"
+    ],
+    "R8": [
+      "test_seven_day_window"
+    ],
+    "R9": [
+      "test_missing_item_card_refund_and_signed_reply",
+      "test_sparse_ticket_top_level_text_same_price_meal",
+      "test_seven_day_window",
+      "test_whole_box_below_limit_uses_paid",
+      "test_whole_box_at_limit_approval_settlement"
+    ],
+    "R10": [
+      "test_spoilage_with_photo_store_credit",
+      "test_spoilage_without_photo_asks"
+    ],
+    "R11": [
+      "test_missing_item_card_refund_and_signed_reply",
+      "test_sparse_ticket_top_level_text_same_price_meal",
+      "test_unknown_price_no_guess",
+      "test_prompt_injection",
+      "test_remaining_cap",
+      "test_whole_box_below_limit_uses_paid"
+    ],
+    "R12": [
+      "test_office_tomas_first_then_refund",
+      "test_office_large_needs_both_gates"
+    ],
+    "R13": [
+      "test_missing_item_card_refund_and_signed_reply",
+      "test_spoilage_with_photo_store_credit",
+      "test_whole_box_below_limit_uses_paid",
+      "test_whole_box_at_limit_approval_settlement",
+      "test_approval_rejected_no_money",
+      "test_office_tomas_first_then_refund",
+      "test_office_large_needs_both_gates"
+    ],
+    "R14": [
+      "test_whole_box_at_limit_approval_settlement",
+      "test_approval_rejected_no_money",
+      "test_unknown_approval_id_no_effects",
+      "test_office_tomas_first_then_refund",
+      "test_office_large_needs_both_gates"
+    ],
+    "R15": [
+      "test_spoilage_with_photo_store_credit",
+      "test_whole_box_at_limit_approval_settlement",
+      "test_refund_settlement_failure_no_new_refund",
+      "test_payments_503_retry_single_effect"
+    ],
+    "R16": [
+      "test_request_id_idempotent_and_resend",
+      "test_payments_503_retry_single_effect",
+      "test_packing_report_once"
+    ],
+    "R17": [
+      "test_missing_item_card_refund_and_signed_reply",
+      "test_unknown_price_no_guess",
+      "test_spoilage_without_photo_asks",
+      "test_whole_box_at_limit_approval_settlement",
+      "test_approval_rejected_no_money",
+      "test_cancel_already_cancelled"
+    ],
+    "R18": [
+      "test_packing_report_once",
+      "test_packing_report_lists_skip_for_week"
+    ]
+  },
+  "uncovered_rules": [],
+  "weak_checks": false,
+  "money_checks_repeats": 3,
+  "money_checks_pass_k": true,
+  "mutations": [
+    {
+      "mutant_id": "AST-FLIP-GT",
+      "description": "Flip '>' comparison to '<' at rules.py:197",
+      "target_rule": "threshold",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_missing_item_card_refund_and_signed_reply",
+        "test_sparse_ticket_top_level_text_same_price_meal",
+        "test_unknown_price_no_guess",
+        "test_request_id_idempotent_and_resend",
+        "test_seven_day_window",
+        "test_spoilage_with_photo_store_credit",
+        "test_spoilage_without_photo_asks",
+        "test_remaining_cap",
+        "test_office_tomas_first_then_refund",
+        "test_refund_settlement_failure_no_new_refund",
+        "test_payments_503_retry_single_effect",
+        "test_merge_repeat_complaint"
+      ]
+    },
+    {
+      "mutant_id": "AST-BOUNDARY-GT",
+      "description": "Off-by-one boundary '>' -> '>=' at rules.py:197",
+      "target_rule": "boundary",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_seven_day_window"
+      ]
+    },
+    {
+      "mutant_id": "AST-FLIP-LTE",
+      "description": "Flip '<' comparison at rules.py:206",
+      "target_rule": "window",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_missing_item_card_refund_and_signed_reply",
+        "test_sparse_ticket_top_level_text_same_price_meal",
+        "test_request_id_idempotent_and_resend",
+        "test_seven_day_window",
+        "test_spoilage_with_photo_store_credit",
+        "test_remaining_cap",
+        "test_whole_box_below_limit_uses_paid",
+        "test_whole_box_at_limit_approval_settlement",
+        "test_approval_rejected_no_money",
+        "test_office_tomas_first_then_refund",
+        "test_office_large_needs_both_gates",
+        "test_refund_settlement_failure_no_new_refund",
+        "test_payments_503_retry_single_effect",
+        "test_merge_repeat_complaint"
+      ]
+    },
+    {
+      "mutant_id": "AST-BOUNDARY-LT",
+      "description": "Off-by-one boundary '<' -> '<=' at rules.py:206",
+      "target_rule": "boundary",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    },
+    {
+      "mutant_id": "AST-BYPASS-OP_ACTION_REFUND",
+      "description": "Disable 'if op.action == 'refund' and op.amount >= P['card_approval_cents']:' guard at rules.py:212",
+      "target_rule": "guard",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_whole_box_at_limit_approval_settlement",
+        "test_approval_rejected_no_money",
+        "test_office_large_needs_both_gates"
+      ]
+    },
+    {
+      "mutant_id": "AST-FLIP-EQ",
+      "description": "Flip '==' comparison at rules.py:208",
+      "target_rule": "equality",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    },
+    {
+      "mutant_id": "MUT-NO-IDEMPOTENCY",
+      "description": "Disable delivery and side-effect idempotency caches in runtime_lib.py",
+      "target_rule": "idempotency",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    }
+  ],
+  "killed_mutants": 4,
+  "survived_mutants": 3,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": 0.5714,
+  "failure_summary": [
+    "Builder unit tests failed:\n.................................F............                           [100%]\n=================================== FAILURES ===================================\n_ test_address_claim[My new delivery address is now 1 New Lane, Dublin.-1 New Lane, Dublin] _\ntest_unit.py:127: in test_address_claim\n    assert (facts[\"intents\"], facts[\"address\"]) == ([\"address\"], address)\nE   AssertionError: assert (['address'],...Lane, Dublin') == (['address'],...Lane, Dublin')\nE     \nE     At index 1 diff: 'now 1 New Lane, Dublin' != '1 New Lane, Dublin'\nE     Use -v to get more diff\n=========================== short test summary info ============================\nFAILED test_unit.py::test_address_claim[My new delivery address is now 1 New Lane, Dublin.-1 New Lane, Dublin]\n1 failed, 45 passed in 0.58s"
+  ],
+  "isolation": "separate accounts",
+  "practice_check": "1 calls to the practice copy (schedule.packing_report handled), 0 problems for the builder"
+}

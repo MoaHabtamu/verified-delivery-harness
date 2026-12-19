@@ -690,6 +690,7 @@ class ProductWorldClient:
         self._slots = asyncio.Semaphore(WORLD_CALLS_AT_ONCE)
         # What this delivery has read since its last write: (time, answer) by call.
         self._reads: contextvars.ContextVar[dict[str, tuple[float, str]] | None] = contextvars.ContextVar("reads", default=None)
+        self._outage: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("outage", default=None)
         self._key_tools: dict[str, str] = {}  # which tool used each key first, while its answer is not stored yet
         self._tool_has_idem_key: dict[str, bool] = {}
         self._tool_amount_in_cents: dict[str, bool] = {}
@@ -1125,6 +1126,7 @@ class ProductWorldClient:
         ticket = payload.get("ticket")
         key = payload.get("ticket_id") or (ticket.get("ticket_id") or ticket.get("id") if isinstance(ticket, dict) else None) or req.request_id
         self._reads.set({})
+        self._outage.set([])
         self._ticket.set(str(key) if key != req.request_id and key != payload.get("order_id") else "")
         self._first_limit.set(None if self.approval_limit_usd is None else self.store.first_limit(str(key), self.approval_limit_usd))
 
@@ -1177,7 +1179,27 @@ class ProductWorldClient:
             return True
         return "customer_returns" in normalized
 
+    def met_outage(self) -> bool:
+        """Whether a call of this delivery failed for good because the service was down."""
+        return bool(self._outage.get())
+
     async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        idempotency_key: str | None = None,
+        approved_override: bool = False,
+    ) -> Any:
+        try:
+            return await self._call_tool(name, arguments, idempotency_key=idempotency_key, approved_override=approved_override)
+        except (httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
+            down = not isinstance(exc, RuntimeError) or self._is_transient_message(str(exc)) or "exhausted retries" in str(exc)
+            if down and (seen := self._outage.get()) is not None:
+                seen.append(name)  # the app may catch this and answer `deferred` itself
+            raise
+
+    async def _call_tool(
         self,
         name: str,
         arguments: dict[str, Any] | None = None,
@@ -2084,9 +2106,9 @@ def create_product_app(
                  "served_by_version": version, "summary": summary, "usage": spent, "finished_at": time.time()},
             )
 
-        # Bounded ~4+ minute backoff schedule covering prolonged outages without hanging forever
+        # About half an hour, the length of a shift: on 19 December an outage lasted 13 minutes. Then a person gets it.
         first = running
-        for delay in (*((0.0,) if running else ()), initial_delay, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0):
+        for delay in (*((0.0,) if running else ()), initial_delay, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0, *([60.0] * 26)):
             try:
                 await asyncio.sleep(delay)
             except asyncio.CancelledError:
@@ -2135,7 +2157,7 @@ def create_product_app(
                     add_usage()
                     if status not in ("handled", "deferred", "rejected"):
                         status = "handled"
-                    if _is_retryable_deferral(status, summary):
+                    if _is_retryable_deferral(status, summary) or (status == "deferred" and world.met_outage()):
                         last_err = summary
                         continue
                     report(status, summary)
@@ -2354,7 +2376,9 @@ def create_product_app(
                 if status not in ("handled", "deferred", "rejected"):
                     status = "handled"
                 is_retryable = _is_retryable_deferral(status, summary)
-                if is_retryable:
+                if not is_retryable and status == "deferred" and world.met_outage():
+                    is_retryable = True  # the app caught the outage and said "later": someone has to come back to it
+                elif is_retryable:
                     report_handler_error(req.kind, RuntimeError(f"answered deferred: {summary}"))
                 result = DeliverResult(
                     request_id=req.request_id,

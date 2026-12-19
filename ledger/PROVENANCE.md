@@ -27,5 +27,16 @@ They were published on GitHub afterwards.
 | :--- | :--- | :--- | ---: |
 | `01a28eb2-5938-7084-b4cd-d7a07dc92e93` (attempt 1) | `larkspur-pantry-0f1e14` | v1 `104099f5` (safe fallback) | 174 |
 | `01a28f00-3648-7003-868d-e6f51d4d7eeb` (attempt 2) | `larkspur-pantry-f3fb22` | v1 `50a221c8` | 119 |
+| `01a28f52-e0b8-739c-9445-0b059db702cb` (attempt 3) | `larkspur-pantry-2a4ee5` | v1 `6c5c8de5` | 353 |
 
 Made by this harness, each attempt with the code of its day; copied without edits after the run ended.
+
+## Where the products are
+
+Every commit in `RELEASES.md` is in a public repository of the GitHub App, with the product's checks beside it:
+
+- https://github.com/w2-Harness-bot/halden-trail-0cb6fd and https://github.com/w2-Harness-bot/halden-trail-0cb6fd-checks
+- https://github.com/w2-Harness-bot/halden-trail-766ba5 and https://github.com/w2-Harness-bot/halden-trail-766ba5-checks
+- https://github.com/w2-Harness-bot/larkspur-pantry-0f1e14 and https://github.com/w2-Harness-bot/larkspur-pantry-0f1e14-checks
+- https://github.com/w2-Harness-bot/larkspur-pantry-f3fb22 and https://github.com/w2-Harness-bot/larkspur-pantry-f3fb22-checks
+- https://github.com/w2-Harness-bot/larkspur-pantry-2a4ee5 and https://github.com/w2-Harness-bot/larkspur-pantry-2a4ee5-checks
