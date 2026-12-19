@@ -23,7 +23,7 @@ from delivery_harness.builder import is_halden_domain, minimal_subprocess_env, u
 from delivery_harness.config import HarnessConfig
 from delivery_harness.ledger import LedgerStore
 from delivery_harness.llm import EDIT_ANSWER, MeteredLLMClient, apply_edits, code_tokens, extract_json_object, extract_python_code, is_edit_answer
-from delivery_harness.models import DELIVERY_STATUSES, TICKET_SHAPE, LedgerEntry, ProductMold, SubmitOrderRequest
+from delivery_harness.models import DELIVERY_STATUSES, RECORD_SHAPES, TICKET_SHAPE, LedgerEntry, ProductMold, SubmitOrderRequest
 from delivery_harness.repo_manager import RepoManager
 
 
@@ -92,6 +92,15 @@ def _scrubbed_env(extra: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def _trace(**row: Any) -> None:
+    """One line of what the app was given or did in the running check, for the gate to explain a failure with."""
+    path = os.environ.get("HARNESS_APP_TRACE")
+    if path:
+        test = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" ", 1)[0]
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"test": test, **row}, default=str) + "\\n")
+
+
 class BlackBoxTestSession:
     """Context manager running Mock World + isolated candidate HTTP process."""
 
@@ -121,6 +130,7 @@ class BlackBoxTestSession:
 
     def __enter__(self) -> "BlackBoxTestSession":
         handler_fn = self.tool_handler
+        trace = _trace
 
         class MCPHandler(BaseHTTPRequestHandler):
             def log_message(self, format, *args):
@@ -143,6 +153,7 @@ class BlackBoxTestSession:
                     params = body.get("params", {})
                     try:
                         out = handler_fn(params["name"], params.get("arguments", {}))
+                        trace(tool=params["name"], args=params.get("arguments", {}), result=out)
                         # Same wrapping as the real services, so the app is released against what it will meet.
                         out = {"ok": True, "data": {"status": "ok", "replayed": False, "response": out, "tool": params["name"]}}
                         res = {
@@ -151,6 +162,7 @@ class BlackBoxTestSession:
                             "result": {"content": [{"type": "text", "text": json.dumps(out)}]},
                         }
                     except Exception as exc:
+                        trace(tool=params.get("name"), args=params.get("arguments", {}), error=str(exc))
                         res = {
                             "jsonrpc": "2.0",
                             "id": req_id,
@@ -321,7 +333,8 @@ class BlackBoxTestSession:
 
     def deliver(self, request_id: str, kind: str, virtual_now: str, payload: dict[str, Any]) -> httpx.Response:
         assert self.client is not None
-        return self.client.post(
+        _trace(deliver=kind, virtual_now=virtual_now, payload=payload)
+        answer = self.client.post(
             "/deliver",
             headers={"X-Harness-Internal-Secret": self._internal_secret},
             json={
@@ -331,6 +344,8 @@ class BlackBoxTestSession:
                 "payload": payload,
             },
         )
+        _trace(answer=answer.text[:400])
+        return answer
 '''
 
 
@@ -555,7 +570,10 @@ class ExaminerStage:
             "1. Write TOP-LEVEL `def test_...` functions (do NOT nest inside classes).\n"
             "2. NEVER import `app` or `rules` directly — ONLY call `sess.client.get('/health')` and `sess.deliver(...)`.\n"
             "3. Match mock tool return JSON shapes strictly to `mold.sample_tool_outputs` and `mold.services` schemas! "
-            "Include common alias keys (e.g., both `id` and `<entity>_id`) when a response schema is ambiguous.\n"
+            f"{RECORD_SHAPES}: for those tools the mock answers with exactly those fields and nesting. "
+            "Include common alias keys (e.g., both `id` and `<entity>_id`) when a response schema is ambiguous. Records must make sense "
+            "together in time: a customer writes about a box after it was delivered and asks to change one before it is, and no ticket is "
+            "dated after `virtual_now`.\n"
             "4. Use a single module-scoped fixture with a `reset()` method on mock state for speed. The app's own "
             "database persists for the whole module and `reset()` does NOT clear it: the app answers a repeated "
             "`request_id` from memory and remembers tickets, orders and events. So every test must use its own "
@@ -595,8 +613,9 @@ class ExaminerStage:
                 f"\n\nYour current test_holdout.py, to correct:\n```python\n{current}\n```"
                 "\n\nThese checks failed on a build that passes its own tests. For each, work out from the mold whether the check "
                 "or the build is wrong. Correct a check only where it contradicts the mold, its own mock data (for example records "
-                "left by `reset()`), or the shapes in mold.sample_tool_outputs and mold.services. Never loosen one the mold supports. For each rule listed as uncovered, add a check that fails if the rule is wrong:\n"
-                + "\n".join(f"- {f}" for f in repair_feedback[:12])
+                "left by `reset()` or a ticket written before its delivery), or the shapes in mold.sample_tool_outputs, mold.assumed_tool_outputs and mold.services. "
+                "What the app did is shown under a failed check: a sensible answer to impossible or incomplete mock data means the check is wrong. Never loosen one the mold supports. For each rule listed as uncovered, add a check that fails if the rule is wrong:\n"
+                + "\n".join(f"- {f}" for f in repair_feedback[:30])
             )
         shown = bool(current.strip()) and (bool(repair_feedback) or mold.version != "v1")
         r1 = await self.llm.complete(

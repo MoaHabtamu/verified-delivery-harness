@@ -28,7 +28,7 @@ from typing import Any
 from delivery_harness.config import HarnessConfig
 from delivery_harness.ledger import LedgerStore
 from delivery_harness.llm import EDIT_ANSWER, MeteredLLMClient, apply_edits, code_tokens, extract_python_code, is_edit_answer
-from delivery_harness.models import CONTRACT_EVENT_SCHEMAS, DELIVERY_STATUSES, TICKET_SHAPE, LedgerEntry, ProductMold, SubmitOrderRequest
+from delivery_harness.models import CONTRACT_EVENT_SCHEMAS, DELIVERY_STATUSES, RECORD_SHAPES, TICKET_SHAPE, LedgerEntry, ProductMold, SubmitOrderRequest
 from delivery_harness.product_template.runtime_lib import person_status
 from delivery_harness.repo_manager import RepoManager
 
@@ -744,7 +744,11 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
             f"STATUS the handler returns: {DELIVERY_STATUSES}.\n"
             "MONEY UNITS: read each tool's amount unit from its schema and sample outputs (an integer `amount` is normally "
             "CENTS). Convert at the tool boundary, and compare an approval's amount in the unit you requested it in.\n"
-            "TOOL RESULTS: `call_tool` returns the service's own answer, as in `mold.sample_tool_outputs`. A refusal raises "
+            "TOOL RESULTS: `call_tool` returns the service's own answer. "
+            f"{RECORD_SHAPES}. A service may name a field of an assumed answer a little differently: read such a field through one small "
+            "helper that also accepts the obvious other names. Decide from the fields these answers show and the ticket's text. Never make "
+            "a step depend on a field that appears in neither (an invented `verified`, `locked` or history flag): a missing field like "
+            "that is not a reason to refuse, ask or hand over. Only a fact a rule needs and no record or text gives is. A refusal raises "
             "RuntimeError with the service's error code in its text (for example `out_of_stock` or `order_unknown`): catch only "
             "the codes you have a rule for, and let the rest propagate, because outages are retried by the runtime.\n"
             "DELIVERIES usually carry ids only, such as `ticket_id` and `order_id`: fetch the record with the matching read tool. "

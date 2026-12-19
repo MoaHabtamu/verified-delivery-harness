@@ -126,6 +126,11 @@ TICKET_SHAPE = (
     "top-level `text`, and `ticket.text` is usually empty. Follow `mold.sample_tool_outputs` where it shows the record"
 )
 
+RECORD_SHAPES = (
+    "`mold.sample_tool_outputs` holds real answers. `mold.assumed_tool_outputs` holds our own reading of the tool descriptions "
+    "for the read tools nobody could show a real answer of; the builder and the checks both use it"
+)
+
 DELIVERY_STATUSES = (
     "`handled`: the work is done (a refusal or a question to the customer included). `deferred`: accepted and still waiting, "
     "for example a ticket whose refund waits for an approval. `rejected`: the delivery itself is not valid"
@@ -237,6 +242,8 @@ class ProductMold(BaseModel):
     delivery_kinds: list[str] = Field(default_factory=list)
     payload_schemas: dict[str, Any] = Field(default_factory=dict)
     sample_tool_outputs: dict[str, Any] = Field(default_factory=dict)
+    # Read tools with no real answer seen: the answer their description implies. Not evidence of what the service sends.
+    assumed_tool_outputs: dict[str, Any] = Field(default_factory=dict)
     rules: list[MoldRule] = Field(default_factory=list)
     decisions: list[MoldDecision] = Field(default_factory=list)
     services: list[ServiceToolSpec] = Field(default_factory=list)

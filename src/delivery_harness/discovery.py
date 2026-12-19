@@ -199,7 +199,7 @@ def _approval_figures(text: str) -> list[str]:
     ]
 
 
-ROUND2_RESERVE = 20  # of the 55 questions, kept for the model-led rounds
+ROUND2_RESERVE = 38  # of the 55 questions, kept for the model-led rounds
 
 
 def _baseline_questions_for_persona(persona: dict[str, str], is_change: bool, change_text: str = "") -> list[str]:
@@ -313,6 +313,15 @@ def _with_contract_kinds(data: dict[str, Any], tools: set[str]) -> dict[str, Any
 
 def _is_returns_desk(client_name: str, service_tools: list[ServiceToolSpec]) -> bool:
     return "halden" in client_name.lower() and any(t.name == "helpdesk_customer_returns" for t in service_tools)
+
+
+def _shows_record(sample: Any) -> bool:
+    """Whether a tool's sample answer shows any data, rather than an empty result."""
+    if isinstance(sample, dict):
+        return any(_shows_record(v) for v in sample.values())
+    if isinstance(sample, list):
+        return any(_shows_record(v) for v in sample)
+    return sample not in (None, "")
 
 
 def _without_catalogue(view: Any) -> Any:
@@ -624,6 +633,8 @@ class DiscoveryStage:
 
                 def _queue_for(persona: dict[str, str]) -> list[str]:
                     base_qs = _baseline_questions_for_persona(persona, is_change=is_change, change_text=order.request_text)
+                    if self.llm.is_available() and not is_change:
+                        base_qs = base_qs[:1]  # it brings out the topics a person offers; a model then asks about each one by name
                     if not is_change and _is_returns_desk(order.client_name, service_tools):
                         words = f"{persona['name']} {persona['id']}".lower().translate(str.maketrans("áéíóú", "aeiou"))
                         known = next((k for k in re.findall(r"[a-z]+", words) if k in RETURNS_DESK_QUESTIONS), None)
@@ -707,8 +718,9 @@ class DiscoveryStage:
 
                 # Round 2 (adaptive LLM follow-up): uncover hidden rules, payloads, schedules, edge cases
                 # Allow 1 follow-up round on change orders and up to 4 rounds on new_product orders.
+                planned_any = False
                 if self.llm.is_available() and personas and len(turns) < max_q:
-                    max_followup_rounds = 1 if is_change else 4
+                    max_followup_rounds = 1 if is_change else 5
                     for _round in range(max_followup_rounds):
                         remaining = max_q - len(turns)
                         if remaining <= 0:
@@ -716,16 +728,22 @@ class DiscoveryStage:
                         plan_prompt = (
                             "You are a principal product analyst conducting discovery for a software delivery harness.\n"
                             "Review the client request, world view, resources, available service tools, personas, and Q&A so far.\n"
-                            "Identify ANY unstated rules, formulas, boundary conditions, exact delivery kinds & JSON payload fields "
-                            "(including scheduled jobs `schedule.*`, non-customer events, approvals, webhook duplicates), "
-                            "exact tool response fields, error handling, escalation rules, or reply formats that are still unclear.\n"
+                            "Identify ANY unstated rules, formulas, boundary conditions, scheduled jobs, approvals, exceptions, escalation "
+                            "rules or ways of writing to customers that are still unclear. These are business people: never ask them about JSON, "
+                            "payloads, webhooks, field names, ids or what a tool returns. The delivery contract and the tools settle those.\n"
                             f"Return JSON: {{\"done\": bool, \"questions\": [{{\"persona_id\": str, \"question\": str}}]}} "
-                            f"with at most {min(remaining, 8)} questions. "
-                            "Each question must be one short sentence about ONE topic: these people answer a single topic per "
-                            "question, and a compound question loses the rest. An answer that dodged or was about something else means that "
-                            "person does not know or did not recognise the question: put it in other everyday words to a DIFFERENT person, "
-                            "until each has been tried. Every rule that pays, credits or charges needs its exact amount or formula: ask for "
-                            "any that is missing before anything else, and do not set done while one is. "
+                            f"with at most {min(remaining, 12)} questions. "
+                            "Each question must be one short sentence about ONE topic, naming it in the plain words the client uses: these "
+                            "people recognise a topic by its words, answer a single topic per question, and a compound question loses the rest. "
+                            "Cover breadth first. Every topic needs one question before any topic gets a second: each kind of request in "
+                            "request_text; each thing a service tool can do or flag (its name and description show them, such as a gift card, "
+                            "an allergen, a merge, a report); each scheduled job; each topic a person offered; each person's own role and what "
+                            "they approve, from what amount and in which channel; special groups of customers; the same request sent twice; "
+                            "how to write to customers. Ask the person whose role fits the topic best. An answer that dodged or was about "
+                            "something else means that person does not know it or did not recognise the words: ask ONE other person in other "
+                            "words, then leave the topic. An answer you have already had, word for word, is all that person has on it. "
+                            "For a rule that pays, credits or charges, ask its amount or formula once if the answer lacks it, and the limit "
+                            "above which a person must approve once of whoever approves money. "
                             "Set done=true when all personas' knowledge has been thoroughly uncovered."
                         )
                         user_ctx = json.dumps(
@@ -800,11 +818,19 @@ class DiscoveryStage:
                             await asyncio.gather(*(_ask_planned(persona_map[pid], qs) for pid, qs in planned.items()))
                             if not answered:
                                 break
+                            planned_any = True
                         except (BudgetExceededError, KillSwitchTriggeredError):
                             raise
                         except Exception as plan_exc:
                             # A cut-off or unreadable answer costs this round, not the ones after it.
                             logging.getLogger(__name__).warning("a follow-up round of discovery failed: %s", str(plan_exc)[:200])
+
+                if self.llm.is_available() and not is_change and not planned_any:
+                    # No model-led round worked: ask the standard questions the model would have replaced.
+                    for persona in personas:
+                        for q in _baseline_questions_for_persona(persona, is_change=False)[1:]:
+                            if len(turns) < max_q:
+                                await _ask_from_queue(persona, q, [])
 
                 # Persist conversation log (JSON + Markdown, preserving any prior retry turns)
                 _persist_conversation()
@@ -922,8 +948,17 @@ class DiscoveryStage:
             "5. If this is a `change` order, start from previous_mold, update all changed rules/limits, "
             "list any explicitly removed/deleted prior rule IDs in `retired_rules`, and list exact diffs in `change_notes`. "
             "An earlier rule or decision you leave out stays in force; to replace a decision, return it again under the same `topic`.\n"
+            "6. `assumed_tool_outputs`: for every read tool (get, find, search) with no entry in sample_tool_outputs, or one that shows no record, one example answer built "
+            "from its description: every field the description names, under the plainest name for it, and amounts in the unit it gives. Add a "
+            "field the description does not name only where a rule cannot be applied without it (such as the price of one item, inside the list of "
+            "items it belongs to). The builder and the checks will both rely on it, so keep the records consistent with each other, in ids and in time. "
+            "The answers of `helpdesk_get_ticket` have the shape {ticket_id, ticket: {...}, text, replies, merged_into}.\n"
+            "7. A rule must be one the app can carry out with these tools and records. Where a fact cannot be known from them, say in the rule what "
+            "the app does instead. Keep a rule to what was said and its limits: each condition nobody asked for is a customer refused for nothing. "
+            "So add no proof, review, confirmation or hand-over step that no person, page or tool description calls for, and where you must "
+            "choose, choose what gets the ordinary request done.\n"
             "Return ONLY a JSON object with keys: summary, success_criteria, delivery_kinds, payload_schemas, "
-            "rules, decisions, approval_limit_usd (numeric or null), approval_channel, reply_signature, change_notes, retired_rules."
+            "assumed_tool_outputs, rules, decisions, approval_limit_usd (numeric or null), approval_channel, reply_signature, change_notes, retired_rules."
         )
         user = json.dumps(
             {
@@ -950,7 +985,7 @@ class DiscoveryStage:
         data: dict[str, Any] | None = None
         last_err: Exception | None = None
 
-        max_out_tokens = 6144
+        max_out_tokens = 9000
         for attempt in range(2):
             prompt_user = user if attempt == 0 else (user + f"\n\nPrevious JSON parse/validation error: {last_err}. Return strictly valid JSON.")
             resp = await self.llm.complete(
@@ -1546,12 +1581,15 @@ class DiscoveryStage:
                 ]
             )
         )
+        assumed = {**(previous_mold.assumed_tool_outputs if previous_mold else {}), **(data.get("assumed_tool_outputs") if isinstance(data.get("assumed_tool_outputs"), dict) else {})}
         mold = ProductMold(
             product_id=product_id,
             version=version,
             client_name=order.client_name,
             order_id=order.order_id,
             run_id=order.run_id,
+            # A real answer, once seen, replaces the assumed one; an empty search result shows no record.
+            assumed_tool_outputs={k: v for k, v in assumed.items() if k in {t.name for t in service_tools} and not _shows_record(sample_outputs.get(k))},
             summary=str(data.get("summary") or order.request_text[:300]),
             success_criteria=_texts(data.get("success_criteria")),
             delivery_kinds=raw_kinds,

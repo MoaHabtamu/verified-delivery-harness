@@ -2699,7 +2699,7 @@ async def test_blind_r9_probes_all_closed(tmp_path: Path, monkeypatch: pytest.Mo
     finally:
         await wc_ro9.aclose()
 
-    # 6. Opus Smaller Finding #2: _synthesize_mold_llm bumps max_tokens from 6144 -> 12288 on length truncation!
+    # 6. Opus Smaller Finding #2: _synthesize_mold_llm bumps max_tokens from 9000 -> 12288 on length truncation!
     seen_max_tokens: list[int] = []
 
     class TruncMoldLLM:
@@ -2723,7 +2723,7 @@ async def test_blind_r9_probes_all_closed(tmp_path: Path, monkeypatch: pytest.Mo
         view_data={}, resources_text={}, sample_outputs={}, service_tools=[],
         turns=[], previous_mold=None, conv_rel="conversations/p-tr.json",
     )
-    assert seen_max_tokens == [6144, 12288] and m_tr.summary == "Complete"
+    assert seen_max_tokens == [9000, 12288] and m_tr.summary == "Complete"
 
 
 @pytest.mark.asyncio
@@ -2955,7 +2955,7 @@ async def test_blind_r10_probes_all_closed(tmp_path: Path, monkeypatch: pytest.M
     conv_file = cfg.conversations_dir / "bud-co-ord-b10.json"
     assert conv_file.exists()
     saved_conv = json.loads(conv_file.read_text(encoding="utf-8"))
-    assert len(saved_conv["turns"]) >= 3
+    assert len(saved_conv["turns"]) >= 1  # with a model, only the opening question comes before its rounds
 
     # 4. Sol #4: Degraded safe fallback deduplicates handoffs across NEW request_ids for the same ticket_id!
     fb_mold = ProductMold(

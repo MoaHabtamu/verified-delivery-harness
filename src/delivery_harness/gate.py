@@ -414,6 +414,80 @@ def app_errors(path: Path) -> list[str]:
     return [f"Your app failed on {what}, {n} time(s)" for what, n in seen.most_common(8)]
 
 
+def _trace_rows(path: Path) -> dict[str, list[dict[str, Any]]]:
+    """What the app was given and did, for each check (by its full name, parameters included)."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            row = json.loads(line)
+            out.setdefault(str(row["test"]).split("::", 1)[-1], []).append(row)
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def trace_for_examiner(rows: list[dict[str, Any]]) -> str:
+    """One check's deliveries, calls and answers, shortened."""
+    parts = []
+    for r in rows[:30]:
+        if "deliver" in r:
+            parts.append(f"deliver {r['deliver']} at {r.get('virtual_now')} {json.dumps(r.get('payload'))[:160]}")
+        elif "answer" in r:
+            parts.append(f"app answered {str(r['answer'])[:160]}")
+        else:
+            got = f"error {r['error']}" if "error" in r else json.dumps(r.get("result"))
+            parts.append(f"{r.get('tool')}({json.dumps(r.get('args'))[:200]}) -> {str(got)[:420]}")
+    return "; ".join(parts)[:2600]
+
+
+def _fields(value: Any, depth: int = 0) -> Any:
+    """The field names of a record, without its values."""
+    if isinstance(value, dict) and depth < 4:
+        return {k: _fields(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, list) and value and depth < 4:
+        return [_fields(value[0], depth + 1)]
+    return type(value).__name__
+
+
+def app_behaviour(rows_by_test: dict[str, list[dict[str, Any]]], failed: list[str]) -> list[str]:
+    """For the builder: what its own app did in the checks that failed, and which fields the records it read have.
+
+    Only the app's own calls and words are shown, never a check, what it expected or a customer's text. Long numbers are
+    masked as in `app_errors`.
+    """
+    seen: Counter[str] = Counter()
+    shapes: dict[str, str] = {}
+    for test in failed:
+        calls: list[str] = []
+        kind = ""
+        for r in rows_by_test.get(test, []):
+            if "deliver" in r:
+                kind, calls = str(r["deliver"]), []
+            elif "answer" in r:
+                try:
+                    status = json.loads(r["answer"]).get("status")
+                except (ValueError, AttributeError):
+                    status = "an error"
+                seen[f"`{kind}`: it called {', then '.join(calls) or 'nothing'} and answered `{status}`"] += 1
+            else:
+                name, args = str(r.get("tool")), r.get("args") or {}
+                words = next((str(args[k]) for k in ("text", "message", "note") if args.get(k)), "")
+                calls.append(name + (" refused: " + str(r["error"])[:80] if "error" in r else "") + (f' ("{words[:170]}")' if words else ""))
+                if "result" in r and re.search(r"get|find|search|lookup", name):
+                    shapes.setdefault(name, json.dumps(_fields(r["result"]))[:700])
+    merged: Counter[str] = Counter()
+    for what, n in seen.items():
+        merged[re.sub(r"[0-9]{3,}", "N", re.sub(r"\b[A-Za-z]+-\w*\d\w*\b", "ID", " ".join(what.split())))] += n  # the checks' ids
+    said = [f"In checks that failed, on {what} ({n} time(s))" for what, n in merged.most_common(10)]
+    if said:
+        said += [f"Fields of the `{name}` answer in the checks: {shape}" for name, shape in shapes.items()]
+    return said
+
+
 class ReleaseGate:
     """Runs process-isolated holdout checks, verified coverage, pass^k repeats, and AST mutation testing."""
 
@@ -447,6 +521,7 @@ class ReleaseGate:
             junit_path = Path(jf.name)
         cmd.append(f"--junitxml={junit_path}")
         self._app_errors_path = junit_path.with_suffix(".errors")
+        trace_path = junit_path.with_suffix(".trace")
 
         stage_parent = sandbox_staging_parent(self.config.state_dir / "sandbox_staging")
         env = minimal_subprocess_env(
@@ -455,6 +530,7 @@ class ReleaseGate:
                 "PYTHONPATH": str(checks_dir.resolve()),
                 "HARNESS_SANDBOX_STAGING_DIR": str(stage_parent),
                 "HARNESS_APP_ERRORS": str(self._app_errors_path),
+                "HARNESS_APP_TRACE": str(trace_path),
                 "HARNESS_SAME_ACCOUNT": "" if drop_to_nobody_kwargs() else "1",
             }
         )
@@ -472,6 +548,9 @@ class ReleaseGate:
             junit_path.unlink(missing_ok=True)
             return False, 0, 1, [], [], ["Holdout pytest timed out after 120s"], True
 
+        traces = _trace_rows(trace_path)
+        trace_path.unlink(missing_ok=True)
+        self._failed_cases: list[str] = []
         passed_names: list[str] = []
         passed_nodes: list[str] = []
         skipped_nodes: list[str] = []
@@ -510,7 +589,9 @@ class ReleaseGate:
                                 had_infra_error = True
                             else:
                                 failed_names.append(fn_name)
-                                self._failed_detail.append(f"{fn_name}: {fail_msg.strip()[:900]}")
+                                self._failed_cases.append(tc_name)
+                                did = trace_for_examiner(traces.get(tc_name, []))
+                                self._failed_detail.append(f"{fn_name}: {fail_msg.strip()[:700]}" + (f"\n  What happened: {did}" if did else ""))
                         elif skip_el is not None:
                             stype = str(skip_el.attrib.get("type") or "").lower()
                             if "xfail" in stype:
@@ -592,6 +673,7 @@ class ReleaseGate:
                 f"{len(non_passing_nodes)} holdout test case(s) skipped or xfailed/xpassed"
             )
 
+        self._app_behaviour = app_behaviour(traces, self._failed_cases)
         ok = (
             proc.returncode == 0
             and len(passed_names) > 0
@@ -679,7 +761,7 @@ class ReleaseGate:
             )
             self.examiner_detail = list(self._failed_detail)
             if not ok_main:
-                diags = [*diags, *app_errors(self._app_errors_path)]
+                diags = [*diags, *app_errors(self._app_errors_path), *self._app_behaviour]
             baseline_passed_nodes = list(getattr(self, "_last_passed_nodes", []))
             baseline_non_passing_nodes = list(getattr(self, "_last_non_passing_nodes", []))
             passed_set = set(passed_names)
