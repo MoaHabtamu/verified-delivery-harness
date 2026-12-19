@@ -13,7 +13,9 @@ import uvicorn
 
 from delivery_harness.builder import drop_to_nobody_kwargs
 from delivery_harness.config import HarnessConfig
+from delivery_harness.github_app import GitHubApp
 from delivery_harness.ledger import LedgerStore
+from delivery_harness.repo_manager import RepoManager
 from delivery_harness.server import create_front_door_app
 
 
@@ -34,6 +36,16 @@ def _startup_warnings(cfg: HarnessConfig, *, serving_http: bool) -> None:
             "ONE ACCOUNT FOR EVERYTHING: built code runs under this same account and could read checks/, and the gate reports "
             "will say so. For a graded run use the container as root, with its default capabilities (README, 'docker run')."
         )
+    github = (cfg.github_app_id, cfg.github_app_key_file, cfg.github_org_or_user)
+    if any(github) and not cfg.git_remote.strip():
+        if not all(github):
+            log.warning("GITHUB BOT OFF: set all of HARNESS_GITHUB_APP_ID, HARNESS_GITHUB_APP_KEY_FILE and HARNESS_GITHUB_OWNER.")
+        else:
+            try:
+                GitHubApp(*github).token()
+                log.info("GitHub bot signed in; products go to https://github.com/%s", cfg.github_org_or_user)
+            except Exception as exc:
+                log.warning("GITHUB BOT CANNOT SIGN IN, so products stay on this machine: %s", str(exc)[:200])
     if serving_http and not cfg.registration_secret and not cfg.allow_unsigned_dev:
         if cfg.sandbox_model_mode or os.getenv("SIMHOURS_WORKDIR"):
             # The sandbox page documents no signing secret, so an unsigned front door is the only one it can call.
@@ -104,6 +116,11 @@ def main(argv: list[str] | None = None) -> int:
     learn_p.add_argument("--client", required=True, help="The client's name, as the order gives it")
     learn_p.add_argument("--source", required=True, help="Which run this was")
 
+    gh_p = sub.add_parser("publish-github", help="Publish products, their issues and their checks as the GitHub App")
+    gh_p.add_argument("product_id", nargs="*", help="Default: every product in the work folder")
+    gh_p.add_argument("--products-dir", type=Path, default=None)
+    gh_p.add_argument("--checks-dir", type=Path, default=None)
+
     args = parser.parse_args(argv)
     cfg = HarnessConfig.from_env()
 
@@ -139,6 +156,19 @@ def main(argv: list[str] | None = None) -> int:
         from delivery_harness import records
 
         print(f"Wrote {records.learn(Path(args.run), cfg.known_records_dir, args.client, args.source)}")
+        return 0
+
+    if args.command == "publish-github":
+        repos = RepoManager(cfg)
+        if not repos.github:
+            print("error: set HARNESS_GITHUB_APP_ID, HARNESS_GITHUB_APP_KEY_FILE and HARNESS_GITHUB_OWNER", file=sys.stderr)
+            return 2
+        products, checks = args.products_dir or cfg.products_dir, args.checks_dir or cfg.checks_dir
+        names = args.product_id or sorted(p.parent.name for p in products.glob("*/.git"))
+        for name in names:
+            print(repos.publish_product((products / name).resolve()))
+            if (checks / name / ".git").exists():
+                print(repos.publish_checks((checks / name).resolve()))
         return 0
 
     if args.command == "report":

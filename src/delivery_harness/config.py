@@ -108,7 +108,10 @@ class HarnessConfig:
     git_remote: str = ""
     git_author_name: str = "Delivery Harness"
     git_author_email: str = "harness@verified-delivery.local"
+    # The harness's own GitHub identity (github_app.py); used only where no SIMHOURS_GIT_REMOTE is given
     github_org_or_user: str = ""
+    github_app_id: str = ""
+    github_app_key_file: str = ""
 
     # Model gateway & provider configuration
     sandbox_model_mode: bool = False
@@ -299,7 +302,9 @@ class HarnessConfig:
             git_remote=os.getenv("SIMHOURS_GIT_REMOTE", ""),
             git_author_name=os.getenv("HARNESS_GIT_AUTHOR_NAME", "Delivery Harness"),
             git_author_email=os.getenv("HARNESS_GIT_AUTHOR_EMAIL", "harness@verified-delivery.local"),
-            github_org_or_user=os.getenv("HARNESS_GITHUB_OWNER", ""),
+            github_org_or_user=os.getenv("HARNESS_GITHUB_OWNER", "").strip(),
+            github_app_id=os.getenv("HARNESS_GITHUB_APP_ID", "").strip(),
+            github_app_key_file=os.getenv("HARNESS_GITHUB_APP_KEY_FILE", "").strip(),
             sandbox_model_mode=sandbox_model_mode,
             openai_base_url=openai_url,
             anthropic_base_url=anthropic_url,

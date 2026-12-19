@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from delivery_harness.config import HarnessConfig
+from delivery_harness.github_app import GitHubApp
 from delivery_harness.models import utc_now_iso
 
 
@@ -53,6 +54,7 @@ class IssueRecord:
 
 PUSH_CALL_S = 45.0  # one git call to the remote
 PUSH_LIMIT_S = 120.0  # all tries of one release, so a slow remote cannot use up the shift
+GITHUB_LIMIT_S = 30.0  # the same for GitHub, which a release does not depend on
 
 
 class RepoManager:
@@ -60,6 +62,15 @@ class RepoManager:
 
     def __init__(self, config: HarnessConfig) -> None:
         self.config = config
+        self.github: GitHubApp | None = None
+        if config.github_app_id and config.github_app_key_file and config.github_org_or_user and not config.git_remote.strip():
+            self.github = GitHubApp(config.github_app_id, config.github_app_key_file, config.github_org_or_user)
+
+    def _remote_url(self, repo_name: str) -> str:
+        """Where this repository is pushed: the sandbox's remote, its own GitHub repository, or nowhere ("")."""
+        if self.config.git_remote.strip():
+            return self.config.git_remote.strip()
+        return f"{self.github.url(repo_name)}.git" if self.github else ""
 
     def _git(
         self,
@@ -69,6 +80,8 @@ class RepoManager:
         timeout: float = 120.0,
     ) -> subprocess.CompletedProcess[str]:
         git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        if self.github and any(a.startswith(self.github.url("")) for a in args):
+            git_env.update(self.github.git_env())
         return subprocess.run(
             ["git", *args],
             cwd=str(repo_dir),
@@ -154,7 +167,36 @@ class RepoManager:
             json.dumps(issue.__dict__, indent=2) + "\n", encoding="utf-8"
         )
         self._write_issues_index(issues_dir)
+        self._sync_github_issues(repo_dir)
         return issue
+
+    def github_issues(self, repo_dir: Path) -> list[dict]:
+        """This product's issues as the harness has them, with the release that closed each one."""
+        closed: dict[str, dict] = {}
+        log_file = self.config.ledger_dir / "issues.jsonl"
+        for line in log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []:
+            record = json.loads(line) if line.strip() else {}
+            if record.get("product_repo") == repo_dir.name:
+                closed[record["issue_id"]] = record
+        issues = []
+        for f in sorted((repo_dir / ".harness" / "issues").glob("ISSUE-*.json")):
+            issue = json.loads(f.read_text(encoding="utf-8"))
+            release = closed.get(issue["issue_id"], {})
+            issues.append({**issue, "released_commit": release.get("commit_sha"), "released_at": release.get("closed_at")})
+        return issues
+
+    def _github_about(self, product_id: str) -> str:
+        return f"{product_id}: built, checked and released by {self.config.name}"
+
+    def _sync_github_issues(self, repo_dir: Path) -> None:
+        """In the background; read now, because a rejected change is reset out of the working tree."""
+        if self.github:
+            try:
+                issues = self.github_issues(repo_dir)
+            except (OSError, ValueError, KeyError) as exc:
+                logging.getLogger(__name__).warning("GitHub issues not synced: %s", exc)
+                return
+            self.github.later(self.github.sync_issues, repo_dir.name, self._github_about(repo_dir.name), issues)
 
     def mark_issue_implemented(self, repo_dir: Path, issue_id: str) -> None:
         path = repo_dir / ".harness" / "issues" / f"ISSUE-{issue_id}.json"
@@ -178,6 +220,7 @@ class RepoManager:
         }
         with closure_log.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record) + "\n")
+        self._sync_github_issues(repo_dir)
 
     def _write_issues_index(self, issues_dir: Path) -> None:
         rows = [
@@ -266,8 +309,8 @@ class RepoManager:
         if release_tag:
             self._git(repo_dir, "tag", "-d", release_tag, check=False)
 
-        if restore_remote and self.config.git_remote.strip():
-            remote_url = self.config.git_remote.strip()
+        remote_url = self._remote_url(repo_dir.name)
+        if restore_remote and remote_url:
             # Inspect remote heads using the in-memory remote_url (NEVER persisted with credentials in .git/config)
             ls_heads = self._git(repo_dir, "ls-remote", "--heads", remote_url, check=False)
             if ls_heads.returncode != 0:
@@ -397,6 +440,8 @@ class RepoManager:
         """
         remote_url = self.config.git_remote.strip()
         pushed: list[str] = []
+        if self.github:
+            return [self.publish_checks(repo.parent) for repo in sorted(self.config.checks_dir.glob("*/.git"))]
         for repo in sorted(self.config.checks_dir.glob("*/.git")) if remote_url else []:
             branch = f"checks/{repo.parent.name}"
             res = self._git(repo.parent, "push", "-f", remote_url, f"HEAD:refs/heads/{branch}", check=False)
@@ -405,13 +450,51 @@ class RepoManager:
             pushed.append(branch)
         return pushed
 
+    def publish_checks(self, repo_dir: Path) -> str:
+        """Push one checks repository to its own GitHub repository, `<product_id>-checks`."""
+        assert self.github is not None
+        name = f"{repo_dir.name}-checks"
+        url = self.github.ensure_repo(name, f"The examiner's checks for {repo_dir.name}, kept apart from the product")
+        self._publish(repo_dir, f"{url}.git")
+        return url
+
+    def publish_product(self, repo_dir: Path) -> str:
+        """Bring a product's GitHub repository up to date: issues first, then main and the release tags as they are."""
+        assert self.github is not None
+        self.github.sync_issues(repo_dir.name, self._github_about(repo_dir.name), self.github_issues(repo_dir))
+        url = self.github.url(repo_dir.name)
+        self._publish(repo_dir, f"{url}.git", "--tags")
+        return url
+
+    def _publish(self, repo_dir: Path, remote_url: str, *flags: str) -> None:
+        res = self._git(repo_dir, "push", *flags, remote_url, "HEAD:refs/heads/main", check=False, timeout=PUSH_LIMIT_S)
+        if res.returncode != 0:
+            raise RuntimeError(f"Push to {remote_url} failed: {redact_secrets_in_text(res.stderr.strip())}")
+
     def push_to_remote(self, repo_dir: Path, product_id: str, version: str, commit_sha: str) -> str:
-        """Push product repo to SIMHOURS_GIT_REMOTE and verify commit_sha is present on the remote.
+        """Push a release. The sandbox's remote is required; GitHub is not, so a failure there only leaves the link out."""
+        if not self.github:
+            return self._push_release(repo_dir, self.config.git_remote.strip(), product_id, version, commit_sha, PUSH_LIMIT_S)
+        try:
+            made = self.github.later(self.github.ensure_repo, product_id, self._github_about(product_id))
+            made.result(timeout=GITHUB_LIMIT_S / 2)
+            return self._push_release(
+                repo_dir, self._remote_url(product_id), product_id, version, commit_sha, GITHUB_LIMIT_S
+            ).removesuffix(".git")
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "%s@%s is not on GitHub yet (`delivery-harness publish-github` retries): %s", product_id, version, str(exc)[:300]
+            )
+            return f"file://{repo_dir}"
+
+    def _push_release(
+        self, repo_dir: Path, remote_url: str, product_id: str, version: str, commit_sha: str, limit_s: float
+    ) -> str:
+        """Push product repo to its remote and verify commit_sha is present there.
 
         Stores ONLY the redacted URL in `.git/config` (`origin`) with mode `0o600` so embedded
         credentials are never written to disk; passes the live URL directly to git push/ls-remote.
         """
-        remote_url = self.config.git_remote.strip()
         if not remote_url:
             return f"file://{repo_dir}"
 
@@ -435,12 +518,12 @@ class RepoManager:
             self._last_pushed_ref: dict[str, str] = {}
 
         last_err = ""
-        stop_at = time.monotonic() + PUSH_LIMIT_S
+        stop_at = time.monotonic() + limit_s
 
         def git(*args: str) -> subprocess.CompletedProcess[str]:
             left = stop_at - time.monotonic()
             if left <= 1.0:
-                raise subprocess.TimeoutExpired("git", PUSH_LIMIT_S)
+                raise subprocess.TimeoutExpired("git", limit_s)
             return self._git(repo_dir, *args, check=False, timeout=min(PUSH_CALL_S, left))
 
         for push_attempt in range(3):

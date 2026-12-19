@@ -90,6 +90,22 @@ In the sandbox (any `SIMHOURS_MODEL_*` or `SIMHOURS_WORKDIR` set) with no signin
 
 Outside the container, or in one started with `--user` or `--cap-drop ALL`, the harness warns at start-up that built code shares its account, and the gate reports say `same account`.
 
+## Publishing Products as a GitHub App
+
+With these three settings, and no `SIMHOURS_GIT_REMOTE`, the harness creates one public repository per product as a GitHub App, opens and closes its issues, and pushes each release:
+
+```
+HARNESS_GITHUB_APP_ID=<App ID>
+HARNESS_GITHUB_OWNER=<organisation>
+HARNESS_GITHUB_APP_KEY_FILE=/run/github-app.pem
+```
+
+- The App needs Administration, Contents and Issues (read and write) and must be installed on an organisation: an App cannot create repositories in a personal account.
+- In the container, mount the key read-only with mode `600` (`-v /path/to/key.pem:/run/github-app.pem:ro`), so that built code, which runs under other accounts, cannot read it.
+- The log says at startup whether the App could sign in. A release does not wait on GitHub for more than about 45 seconds, and a failure only leaves out its link.
+- Checks are pushed to `<product_id>-checks` at shutdown. Give it time (`docker stop -t 90`).
+- `delivery-harness publish-github [product_id ...]` publishes whatever is missing. Running it again changes nothing.
+
 ## Registered Harnesses and Models
 
 Configured in `src/delivery_harness/config.py` (overridable via `HARNESS_*` env vars):
