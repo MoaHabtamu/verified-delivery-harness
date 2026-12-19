@@ -1,0 +1,14 @@
+     0.0s queued: queued
+     1.0s discovering: discover
+   130.5s building: analyse
+   152.5s building: examine
+   581.9s building: implement (attempt 1)
+   817.2s testing: evaluate (attempt 1)
+   894.2s building: implement (attempt 2)
+  1216.6s testing: evaluate (attempt 2)
+  1310.7s building: implement (attempt 3)
+  1710.2s testing: evaluate (attempt 3)
+  1716.2s deploying: deploy
+  1717.2s live: live
+  FAIL the first build is live and not the fallback {'state': 'live', 'stage': 'live', 'note': 'larkspur-pantry-25b37e@v1 is live (82fe25e1d3)', 'release': 'v1'}
+0/1 checks passed, $4.8335

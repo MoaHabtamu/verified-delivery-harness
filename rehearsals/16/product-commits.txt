@@ -1,0 +1,6 @@
+54e32c1 implement: implement v2 (attempt 3)
+374e80d implement: implement v2 (attempt 2)
+58de21b implement: implement v2 (attempt 1)
+cc2b3b6 analyse: add mold and implementation plan for v2
+3418cb7 implement: saved build of an earlier rehearsal
+e8c4f63 analyse: add mold and implementation plan for v1

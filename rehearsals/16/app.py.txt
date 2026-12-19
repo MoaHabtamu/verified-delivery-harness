@@ -1,0 +1,640 @@
+import json
+import re
+from datetime import date, datetime
+
+import rules as r
+from extractor import extract_ticket, match_items, visible_text
+from runtime_lib import create_product_app, stable_idempotency_key as key
+
+VERSION = "v2"
+POLICY_CONFIG = r.POLICY_CONFIG
+CHANGES = POLICY_CONFIG["changes"]
+TOOLS = {"refund": "payments_refund", "credit": "payments_issue_credit",
+         "address": "orders_update_address",
+         **{k: f"subscription_{k}" for k in ("skip", "pause", "cancel", "swap")}}
+HANDOFF = "I've left this with our team to check. No change has been confirmed for this issue."
+QUESTIONS = {
+    "order": "Could you confirm which box order this is about?",
+    "subscription": "Could you send the subscription ID for this change?",
+    "item": "Could you confirm which item and how many were affected?",
+    "address": "Could you send the new delivery address?",
+    "timing": "Could you confirm which delivery date or week you mean?",
+    "pause": "How many weeks should we pause, or which week should deliveries resume?",
+    "swap": "Which meal would you like as the replacement?",
+    "reason": "Could you tell us what went wrong with your box?",
+}
+SAFETY = r.SAFETY
+RETRY = "Waiting to retry a lookup or entity settlement"
+
+def result(text, terminal=False, **extra):
+    return dict(text=QUESTIONS.get(text, text), terminal=terminal, **extra)
+
+def euros(n):
+    return f"€{n // 100}.{n % 100:02d}"
+
+def delivered(row):
+    return row.get("delivered") is True or row.get("status") in ("delivered", "received")
+
+def sent(row):
+    return delivered(row) or row.get("status") in ("sent", "shipped", "dispatched", "out_for_delivery")
+
+def stamp(row):
+    return r.instant(row.get("delivered_at"), row.get("tz"))
+
+def local_day(row):
+    at = stamp(row)
+    return at.astimezone(r.DUBLIN).date() if at else None
+
+def requested_date(raw, anchor):
+    raw = " ".join(re.sub(r"(?<=\d)(?:st|nd|rd|th)\b|\bof\s+|,", "", raw or "", flags=re.I).split())
+    if not raw:
+        return None
+    for value in (raw, raw + ("/" if "/" in raw else " ") + str(anchor.year)):
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y"):
+            try:
+                return datetime.strptime(value, fmt).date()
+            except ValueError:
+                continue
+    raise ValueError("Unclear date")
+
+
+class Desk:
+    def __init__(self, req, world, store, extractor):
+        self.req, self.world, self.store, self.extractor = req, world, store, extractor
+        self.now = r.instant(req.virtual_now, POLICY_CONFIG["timezone"])
+
+    def freeze(self, name, data):
+        claimed, existing = self.store.claim_pending_once(name, data)
+        return data if claimed else existing
+
+    async def read(self, tool, **args):
+        return await self.world.call_tool(tool, args)
+
+    async def write(self, tool, action, parts, args, approved=False):
+        idem = key(action, *parts)
+        intent = self.freeze(f"intent:{idem}", dict(args=args, approved=approved))
+        return await self.world.call_tool(tool, intent["args"], idempotency_key=idem,
+                                          approved_override=intent["approved"])
+
+    async def owned(self, target, customer, sub=False):
+        field = "subscription" if sub else "order"
+        try:
+            answer = await self.read("orders_get_subscription" if sub else "orders_get",
+                                     **{f"{field}_id": target})
+        except RuntimeError as exc:
+            if f"{field}_unknown" in str(exc):
+                return None
+            raise
+        row = answer.get(field)
+        return row if r.owned_target(customer, target, target, row) else None
+
+    async def candidates(self, customer, hint=None):
+        ids = set((await self.read("orders_search", customer=customer))["order_ids"])
+        if hint:
+            ids.add(hint)
+        for target in sorted(ids, key=lambda x: (x != hint, x)):
+            row = await self.owned(target, customer)
+            if row:
+                yield target, row
+
+    async def order(self, issue, ticket, hint, anchor):
+        named = issue.get("order_ids") or [ticket.get("order_id")]
+        explicit = set(filter(None, named))
+        customer = ticket["customer"]
+        if len(explicit) == 1:
+            target = next(iter(explicit))
+            return target, await self.owned(target, customer)
+        if explicit:
+            return None, None
+        anchor = anchor.astimezone(r.DUBLIN).date()
+        try:
+            day = requested_date(issue.get("requested_date") or issue.get("requested_date_text"), anchor)
+        except ValueError:
+            return None, None
+        week = issue.get("requested_week") or (r.iso_week(anchor + r.WEEK) if issue.get("next_week")
+                                               else r.iso_week(anchor) if issue.get("this_week") else None)
+        rows = {}
+        async for target, row in self.candidates(customer, hint):
+            at = local_day(row)
+            if ((not day or at == day) and (not week or at and r.iso_week(at) == week)
+                    and (not issue.get("weekday") or at and at.strftime("%a").lower() == issue["weekday"])):
+                rows[target] = row
+        target = r.resolve_order([], rows)
+        return target, rows.get(target)
+
+    async def change(self, job, row):
+        kind, issue, target = job["kind"], job["issue"], job["target"]
+        version = job.get("policy_version", "v1")
+        anchor = r.instant(job["anchor"]).astimezone(r.DUBLIN)
+        order_day = local_day(row) if kind == "address" else (
+            date.fromisoformat(job["order_day"]) if job.get("order_day") else None)
+        weekday = str(row.get("delivery_day") or "").strip().lower()[:3] if kind != "address" else None
+        weekday = weekday or (order_day.strftime("%a").lower() if order_day else None)
+        if kind == "cancel" and row.get("status") in ("cancelled", "canceled"):
+            return result(f"Subscription {target} is already cancelled.", True)
+        if kind == "swap":
+            meals = [m for m in row.get("meals") or [] if
+                     str(m.get("meal", m.get("name", ""))).casefold() == issue["meal"].casefold()]
+            meal = meals[0] if len(meals) == 1 else {}
+            outcome = r.swap_safety(row.get("allergens"), meal.get("allergens"), available=meal.get("available"))
+            if outcome != "eligible":
+                return {
+                    "allergen_conflict": result("I can't make that swap: the replacement contains a declared allergen.", True),
+                    "ask_alternative": result("That replacement isn't available. Which other meal would you like?"),
+                }.get(outcome, result("Our team needs to verify the replacement's allergens before making the swap."))
+        try:
+            requested = requested_date(issue.get("requested_date") or issue.get("requested_date_text"), anchor)
+        except ValueError:
+            return result("timing")
+        if not weekday or issue.get("weekday") not in (None, weekday):
+            return result("timing")
+        intended = r.delivery_target(weekday, anchor, requested_date=requested, order_day=order_day,
+                                     requested_week=issue.get("requested_week") or
+                                     (r.iso_week(anchor) if issue.get("this_week") else None),
+                                     next_week=issue.get("next_week", False), next_box=kind != "address")
+        day = r.effective_delivery(intended, self.now, version=version,
+                                   sent=kind == "address" and intended == order_day and (issue.get("sent") or sent(row)))
+        if not day:
+            return result("timing")
+        week, due = r.iso_week(day), None
+        args = {"order_id" if kind == "address" else "subscription_id": target}
+        if kind == "address":
+            if day != order_day:
+                matches = [ident async for ident, candidate in self.candidates(job["customer"])
+                           if ident != target and local_day(candidate) == day and not sent(candidate)]
+                if len(matches) != 1:
+                    return result(f"Order {target} can't be redirected for that delivery. Could you confirm the order for {week}?")
+                target = args["order_id"] = matches[0]
+            args["address"] = issue["address"]
+        else:
+            tool_day = r.delivery_target(weekday, self.now, next_box=True)
+            gate, due = r.change_gate(kind, day, self.now, tool_day=tool_day, version=version)
+            if gate not in ("eligible", "defer"):
+                return result(HANDOFF)
+            if kind == "skip":
+                if issue.get("weeks") not in (None, 1):
+                    return result("A skip covers one box. Which single delivery would you like to skip?")
+                args["week"] = week
+            elif kind == "pause":
+                until = issue.get("until_week")
+                if not until and issue.get("resume_text"):
+                    try:
+                        resume = requested_date(issue["resume_text"], anchor)
+                        until = r.iso_week(resume) if resume else None
+                    except ValueError:
+                        return result("pause")
+                args["until_week"] = r.pause_until(day, weeks=issue.get("weeks"), until_week=until)
+                if not args["until_week"]:
+                    return result("pause")
+            elif kind == "swap":
+                args["meal"] = issue["meal"]
+        return dict(target=target, args=args, amount=0, day=day.isoformat(), week=week,
+                    due=due.isoformat() if due else None, deferred_box=day != intended)
+
+    async def plan(self, ticket, facts, opened, hint):
+        jobs, messages, rows, groups = [], [], [], {}
+        version = opened["version"]
+        plan = dict(jobs=jobs, messages=messages, rows=rows, message=facts["text"], policy_version=version)
+        customer = ticket.get("customer")
+        if not customer:
+            messages.append(result(HANDOFF))
+            return plan
+        received = r.instant(opened.get("received") or opened.get("observed")) or self.now
+        message_at = r.instant(opened.get("message_at")) or received
+        for issue in facts["issues"]:
+            kind = issue["kind"]
+            if kind == "fine":
+                messages.append(result("Thanks for checking in. As the box was fine, there's no refund due.", True))
+                continue
+            if kind not in CHANGES and kind not in POLICY_CONFIG["routes"]:
+                messages.append(result(HANDOFF if kind == "unsupported" else "reason"))
+                continue
+            sub = kind in ("skip", "pause", "cancel", "swap")
+            field = {"address": "address", "swap": "meal"}.get(kind)
+            if field and not issue.get(field):
+                messages.append(result(kind))
+                continue
+            anchor = message_at if kind in CHANGES else received
+            order_day, order_id = None, None
+            if sub:
+                ids = issue.get("subscription_ids", [])
+                target = ids[0] if len(ids) == 1 else None
+                row = await self.owned(target, customer, True) if target else None
+                order_ids = issue.get("order_ids") or [ticket.get("order_id")]
+                if row and len(order_ids) == 1 and order_ids[0]:
+                    order_id = order_ids[0]
+                    related = await self.owned(order_id, customer)
+                    order_day = local_day(related) if related else None
+                    if not related:
+                        order_id = None
+                    weekday = str(row.get("delivery_day") or "").strip().lower()[:3]
+                    if order_day and (weekday and order_day.strftime("%a").lower() != weekday
+                                      or order_day < anchor.astimezone(r.DUBLIN).date()
+                                      or issue.get("next_box")):
+                        order_day = None
+            else:
+                target, row = await self.order(issue, ticket, hint, anchor)
+            if not row:
+                messages.append(result("subscription" if sub else "order"))
+                continue
+            job = dict(kind=kind, target=target, customer=customer, issue=issue, anchor=anchor.isoformat(),
+                       order_id=order_id if sub else target, policy_version=version,
+                       order_day=order_day.isoformat() if order_day else None)
+            if kind in CHANGES:
+                spec = await self.change(job, row)
+                if "args" in spec:
+                    jobs.append(dict(job, initial=spec))
+                    if kind == "address" and issue.get("permanent"):
+                        messages.append(result("This change applies to one box only. Our team can check future deliveries."))
+                else:
+                    messages.append(spec)
+                continue
+            reference = stamp(row)
+            if kind == "undelivered":
+                reference = r.instant(row.get("appointment_at"), row.get("tz")) or reference
+            route = r.claim_gate(kind, anchor, reference, delivery_supported=delivered(row) or kind != "undelivered",
+                                 whole_box_report=issue.get("whole_box_report"), photo_statement=issue.get("photo_statement"),
+                                 no_photo=issue.get("no_photo"), version=version)
+            matches = match_items(issue, row.get("lines") or [])
+            for match in matches:
+                labels = [str(line.get("item") or line.get("name") or line.get("title") or "") for line in match["lines"]]
+                words = re.sub(r"^(?:the|a|an|my|our)\s+", "", str(match.get("words") or "").strip(), flags=re.I)
+                if match.get("quantity") is None and len(labels) == 1 and (
+                        match["lines"][0].get("qty") == 1 or words.casefold() == labels[0].casefold()):
+                    match["quantity"] = 1
+            if route not in ("refund", "credit"):
+                remedy = "a card refund" if version == "v2" else "store credit"
+                messages.append({
+                    "too_late": result(f"The seven-day claim window for {target} has passed.", True),
+                    "no_credit": result(f"I'm sorry the item spoiled. We need a photo to arrange {remedy}.", True),
+                    "ask_photo": result(f"Could you send a photo of the spoiled item so we can arrange {remedy}?"),
+                }.get(route, result(HANDOFF)))
+            if not matches and kind != "undelivered" and route in ("refund", "credit"):
+                messages.append(result("item" if row.get("lines") else HANDOFF))
+                continue
+            priced, _ = r.item_amount(matches) if kind != "undelivered" else ("priced", 0)
+            if route in ("refund", "credit") and priced != "priced":
+                messages.append(result("item" if priced == "clarify_item" else HANDOFF))
+                continue
+            for match in matches:
+                lines, quantity = match["lines"], match.get("quantity")
+                if kind in ("missing", "spoiled") and local_day(row) and type(quantity) is int and all(
+                        type(line.get("qty")) is int for line in lines):
+                    rows.append(dict(day=local_day(row).isoformat(), kind=kind,
+                                     quantity=min(quantity, sum(line["qty"] for line in lines))))
+            if route in ("refund", "credit"):
+                group = groups.setdefault((target, kind), dict(job, kind=route, claim=kind, items={}))
+                for match in matches:
+                    ident = key("item", *sorted(str(line.get("item") or line.get("name") or line.get("title")).casefold()
+                                                for line in match["lines"]))
+                    group["items"][ident] = max(group["items"].get(ident, 0), r.item_amount([match])[1])
+        for job in groups.values():
+            job["related"] = (await self.read("helpdesk_search", query=job["target"]))["ticket_ids"]
+            jobs.append(dict(job, gross=sum(job["items"].values())))
+        return plan
+
+    async def payment(self, job, action):
+        target = job["target"]
+        retry_key = f"payment_retry:{action}"
+        retry = self.store.get_pending(retry_key)
+        progress = result(f"I'm checking the payment for {target} and will update you.", retry=True)
+        if retry and self.now < r.instant(retry["at"]):
+            return progress
+        try:
+            payment = await self.read("payments_get", order_id=target)
+        except RuntimeError as exc:
+            if not re.search(r"\b503\b", str(exc)):
+                raise
+            if retry:
+                return result(HANDOFF)
+            _, when = r.payment_recovery("503", self.now)
+            self.freeze(retry_key, {"at": when.isoformat()})
+            return progress
+        if retry:
+            self.store.delete_pending(retry_key)
+        reserved = 0
+        for _, binding in self.store.list_pending("refund:"):
+            if binding["order_id"] == target and not self.store.get_pending(f"settlement:{binding['refund_id']}"):
+                baseline, refunded = binding.get("refunded_before"), payment.get("refunded")
+                if type(baseline) is not int or type(refunded) is not int or refunded < baseline + binding["amount"]:
+                    reserved += binding["amount"]
+        gate, amount = r.payment_amount(job["kind"], job["claim"], target, payment, job["gross"], reserved,
+                                        original_card_unavailable=payment.get("card_refundable") is False,
+                                        version=job.get("policy_version", "v1"))
+        if gate != "write":
+            return result(f"No refundable balance remains on {target}.", True) if gate == "no_payment" else result(HANDOFF)
+        gross = payment["paid"] if job["claim"] == "undelivered" else job["gross"]
+        return dict(target=target, amount=amount, capped=amount < gross, refunded_before=payment.get("refunded"), args=dict(
+            order_id=target, amount=amount, reason="Spoilage with photo evidence" if job["kind"] == "credit" else "Eligible box claim"))
+
+    async def approvals(self, job, spec, slot, action, tid, gates):
+        kind, target, amount = job["kind"], spec["target"], spec["amount"]
+        pairs = []
+        for approver, channel in gates:
+            name = f"gate:{slot}:{channel}"
+            binding = self.store.get_pending(name)
+            if not binding:
+                order = target if kind in ("refund", "address") else job.get("order_id")
+                # Some subscription boxes have no order reference yet. Bind
+                # the change to the subscription and exact delivery week.
+                subject = f"order {order}" if order else f"subscription order {target}"
+                detail = json.dumps(spec["args"], ensure_ascii=False, sort_keys=True)
+                reason = f"{approver}: approve {kind} for {subject}; {amount} cents; {spec.get('week') or 'card refund'}; {detail}"
+                if len(reason) > 2000:
+                    return None
+                answer = await self.write("teamchat_request_approval", "request_approval", (slot, channel),
+                                          dict(channel=channel, subject=target, amount=amount, reason=reason))
+                binding = dict(approval_id=answer["approval_id"], approver=approver, channel=channel, amount=amount,
+                               action=kind, target=target, revision=slot, job=action, ticket_id=tid)
+                self.freeze(f"approval:{binding['approval_id']}", binding)
+                binding = self.freeze(name, binding)
+            event = self.store.get_pending(f"decision:{binding['approval_id']}")
+            if event:
+                pairs.append((binding, event))
+        return pairs
+
+    async def advance(self, action, job, tid):
+        store, kind = self.store, job["kind"]
+        done_key = f"outcome:{action}"
+        money = kind in ("refund", "credit")
+        revision, previous = 0, None
+        while obsolete := store.get_pending(f"superseded:{action}:{revision}"):
+            previous = obsolete
+            revision += 1
+        slot = f"{action}:{revision}"
+        saved = store.get_pending(f"revision:{slot}")
+        target = saved["spec"]["target"] if saved else job.get("initial", {}).get("target", job["target"])
+        lock = f"entity_settlement:{'order' if money or kind == 'address' else 'subscription'}:{target}"
+
+        def release():
+            if store.get_pending(lock) == {"slot": slot}:
+                store.delete_pending(lock)
+
+        def finish(outcome):
+            outcome = self.freeze(done_key, outcome)
+            release()
+            return outcome
+
+        if done := store.get_pending(done_key):
+            release()
+            return done
+        if self.freeze(lock, {"slot": slot})["slot"] != slot:
+            return result(f"I'm checking an earlier request for {target} first.", retry=True)
+        fresh = not saved
+        if fresh:
+            spec = await self.payment(job, action) if money else job["initial"]
+            if "args" not in spec:
+                if spec.get("retry"):
+                    release()
+                    return spec
+                return finish(spec)
+            if money and previous and previous.get("reason") == "exceeds_remaining":
+                prior = store.get_pending(f"revision:{action}:{revision - 1}")
+                if prior and prior["spec"]["args"] == spec["args"]:
+                    return finish(result(HANDOFF))
+            saved = self.freeze(f"revision:{slot}", {"spec": spec})
+        spec = saved["spec"]
+        amount = spec["amount"]
+        policy = dict(claim=job.get("claim"), version=job.get("policy_version", "v1"))
+        gates = r.required_approvals(job["customer"], kind, amount, **policy)
+        pairs = await self.approvals(job, spec, slot, action, tid, gates)
+        if pairs is None:
+            return finish(result(HANDOFF))
+        gate = r.write_gate(job["customer"], kind, target, slot, amount, eligible=True, approval_pairs=pairs, **policy)
+        if gate == "rejected":
+            return finish(result(f"The {kind} for {target} wasn't approved, so I haven't made it.", True))
+        if gate != "write":
+            release()
+            detail = f"{euros(amount)} card refund" if money else f"{kind} change for {spec['week']}"
+            locked = " The originally requested box will stay unchanged." if spec.get("deferred_box") else ""
+            capped = " The remaining refundable balance limited the amount." if spec.get("capped") else ""
+            return result(f"The {detail} for {target} is awaiting approval." + locked + capped, waiting=True)
+        if spec.get("due") and self.now < r.instant(spec["due"]):
+            release()
+            return result(f"I'll keep the already scheduled box unchanged and revisit the {kind} for {spec['week']}.",
+                          retry=True)
+        receipt = store.get_pending(f"receipt:{slot}")
+        started = store.get_pending(f"started:{slot}")
+        if not receipt and not started:
+            if money:
+                latest = spec if fresh and not gates else await self.payment(job, action)
+            else:
+                row = await self.owned(job["target"], job["customer"], kind != "address")
+                latest = await self.change(job, row) if row else result(HANDOFF)
+            if "args" not in latest:
+                if latest.get("retry"):
+                    release()
+                    return latest
+                return finish(latest)
+            if any(latest.get(k) != spec.get(k) for k in ("target", "args", "day", "amount")) or (
+                    latest.get("due") and self.now < r.instant(latest["due"])):
+                self.freeze(f"superseded:{slot}", {"reason": "Changed eligibility or balance"})
+                release()
+                return await self.advance(action, dict(job, initial=latest), tid)
+            started = self.freeze(f"started:{slot}", latest)
+        if not receipt:
+            try:
+                answer = await self.write(TOOLS[kind], kind, (slot,), spec["args"], approved=bool(gates))
+            except RuntimeError as exc:
+                error = str(exc)
+                if money and "exceeds_remaining" in error and revision < 2:
+                    self.freeze(f"superseded:{slot}", {"reason": "exceeds_remaining"})
+                    release()
+                    return await self.advance(action, job, tid)
+                if kind == "swap" and "out_of_stock" in error:
+                    return finish(result("That replacement isn't available. Which other meal would you like?"))
+                if money and any(code in error for code in ("exceeds_remaining", "no_card", "not_refundable", "card_unavailable")):
+                    return finish(result(HANDOFF))
+                raise
+            receipt = self.freeze(f"receipt:{slot}", {"answer": answer})
+        limited = " The remaining refundable balance limited the amount." if spec.get("capped") else ""
+        if kind == "refund":
+            answer = receipt["answer"]
+            rid = answer.get("refund_id") or answer.get("refund", {}).get("id")
+            if not isinstance(rid, str) or not rid:
+                raise RuntimeError("Refund submission did not return a refund ID")
+            self.freeze(f"refund:{rid}", dict(refund_id=rid, order_id=target, amount=amount, job=action,
+                                               ticket_id=tid, refunded_before=(started or spec).get("refunded_before")))
+            settled = store.get_pending(f"settlement:{rid}")
+            if settled:
+                return finish(result(f"The {euros(amount)} refund for {target} has settled to your original card." + limited, True)
+                              if settled["outcome"] == "confirm" else result(
+                                  f"The card refund for {target} didn't settle. Our team will check it; no second refund was sent."))
+            release()
+            return result(f"I've submitted a {euros(amount)} card refund for {target}; it's awaiting settlement." + limited,
+                          waiting=True)
+        text = (f"I've issued {euros(amount)} in store credit for {target}." + limited if money else
+                f"I've made the {kind} change for {target}, effective {spec['week']}.")
+        if spec.get("deferred_box"):
+            text += " The originally requested box was left unchanged."
+        if kind == "pause":
+            text += f" Deliveries resume {spec['args']['until_week']}."
+        return finish(result(text, True, completed=True, day=spec.get("day"), until=spec["args"].get("until_week")))
+
+    def claim(self, job, action, tid, version):
+        kind, target, problem = job["kind"], job["target"], job.get("claim")
+        identity = job.get("items", job.get("initial", {}).get("args"))
+        route = ("credit" if problem == "spoiled" else kind)
+        def claim_key(route, identity):
+            return f"claim:{key('claim', route, target, problem, json.dumps(identity, sort_keys=True))}"
+        own = dict(action=action, ticket_id=tid, policy_version=version)
+        # The v1 spoilage key used the credit route. Honor legacy bindings before claiming a card refund.
+        prior = self.store.get_pending(claim_key(route, identity)) or self.store.get_pending(claim_key(kind, identity))
+        claim = self.freeze(claim_key(route, sorted(identity) if "items" in job else identity), prior or own)
+        self.freeze(claim_key(kind, identity), claim)
+        return claim
+
+    async def ticket(self, tid, hint=None, only=None, record=None):
+        store, name, opening = self.store, f"ticket_decision:{tid}", f"ticket_opened_version:{tid}"
+        plan, opened = store.get_pending(name), store.get_pending(opening)
+        if not opened:
+            first = self.freeze(f"ticket_first_seen:{tid}", dict(
+                observed=self.now.isoformat(), accepted_version=getattr(self.req, "accepted_version", None)))
+        if record is None:
+            record = await self.read("helpdesk_get_ticket", ticket_id=tid)
+        ticket, visible = record["ticket"], visible_text(record)
+        if into := record.get("merged_into") or ticket.get("merged_into"):
+            self.freeze(f"ticket_merged:{tid}", {"into": into})
+            return "handled", "Ticket already merged"
+        if not opened:
+            sources = (ticket, record, self.req.payload)
+            original = next((at for field in ("received_at", "created_at", "reported_at", "message_at")
+                             for source in sources
+                             if (at := r.instant(source.get(field), POLICY_CONFIG["timezone"]))), None)
+            receipt = original or r.instant(first["observed"])
+            message_at = next((at for source in sources
+                               if (at := r.instant(source.get("message_at"), POLICY_CONFIG["timezone"]))), receipt)
+            accepted = first.get("accepted_version")
+            if original is None and type(record.get("replies")) is int and record["replies"] > 0:
+                accepted = "v1"
+            version = plan.get("policy_version", "v1") if plan is not None else r.opening_version(
+                receipt, accepted_version=accepted)
+            opened = self.freeze(opening, dict(version=version, observed=first["observed"],
+                                               received=receipt.isoformat(), message_at=message_at.isoformat()))
+        tid_safety = f"ticket_safety:{tid}"
+        if SAFETY.search(visible):
+            self.freeze(tid_safety, {"escalated": True})
+        if store.get_pending(tid_safety):
+            outputs = [result("I'm sorry to hear this. I've left your message for our team to review promptly.")]
+            self.freeze(name, dict(policy_version=opened["version"], messages=outputs, jobs=[], rows=[], message=visible))
+        else:
+            plan = plan or self.freeze(name, await self.plan(ticket, await extract_ticket(record, self.extractor), opened, hint))
+            outputs = list(plan["messages"])
+            for i, job in enumerate(plan["jobs"]):
+                action = key("case_action", tid, i)
+                progress = f"progress:{action}"
+                if only and action != only:
+                    outputs.append(store.get_pending(f"outcome:{action}") or store.get_pending(progress)
+                                   or result("I'm still checking the other issue."))
+                    continue
+                version = plan.get("policy_version", opened["version"])
+                job = dict(job, policy_version=job.get("policy_version", version))
+                claim = self.claim(job, action, tid, version)
+                if claim["action"] == action:
+                    outcome = await self.advance(action, job, tid)
+                else:
+                    into = claim["ticket_id"]
+                    if into != tid and not plan["messages"] and len(plan["jobs"]) == 1:
+                        await self.write("helpdesk_merge", "merge", (tid,), dict(ticket_id=tid, into_ticket_id=into))
+                        self.freeze(f"ticket_merged:{tid}", {"into": into})
+                        return "handled", "Duplicate merged"
+                    outcome = result(f"Our team will check whether the earlier request for {job['target']} covers this issue.")
+                store.put_pending(progress, outcome)
+                outputs.append(outcome)
+        status = r.ticket_status(out["terminal"] for out in outputs)
+        text = "\n".join(dict.fromkeys(out["text"] for out in outputs))[:1940] + "\n\n" + POLICY_CONFIG["signature"]
+        await self.write("helpdesk_reply", "reply", (tid, text), dict(ticket_id=tid, text=text))
+        await self.write("helpdesk_set_status", "status", (tid, status, text), dict(ticket_id=tid, status=status))
+        if any(out.get("retry") for out in outputs):
+            return "deferred", RETRY
+        waiting = any(out.get("waiting", "awaiting" in out["text"]) for out in outputs)
+        return ("deferred" if waiting else "handled"), f"Ticket {tid}: {status}"
+
+
+async def handle_delivery(req, world, store, extractor):
+    desk, p, kind = Desk(req, world, store, extractor), req.payload, req.kind
+    desk.freeze("policy_config:v2", json.loads(json.dumps(POLICY_CONFIG, default=str)))
+    if kind == "ticket.created":
+        tid = p["ticket_id"]
+        eid = f"ticket.created:{tid}"
+        record = None
+        if store.is_event_done(eid):
+            record = await desk.read("helpdesk_get_ticket", ticket_id=tid)
+            if not SAFETY.search(visible_text(record)):
+                return "handled", "Ticket already processed"
+        outcome = await desk.ticket(tid, p.get("order_id"), record=record)
+        if outcome[1] != RETRY and outcome[1].startswith(("Ticket ", "Duplicate ", "Ticket already ")):
+            store.mark_event_done(eid)
+        return outcome
+    if kind in ("approval.decided", "refund.settled"):
+        eid = p["event_id"]
+        if store.is_event_done(eid):
+            return "handled", "Event already processed"
+        approval = kind == "approval.decided"
+        entity = "approval" if approval else "refund"
+        ident = p[f"{entity}_id"]
+        bind = store.get_pending(f"{entity}:{ident}")
+        if not bind:
+            if approval:
+                return "deferred", "No pending action found yet for this approval"
+            if store.get_pending(f"entity_settlement:order:{p['order_id']}"):
+                return "deferred", "Order settlement currently in progress"
+            return "handled", "Acknowledged unmatched settlement"
+        if approval:
+            decision = r.approval_decision(p, bind)
+            if decision not in ("approved", "rejected"):
+                return "handled", "Inconsistent approval ignored"
+            desk.freeze(f"decision:{ident}", dict(p, approved=decision == "approved"))
+        else:
+            decision = r.settlement(p, bind)
+            if decision == "ignore":
+                return "handled", "Conflicting settlement ignored"
+            desk.freeze(f"settlement:{ident}", {"outcome": decision})
+        outcome = await desk.ticket(bind["ticket_id"], only=bind["job"])
+        if outcome[1] == RETRY:
+            return outcome
+        store.mark_event_done(eid)
+        return "handled", "Event processed"
+    if kind == "schedule.packing_report":
+        week = p["week"]
+        try:
+            due = r.report_due(week, desk.now)
+        except ValueError:
+            return "rejected", "Invalid packing report week"
+        eid = f"schedule.packing_report:{week}"
+        plans = store.list_pending("ticket_decision:")
+        for name, plan in plans:
+            tid = name.split(":", 1)[1]
+            if any((store.get_pending(f"progress:{key('case_action', tid, i)}") or {}).get("retry")
+                   for i in range(len(plan["jobs"]))):
+                await desk.ticket(tid)
+        if store.is_event_done(eid):
+            return "handled", "Report already filed"
+        if not due:
+            return "deferred", "Packing report not due yet"
+        report_key = f"packing_report:{week}"
+        summary = store.get_pending(report_key)
+        if not summary:
+            rows = []
+            for name, plan in plans:
+                tid = name.split(":", 1)[1]
+                if store.get_pending(f"ticket_merged:{tid}"):
+                    continue
+                rows.extend(dict(row, day=date.fromisoformat(row["day"])) for row in plan["rows"])
+                for i, job in enumerate(plan["jobs"]):
+                    if job["kind"] not in CHANGES:
+                        continue
+                    outcome = store.get_pending(f"outcome:{key('case_action', tid, i)}") or {}
+                    day = date.fromisoformat(outcome.get("day") or job["initial"]["day"])
+                    end = r.week_start(outcome["until"]) if outcome.get("until") else day + r.DAY
+                    while day < end:
+                        rows.append(dict(day=day, kind=job["kind"], completed=bool(outcome.get("completed"))))
+                        day += r.WEEK
+            summary = desk.freeze(report_key, {"summary": r.packing_summary(week, rows)})
+        await desk.write("kitchen_file_packing_report", "packing_report", (week,), dict(week=week, **summary))
+        store.mark_event_done(eid)
+        return "handled", f"Filed packing report for {week}"
+    return ("deferred", "Unassigned scheduled work") if kind.startswith("schedule.") else ("handled", "Acknowledged delivery")
+
+
+app = create_product_app(version='v2', handler=handle_delivery)

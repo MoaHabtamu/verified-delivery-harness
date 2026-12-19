@@ -1,6 +1,6 @@
 # Rehearsals with real models
 
-These are not Sim Hours runs. They build an invented meal-kit client, Bramble Box (`tests/mock_pantry.py`), on one machine, with
+These are not Sim Hours runs. Rehearsals 1 to 13 build an invented meal-kit client, Bramble Box (`tests/mock_pantry.py`), on one machine, with
 real models through OpenRouter. The client's people, rules and data were made up for this; only the service names and
 answer shapes follow the published contract guide. Records are in `rehearsals/`, and none of them are in `ledger/` or `RESULTS.md`.
 
@@ -18,8 +18,19 @@ answer shapes follow the published contract guide. Records are in `rehearsals/`,
 | 11 | 18:42 | GLM 5.3 free / the same | Stopped by hand after one attempt, 5 of 25 checks, to fix the runtime | $0.00 |
 | 12 | 18:52 | as 11, GLM 5.3 flash as the spare | Safe fallback released after 710 s. One attempt, 5 of 24 checks; the free model was then rate limited through all three repairs, and the $0.01 budget did not cover the spare for long | $0.00 |
 | 13 | 03:38 on 19 Dec | GPT Sol / Claude Opus, in the container | Safe fallback released after 1799 s. Four attempts; the second to fourth passed all 45 checks, but these caught 3 of the 7 planted bugs where 4 were needed | $3.49 |
+| 14 | 19:09 on 19 Dec | GPT Sol / Claude Opus. Larkspur Pantry stand-in, see below | Safe fallback released after 1717 s. Three attempts, at most 42 of 46 checks | $4.83 |
+| 15 | 19:43 on 19 Dec | as 14, from the saved rules, checks and last build of 14 | Released after one repair of the checks (46 of 46). The change order ran into the 10 minute limit and was thrown away. 19 of 28 shift checks | $2.62 |
+| **16** | 20:01 on 19 Dec | as 15, from the build 15 released | **Change order live** after 711 s and three attempts (63 of 63 checks). 25 of 28 shift checks, all 8 about the change among them | $2.58 |
 
 In rehearsals 1 to 4 a stage that was cut off left no row, so the real spend was higher than the rows add up to. Since then it leaves one.
+
+### Rehearsals 14 to 16: Friday's own client
+
+`tests/rehearse_larkspur.py` stands in for Larkspur Pantry between graded attempts 3 and 4. The tools, record shapes and what its people
+say come from what the harness itself saw and was told in those attempts (`tests/data/larkspur_services.json`, `known_records/`). The tickets were newly
+written. The change order is not the client's real one: its figures are made up. In the copied records a local folder name was shortened to `/work`. Rehearsals 15 and 16 reuse an
+earlier interview and build, so no single rehearsal has gone from the first question to a live change. The three checks that
+failed in 16 belong to the build reused from 14: two wordings it did not read, and a second ticket about the same box that it handed to a person instead of merging.
 
 ### Replays of rehearsal 13
 
@@ -65,6 +76,12 @@ handed those tickets to a person, so the same two changes got 19 of 20.
 | 13, replay 1: the app refused an approval whose `subject` was not the one it had sent. The mock sent a fixed word there, which the real service does not | Approvals are matched by `approval_id`, stated to both models; the mock echoes the request |
 | 13, replay 2: a change was thrown away seconds after it passed, and both models had written whole files again to change a few lines (a repair of 107 s and $0.46 changed two) | A gate run started in time may finish; changes and repairs are answered with edits |
 | 13, replay 3: two of the six rule bugs were planted in `number < 0`, which no client rule states and no check can see | `gate._generate_ast_mutants` leaves such lines out |
+| 14: two of four stuck checks sent an event for `ORD-st1` about the order their records call `ORD-ST1`, and three builds were refused for it | `BlackBoxTestSession.deliver` spells an id as the records do |
+| 14: a new reader of item names in the runtime took the `5` of `box ORD-M5` for a quantity, and missed the quantity in `the tarts, all three of them` | `runtime_lib.find_items`, `tests/test_find_items.py` |
+| 14, 15, 16: the app asked its model only for addresses, so a wording its patterns missed got a question back | `runtime_lib.read_problems`; the builder sends back an app that never calls it |
+| 15: the change interview took 196 s because its answer was cut off and written twice, and the build 382 s in eight calls | Only what changes is written down; one call edits all files; the plan of a change needs no model; the limit for a change is 18 minutes |
+| 16: an edit with a second `=======` left that line in the file, and an attempt was lost to a syntax error | `apply_edits` refuses it, and a file an edit breaks is asked for by itself |
+| 16: a check for an approval turned on the words `came without a chicken tagine`, which the live app would ask its model about; in the gate there is none | Examiner instructions |
 
 ## Changes of model
 

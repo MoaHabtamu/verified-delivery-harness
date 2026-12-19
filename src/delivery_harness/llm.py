@@ -460,6 +460,15 @@ def is_edit_answer(text: str) -> bool:
     return re.search(r"^<{5,} *(?:FIND|SEARCH)", text, re.M) is not None
 
 
+def edits_by_file(answer: str) -> dict[str, str]:
+    """The parts of an answer that edits several files, by the name in the `### FILE <name>` line above each."""
+    parts = re.split(r"^#{2,4} *FILE:? *`?([\w./-]+)`?[ \t]*$", answer, flags=re.M)
+    found: dict[str, str] = {}
+    for name, body in zip(parts[1::2], parts[2::2]):
+        found[name] = found.get(name, "") + body
+    return {name: body for name, body in found.items() if body.strip()}
+
+
 def apply_edits(current: str, answer: str) -> str | None:
     """`current` with the answer's edits, or None unless every one of them is complete and fits exactly one place."""
     blocks = _EDIT_BLOCK.findall(answer)
@@ -467,8 +476,8 @@ def apply_edits(current: str, answer: str) -> str | None:
         return None
     text = current.rstrip("\n") + "\n"
     for find, replacement in blocks:
-        if not find.strip() or ("\n" + text).count("\n" + find) != 1:
-            return None
+        if not find.strip() or ("\n" + text).count("\n" + find) != 1 or re.search(r"^(?:={5,}|<{5,}|>{5,})[ \t]*$", replacement, re.M):
+            return None  # a marker left in the replacement: the answer mixed up its blocks
         text = ("\n" + text).replace("\n" + find, "\n" + replacement)[1:]
     return text
 

@@ -1,0 +1,163 @@
+{
+  "new_product": {
+    "seconds": 1717.2,
+    "state": "live",
+    "note": "larkspur-pantry-25b37e@v1 is live (82fe25e1d3)"
+  },
+  "checks": [
+    {
+      "check": "the first build is live and not the fallback",
+      "passed": false,
+      "seen": "{'state': 'live', 'stage': 'live', 'note': 'larkspur-pantry-25b37e@v1 is live (82fe25e1d3)', 'release': 'v1'}"
+    }
+  ],
+  "cost_usd": 4.8335,
+  "questions_asked": 55,
+  "refused_calls": [],
+  "stages": [
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "discover",
+      "model": "openai/gpt-6.2-sol",
+      "duration_s": 130.33121627400033,
+      "cost_usd": 0.28829,
+      "outcome": "ok",
+      "notes": "Asked 55 questions across 4 personas; extracted 24 rules"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "analyse",
+      "model": "openai/gpt-6.2-sol",
+      "duration_s": 21.18125819800116,
+      "cost_usd": 0.0577035,
+      "outcome": "ok",
+      "notes": "Created Issue #0001 and PLAN.md"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "examine",
+      "model": "anthropic/claude-opus-5.5",
+      "duration_s": 430.13191278499653,
+      "cost_usd": 1.423352,
+      "outcome": "ok",
+      "notes": "Generated process-isolated holdouts covering 24 rules"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "implement",
+      "model": "openai/gpt-6.2-sol",
+      "duration_s": 234.7250349820024,
+      "cost_usd": 0.473739,
+      "outcome": "ok",
+      "notes": "Attempt 1"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 2.703567397998995,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=13/45, uncovered=14, pass^0=False, mutations=N/A (0 valid)"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "examine",
+      "model": "anthropic/claude-opus-5.5",
+      "duration_s": 70.61375914400196,
+      "cost_usd": 0.5747120000000001,
+      "outcome": "ok",
+      "notes": "Generated process-isolated holdouts covering 24 rules"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 3.569997463000618,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=40/45, uncovered=2, pass^0=False, mutations=N/A (0 valid)"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "implement",
+      "model": "openai/gpt-6.2-sol",
+      "duration_s": 322.3305254900006,
+      "cost_usd": 0.6766300000000001,
+      "outcome": "ok",
+      "notes": "Attempt 2"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 3.2122610149999673,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=41/45, uncovered=1, pass^0=False, mutations=N/A (0 valid)"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "examine",
+      "model": "anthropic/claude-opus-5.5",
+      "duration_s": 87.81257056600225,
+      "cost_usd": 0.552028,
+      "outcome": "ok",
+      "notes": "Generated process-isolated holdouts covering 24 rules"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 3.5604158240021206,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=42/46, uncovered=1, pass^0=False, mutations=N/A (0 valid)"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "implement",
+      "model": "openai/gpt-6.2-sol",
+      "duration_s": 399.86545718699927,
+      "cost_usd": 0.7870575,
+      "outcome": "ok",
+      "notes": "Attempt 3"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 3.952916734997416,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=42/46, uncovered=1, pass^0=False, mutations=N/A (0 valid)"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "implement",
+      "model": "safe-degraded-fallback",
+      "duration_s": 0.0,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "DEGRADED SAFE FALLBACK: zero-money human-handoff app generated after build/gate failure"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "evaluate",
+      "model": "safety-fallback-gate",
+      "duration_s": 1.7697752389976813,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "DEGRADED SAFE FALLBACK safety gate (gate exhausted retries; no further attempt after 3, as $4.83 of $6.00 is spent): passed=1/1, $0 money moved"
+    },
+    {
+      "order_id": "larkspur-order-1",
+      "stage": "deploy",
+      "model": "uvicorn-blue-green",
+      "duration_s": 2.4251143370020145,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "DEGRADED SAFE FALLBACK (gate exhausted retries; no further attempt after 3, as $4.83 of $6.00 is spent): zero-money human-handoff app"
+    }
+  ]
+}

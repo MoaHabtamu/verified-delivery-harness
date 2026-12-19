@@ -154,7 +154,7 @@ def test_the_limit_leaves_half_the_run_for_the_shift(tmp_path):
     assert limit("new_product", None) == 2700
     assert limit("new_product", 7200) == 2700
     assert limit("new_product", 1800) == pytest.approx(900, abs=2)
-    assert limit("change", 7200) == 600
+    assert limit("change", 7200) == 1080
     assert limit("new_product", -60) == 2700  # the contract check sends a date in the past
 
 

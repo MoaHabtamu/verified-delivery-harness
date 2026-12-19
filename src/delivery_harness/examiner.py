@@ -102,6 +102,15 @@ def _only_real(value: Any, tree: Any) -> Any:
     return value
 
 
+def _ids(value: Any, key: str = "") -> list[str]:
+    """Every id in a record: the strings under `id`, `<entity>_id` and `<entity>_ids`."""
+    if isinstance(value, dict):
+        return [i for k, v in value.items() for i in _ids(v, str(k))]
+    if isinstance(value, list):
+        return [i for v in value for i in _ids(v, key)]
+    return [value] if isinstance(value, str) and (key == "id" or key.endswith(("_id", "_ids"))) else []
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -155,9 +164,11 @@ class BlackBoxTestSession:
         self._error_log: Path | None = None
         self._world_token: str = f"holdout-{secrets.token_hex(8)}"
         self._internal_secret: str = secrets.token_hex(16)
+        self._answered_ids: dict[str, set[str]] = {}
 
     def __enter__(self) -> "BlackBoxTestSession":
         handler_fn = self.tool_handler
+        answered = self._answered_ids
         trace = _trace
         real_fields = _real_fields()
 
@@ -187,6 +198,8 @@ class BlackBoxTestSession:
                             if not out:
                                 raise RuntimeError(f"mock_error: {params['name']} must answer with the fields {json.dumps(real_fields[params['name']])}")
                         trace(tool=params["name"], args=params.get("arguments", {}), result=out)
+                        for one in _ids(out):
+                            answered.setdefault(one.casefold(), set()).add(one)
                         # Same wrapping as the real services, so the app is released against what it will meet.
                         out = {"ok": True, "data": {"status": "ok", "replayed": False, "response": out, "tool": params["name"]}}
                         res = {
@@ -366,6 +379,12 @@ class BlackBoxTestSession:
 
     def deliver(self, request_id: str, kind: str, virtual_now: str, payload: dict[str, Any]) -> httpx.Response:
         assert self.client is not None
+        # A real service spells an id one way: an event for `ORD-a1` about the order its records call `ORD-A1` is the
+        # check's slip, and an app that takes them for two orders is right.
+        for field in [f for f in payload if f.endswith("_id") and isinstance(payload[f], str)]:
+            known = self._answered_ids.get(payload[field].casefold(), set())
+            if len(known) == 1 and payload[field] not in known:
+                payload = {**payload, field: next(iter(known))}
         _trace(deliver=kind, virtual_now=virtual_now, payload=payload)
         answer = self.client.post(
             "/deliver",
@@ -610,7 +629,7 @@ class ExaminerStage:
             "and expect nothing that needs another field: `BlackBoxTestSession` takes such fields out of the mock's answers. "
             "Include common alias keys (e.g., both `id` and `<entity>_id`) when a response schema is ambiguous. Records must make sense "
             "together in time: a customer writes about a box after it was delivered and asks to change one before it is, and no ticket is "
-            "dated after `virtual_now`.\n"
+            "dated after `virtual_now`. Spell an id the same way, capitals included, in the customer's text, the records and the events.\n"
             "4. Use a single module-scoped fixture with a `reset()` method on mock state for speed. The app's own "
             "database persists for the whole module and `reset()` does NOT clear it: the app answers a repeated "
             "`request_id` from memory and remembers tickets, orders and events. So every test must use its own "
@@ -621,11 +640,19 @@ class ExaminerStage:
             "5. Write concrete tests covering EVERY rule ID in `mold.rules` and EVERY delivery kind in `mold.delivery_kinds`.\n"
             "6. Include tests for: exact-once `request_id` idempotency, re-sent business events under a NEW `request_id` "
             "(same ticket/invoice/order re-delivered with a fresh `request_id` must NOT duplicate money/side effects or re-evaluate under a newer policy), "
+            "a second ticket about the same claim in other words (`still waiting for the refund of the X`), if a rule or a merge tool covers it, "
             "duplicate `event_id` handling (and retry after failure; use the exact event payload fields in `mold.payload_schemas`), "
             "an approval decision whose `subject` is worded differently from the request (it still counts: `approval_id` says which request it answers), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
             "and exact off-by-one boundary equality checks (`== approval_limit`, `== window_days`, `== max_count`, and `window_days + 1`).\n"
             "7. Note that `BlackBoxTestSession` runs the candidate WITHOUT live model keys (`BoundedExtractor.enabled` is False), "
-            "so write clear, realistic free-text inputs consistent with `mold.yaml` rules rather than obscure slang requiring a live LLM.\n"
+            "so write clear, realistic free-text inputs consistent with `mold.yaml` rules rather than obscure slang requiring a live LLM. "
+            "But customers do not write one sentence pattern: word every ticket in the file differently, and include in a table of ordinary "
+            "requests the item before and after the problem word (`the X was missing`, `missing X in <order>`, `<order> missing the X`), an item "
+            "named by part of its recorded name or in the plural, a number word and `2 x <price>` for quantity, a quoted price beside the "
+            "item, and one ticket with two different problems, each settled by its own rule. State the problem or request itself in plain "
+            "words: `was missing`, `missing`, `no X in my box`, `never arrived`, `spoiled`, `gone off`, `please skip`, `pause`, `cancel`, `swap X for Y`, `new "
+            "address: ...`. For a rarer phrase (`came without`, `no box on Saturday please`) the live app asks its model, which is off here, "
+            "so a check must not turn on one.\n"
             "8. The mock world must answer like the real services (the builder is told the same): deliveries usually carry "
             "ids only (`ticket_id`, `order_id`) and the app fetches the record with the read tool; "
             f"{TICKET_SHAPE}; team chat channels are named without `#` (refuse a `#` "

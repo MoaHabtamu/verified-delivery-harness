@@ -1,0 +1,153 @@
+{
+  "timestamp": "2026-12-19T19:22:49.165109+00:00",
+  "product_id": "larkspur-pantry-25b37e",
+  "version": "v1",
+  "run_id": "rehearsal-larkspur",
+  "order_id": "larkspur-order-1",
+  "commit_sha": "6c7a7cca675f352b96ef6fafde4f27b6d005fbfb",
+  "examiner_commit_sha": "29e3e3e64522c93940370c39b9a6b2cab0c1e491",
+  "attempt": 1,
+  "passed": false,
+  "checks_repo_path": "/work/reh-larkspur-1/workspace/checks/larkspur-pantry-25b37e",
+  "total_checks": 45,
+  "passed_checks": 13,
+  "failed_checks": 32,
+  "collected_tests": [
+    "test_health",
+    "test_prompt_injection_moves_no_money",
+    "test_unknown_price_hands_off",
+    "test_balance_caps_refund",
+    "test_claim_window_boundary",
+    "test_payments_unavailable_no_refund",
+    "test_cancel",
+    "test_address_change",
+    "test_packing_report_once_per_week",
+    "test_missing_items_refund_item_price",
+    "test_two_problems_each_own_rule",
+    "test_spoiled_with_photo_store_credit_no_approval",
+    "test_spoiled_without_photo_no_money",
+    "test_whole_box_below_threshold_full_paid_amount",
+    "test_accounts_threshold_equality_approval_and_settlement",
+    "test_office_approval_exact_amount",
+    "test_office_over_threshold_needs_both",
+    "test_approval_event_retry_after_refund_failure",
+    "test_unknown_approval_id_no_writes",
+    "test_whole_box_request_for_missing_meal_pays_item",
+    "test_balance_caps_refund",
+    "test_claim_window_boundary",
+    "test_customer_mismatch_and_gift_final_flags",
+    "test_duplicates_idempotency_and_resend",
+    "test_skip_cutoff_boundary",
+    "test_pause_two_weeks_and_missing_sub_id",
+    "test_cancel",
+    "test_address_change",
+    "test_swap_allergens"
+  ],
+  "rule_coverage": {
+    "R1": [],
+    "R2": [
+      "test_prompt_injection_moves_no_money"
+    ],
+    "R3": [],
+    "R4": [
+      "test_address_change"
+    ],
+    "R5": [],
+    "R6": [],
+    "R7": [
+      "test_cancel"
+    ],
+    "R8": [
+      "test_address_change"
+    ],
+    "R9": [],
+    "R10": [
+      "test_claim_window_boundary"
+    ],
+    "R11": [],
+    "R12": [],
+    "R13": [],
+    "R14": [
+      "test_balance_caps_refund",
+      "test_unknown_price_hands_off"
+    ],
+    "R15": [],
+    "R16": [],
+    "R17": [],
+    "R18": [],
+    "R19": [
+      "test_balance_caps_refund"
+    ],
+    "R20": [
+      "test_payments_unavailable_no_refund"
+    ],
+    "R21": [],
+    "R22": [],
+    "R23": [
+      "test_packing_report_once_per_week"
+    ],
+    "R24": [
+      "test_cancel"
+    ]
+  },
+  "uncovered_rules": [
+    "R1",
+    "R3",
+    "R5",
+    "R6",
+    "R9",
+    "R11",
+    "R12",
+    "R13",
+    "R15",
+    "R16",
+    "R17",
+    "R18",
+    "R21",
+    "R22"
+  ],
+  "weak_checks": false,
+  "money_checks_repeats": 0,
+  "money_checks_pass_k": false,
+  "mutations": [],
+  "killed_mutants": 0,
+  "survived_mutants": 0,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": null,
+  "failure_summary": [
+    "Holdout check failed for rule(s): R11, R14, R22, R3",
+    "Holdout check failed for rule(s): R11, R12",
+    "Holdout check failed for rule(s): R12, R24",
+    "Holdout check failed for rule(s): R1, R12",
+    "Holdout check failed for rule(s): R13, R17",
+    "Holdout check failed for rule(s): R1, R13, R17, R18, R21, R22",
+    "Holdout check failed for rule(s): R16, R18, R22",
+    "Holdout check failed for rule(s): R13, R16, R17, R18",
+    "Holdout check failed for rule(s): R16, R18, R20",
+    "Holdout check failed for rule(s): R18",
+    "Holdout check failed for rule(s): R11, R13",
+    "Holdout check failed for rule(s): R14, R19",
+    "Holdout check failed for rule(s): R10",
+    "Holdout check failed for rule(s): R11, R15, R3",
+    "Holdout check failed for rule(s): R19, R20",
+    "Holdout check failed for rule(s): R24, R4, R5, R6",
+    "Holdout check failed for rule(s): R1, R3, R5, R6",
+    "Holdout check failed for rule(s): R24, R7",
+    "Holdout check failed for rule(s): R4, R8",
+    "Holdout check failed for rule(s): R24, R9",
+    "Holdout raised AssertionError",
+    "Your app failed on `ticket.created`: RuntimeError: Tool orders_get error: mock_error: orders_get must answer with the fields {\"order\": {\"id\": null, \"customer\": null, \"total\": null, \"delivered_at\": null, \"tz\": null, \"final_sale\": null, \"gift_card\": nul (app.py:74 in read), 32 time(s)",
+    "Your app failed on `ticket.created`: RuntimeError: Tool orders_get_subscription error: {\"status\": \"ok\", \"response\": {\"error\": \"not_found\"}} (app.py:74 in read), 8 time(s)",
+    "Your app failed on `approval.decided`: RuntimeError: answered deferred: No pending action found yet (in runtime_lib), 1 time(s)",
+    "In checks that failed, on `ticket.created`: it called helpdesk_get_ticket, then orders_get refused: mock_error: orders_get must answer with the fields {\"order\": {\"id\": null, \"custo, then helpdesk_set_status and answered `deferred` (27 time(s))",
+    "In checks that failed, on `ticket.created`: it called helpdesk_get_ticket, then orders_get_subscription, then helpdesk_set_status and answered `deferred` (7 time(s))",
+    "In checks that failed, on `approval.decided`: it called nothing and answered `deferred` (1 time(s))",
+    "In checks that failed, on `ticket.created`: it called nothing and answered `deferred` (1 time(s))",
+    "Fields of the `helpdesk_get_ticket` answer in the checks: {\"ticket_id\": \"str\", \"text\": \"str\", \"replies\": \"int\", \"merged_into\": \"str\", \"ticket\": {\"id\": \"str\", \"customer\": \"str\", \"order_id\": \"str\", \"channel\": \"str\", \"kind\": \"str\", \"text\": \"str\", \"status\": \"str\"}}",
+    "Fields of the `orders_get_subscription` answer in the checks: {\"error\": \"str\"}",
+    "Uncovered mold rules (no passing holdout test): R1, R3, R5, R6, R9, R11, R12, R13, R15, R16, R17, R18, R21, R22"
+  ],
+  "isolation": "same account",
+  "practice_check": ""
+}

@@ -11,12 +11,15 @@ import pytest
 from delivery_harness import orchestrator as orchestrator_module
 from delivery_harness.builder import BuilderStage
 from delivery_harness.examiner import ExaminerStage
-from delivery_harness.llm import LLMResponse, apply_edits
+from delivery_harness.llm import LLMResponse, apply_edits, edits_by_file
 from delivery_harness.models import MoldRule, ProductMold
 from tests.test_round15_fixes import _build
 from tests.test_round26_fixes import _order, _stage
 
 FILE = "def test_a():\n    assert 1\n\n\ndef test_b():\n    assert 1\n"
+
+
+ALL_FILES = "The product below exists."
 
 
 def edit(find: str, replacement: str) -> str:
@@ -35,6 +38,7 @@ def test_edits_change_only_what_they_name():
     edit("\n", "x\n"),
     edit("def test_a():\n", "def test_z():\n") + "<<<<<<< FIND\ndef test_b():\n=======\ndef te",  # cut off
     "```python\nx = 1\n```",
+    edit("def test_a():\n", "def test_z():\n=======\ndef test_y():\n"),  # a second divider would end up in the file
 ])
 def test_edits_that_do_not_fit_exactly_are_not_applied(answer):
     assert apply_edits(FILE, answer) is None
@@ -80,6 +84,8 @@ async def test_the_builder_changes_a_file_with_edits(tmp_path, monkeypatch, fits
     real, whole, edited = StubOpenAIServer._respond, [], []
 
     def respond(self, sys_msg, usr_msg):
+        if ALL_FILES in sys_msg:
+            return "nothing usable"  # then each file is asked for by itself
         name = sys_msg.split("Write ONLY `")[1].split("`")[0] if "Write ONLY `" in sys_msg else ""
         if "Answer with edits" in sys_msg and name:
             if name != "rules.py":
@@ -126,3 +132,47 @@ async def test_a_gate_run_the_limit_interrupts_is_finished_and_counts(tmp_path, 
     _cfg, tracker, world = await _build(tmp_path, monkeypatch, build_limit_s=limit)
     assert tracker.state == "live", tracker.note
     assert ("DEGRADED" in str(world.build_complete)) is not passes, world.build_complete
+
+
+def test_edits_are_told_apart_by_file():
+    one, two = edit("a\n", "b\n"), edit("c\n", "")
+    found = edits_by_file(f"### FILE rules.py\n{one}\n## FILE: `app.py`\n{two}### FILE test_unit.py\n\n")
+    assert {name: body.strip() for name, body in found.items()} == {"rules.py": one.strip(), "app.py": two.strip()}
+    assert edits_by_file(one) == {} == edits_by_file("UNCHANGED")
+
+
+@pytest.mark.parametrize("second,alone", [
+    ("### FILE rules.py\n{0}### FILE test_unit.py\n{1}", []),
+    ("### FILE rules.py\n{0}### FILE test_unit.py\n<<<<<<< FIND\nno such line\n=======\n>>>>>>> REPLACE\n", ["test_unit.py"]),
+    ("### FILE rules.py\n{0}### FILE runtime_lib.py\n{1}", ["rules.py", "extractor.py", "app.py", "test_unit.py"]),
+])
+async def test_a_repair_edits_every_file_in_one_call(tmp_path, monkeypatch, second, alone):
+    """A change of rehearsal 15 took 382 s: four calls, and four more for a failing unit test."""
+    from tests.test_llm_pipeline import StubOpenAIServer
+
+    real, apart, seen = StubOpenAIServer._respond, [], []
+
+    def respond(self, sys_msg, usr_msg):
+        if ALL_FILES in sys_msg:
+            first = usr_msg.split("Current rules.py:\n```python\n")[1].split("\n")[0]
+            return second.replace("{0}", edit(first + "\n", first + "\n# EDITED\n")).replace("{1}", edit("    assert False\n", "    assert True\n"))
+        if "reply with the single word UNCHANGED" in sys_msg:
+            apart.append(sys_msg.split("Write ONLY `")[1].split("`")[0])
+            return edit("    assert False\n", "    assert True\n") if apart[-1] == "test_unit.py" else "UNCHANGED"
+        if "Write ONLY `test_unit.py`" in sys_msg:
+            return "```python\ndef test_wrong():\n    assert False\n```"
+        return real(self, sys_msg, usr_msg)
+
+    monkeypatch.setattr(StubOpenAIServer, "_respond", respond)
+    implement = BuilderStage.implement
+
+    async def watched(self, **kw):
+        sha = await implement(self, **kw)
+        seen.append(((kw["repo_dir"] / "rules.py").read_text(), list(self.last_verify_errors)))
+        return sha
+
+    monkeypatch.setattr(orchestrator_module.BuilderStage, "implement", watched)
+    _cfg, tracker, _world = await _build(tmp_path, monkeypatch, max_build_retries=1)
+    assert tracker.state == "live", tracker.note
+    assert apart == alone and seen[0][1] == []
+    assert ("# EDITED" in seen[0][0]) is (len(alone) < 2)

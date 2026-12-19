@@ -130,7 +130,7 @@ class HarnessConfig:
     max_discovery_questions: int = 55
     max_build_retries: int = 5  # the build's time limit stops it sooner if the attempts are slow
     build_limit_s: float = 2700.0
-    change_limit_s: float = 600.0
+    change_limit_s: float = 1080.0
     reasoning_effort: str = ""  # see llm.reasoning_effort
     money_check_repeats: int = 3
     delivery_timeout_seconds: float = 50.0
@@ -319,7 +319,7 @@ class HarnessConfig:
             max_discovery_questions=_env_int("HARNESS_MAX_DISCOVERY_QUESTIONS", 55),
             max_build_retries=_env_int("HARNESS_MAX_BUILD_RETRIES", 5),
             build_limit_s=_env_float("HARNESS_BUILD_LIMIT_S", 2700.0),
-            change_limit_s=_env_float("HARNESS_CHANGE_LIMIT_S", 600.0),
+            change_limit_s=_env_float("HARNESS_CHANGE_LIMIT_S", 1080.0),
             reasoning_effort=os.getenv("HARNESS_REASONING_EFFORT", "").strip(),
             money_check_repeats=_env_int("HARNESS_MONEY_CHECK_REPEATS", 3),
             delivery_timeout_seconds=_env_float("HARNESS_DELIVERY_TIMEOUT", 50.0),

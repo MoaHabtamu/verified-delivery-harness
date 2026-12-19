@@ -161,7 +161,7 @@ the product and its checks, so they can share a misreading (CLAIMS.md gap 12).
 .venv/bin/pytest -v
 ```
 
-`tests/rehearse_unseen_client.py` builds an invented client with a real model and runs a small shift and a change order against a mock world. It costs money, so pytest does not collect it; `REHEARSALS.md` records each time it was run.
+`tests/rehearse_unseen_client.py` builds an invented client with a real model and runs a small shift and a change order against a mock world. It costs money, so pytest does not collect it; `REHEARSALS.md` records each time it was run. `tests/rehearse_larkspur.py` does the same for a stand-in of Friday's client.
 
 ## Attribution & Reused Work
 

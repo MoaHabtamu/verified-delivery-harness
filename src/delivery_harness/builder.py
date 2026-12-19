@@ -27,7 +27,7 @@ from typing import Any
 
 from delivery_harness.config import HarnessConfig
 from delivery_harness.ledger import LedgerStore
-from delivery_harness.llm import EDIT_ANSWER, MeteredLLMClient, apply_edits, code_tokens, extract_python_code, is_edit_answer
+from delivery_harness.llm import EDIT_ANSWER, MeteredLLMClient, apply_edits, code_tokens, edits_by_file, extract_python_code, is_edit_answer
 from delivery_harness.models import CONTRACT_EVENT_SCHEMAS, DELIVERY_STATUSES, RECORD_SHAPES, TICKET_SHAPE, LedgerEntry, ProductMold, SubmitOrderRequest
 from delivery_harness.product_template.runtime_lib import person_status
 from delivery_harness.repo_manager import RepoManager
@@ -192,6 +192,29 @@ TEMPLATE_RUNTIME_PATH = Path(__file__).parent / "product_template" / "runtime_li
 UNIT_TESTS_FAILED = "Builder unit tests failed"
 
 
+def _parses(source: str) -> bool:
+    try:
+        ast.parse(source)
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
+def _never_asks_what_is_wrong(repo_dir: Path, py_files: list[str], mold: ProductMold) -> list[str]:
+    """What to tell a builder whose ticket app leaves every wording its patterns miss unread."""
+    if "ticket.created" not in mold.delivery_kinds:
+        return []
+    for rel in py_files:
+        if rel in ("runtime_lib.py", "test_unit.py"):
+            continue
+        if re.search(r"\bread_problems\(", (repo_dir / rel).read_text(encoding="utf-8")):
+            return []
+    return [
+        "The app never calls `read_problems` from runtime_lib. Where its patterns find no problem or request in a ticket, it must await "
+        "`read_problems(extractor, text, kinds)` and go on with the answer as if a pattern had found it, before it asks the customer or hands over."
+    ]
+
+
 class BuilderStage:
     """Runs `analyse` and `implement` stages inside a JailedWorkspace."""
 
@@ -241,7 +264,14 @@ class BuilderStage:
 
         with self.llm.track_stage_spend() as stage_spends:
             try:
-                if self.llm.is_available():
+                if order.kind == "change" and self.llm.is_available() and jail.exists("PLAN.md"):
+                    # Customers wait for a change, and it keeps the architecture: the plan is what the interview found.
+                    actual_provider, actual_model = "deterministic", "change-notes"
+                    notes = "\n".join(f"- {n}" for n in mold.change_notes) or f"- {order.request_text}"
+                    plan_md = f"{jail.read_text('PLAN.md').rstrip()}\n\n## Change {mold.version}\n\nOrder: {order.request_text}\n\n{notes}\n"
+                    if mold.retired_rules:
+                        plan_md += f"\nRules no longer in force: {', '.join(mold.retired_rules)}\n"
+                elif self.llm.is_available():
                     system = (
                         "You are a software architect for a verified delivery harness. "
                         "Write a concise Markdown implementation plan (PLAN.md) for a Python FastAPI product app.\n"
@@ -485,13 +515,15 @@ class BuilderStage:
                 py_files = [p for p in jail.list_files() if p.endswith(".py")]
                 verify_errors = await asyncio.to_thread(self._verify_product_code_sync, repo_dir, py_files)
 
-                # One self-repair pass for compile/import/unit-test errors before hitting the isolated gate
-                if verify_errors and self.llm.is_available():
+                # One self-repair pass for compile/import/unit-test errors before hitting the isolated gate. An app that never asks
+                # its model what an unrecognised ticket says goes through it too, but is not refused for that alone.
+                unread = _never_asks_what_is_wrong(repo_dir, py_files, mold) if self.llm.is_available() else []
+                if (verify_errors or unread) and self.llm.is_available():
                     fix_files = await self._generate_files_with_llm(
                         route=route,
                         mold=mold,
                         jail=jail,
-                        sanitized_gate_feedback=(sanitized_gate_feedback or []) + verify_errors,
+                        sanitized_gate_feedback=(sanitized_gate_feedback or []) + verify_errors + unread,
                         usage_acc=usage_acc,
                     )
                     for rel_path, content in fix_files.items():
@@ -728,6 +760,18 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
             "- ProductWorldClient: async call_tool(name, arguments, idempotency_key=None, approved_override=False)\n"
             "- BoundedExtractor: enabled (bool), async extract_json(schema_instructions, untrusted_text) -> dict | None. "
             "The handler's `extractor` argument is this object and has nothing else: call your own `extractor.py` functions by importing them.\n"
+            "- find_items(text, lines) -> list of {lines, quantity, words, clause}: the lines of an order that a customer's text names, in any "
+            "wording, singular or plural, by part of the name or a generic word (`a meal`), with how many. `lines` is the order record's own "
+            "list of dicts (name under item/name/title, kind, price, qty); fees are skipped. `quantity` is None if the text leaves it open. "
+            "Several `lines` in one answer mean the words fit all of them: their price is settled if it is the same for all, else ask which. "
+            "`clause` is the part of the text about that item, to tell what is wrong with it. An empty list: no item is named. USE IT to decide "
+            "which items and how many, after reading the order, and give it the customer's text (or its clause) as written, with ids and "
+            "prices left in: it skips ids and needs `2 x <price>`. Do not write your own item or quantity patterns.\n"
+            "- async read_problems(extractor, text, kinds) -> list of {kind, clause}: asks the runtime model which of your `kinds` "
+            "({name: what it means in one line}) a customer reports or asks for; each `clause` is quoted from the text. Empty without a "
+            "model. CALL IT whenever your patterns find no problem or request in a ticket, before replying with a question or handing "
+            "over, and treat its answer exactly like a pattern's. Test that path in test_unit.py with a stub extractor (`enabled = True`, "
+            "an async `extract_json` that returns `{'problems': [...]}`) and a sentence your patterns miss.\n"
             "- create_product_app(version: str, handler: async (req, world, store, extractor) -> tuple[status, summary]) -> FastAPI\n"
             "CRITICAL: For event deduplication (e.g. approval.decided), check `store.is_event_done(event_id)` BEFORE acting, "
             "execute side effects with deterministic `idempotency_key` (required on ALL state-changing tools; `approved_override=True` for approved money moves), "
@@ -743,7 +787,15 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
             "return `deferred`, never `handled`.\n"
             "Post in team chat only where the mold says to, not on every hand-over: the ticket's status and note already tell the team.\n"
             "CUSTOMER'S WORDS: ask which item or order is meant only if the text leaves it open. Match item names loosely (case, plural, "
-            "word order, part of the name), count `qty`, and settle several named items as one total.\n"
+            "word order, part of the name), count `qty`, and settle several named items as one total. The same problem comes in many sentence "
+            "shapes (`the X was missing`, `missing X in <order>`, `<order> missing the X`, `no X in my box`): look for the words that "
+            "say what is wrong, never for one sentence pattern. A new value the customer gives (an address, a date, an "
+            "item) may follow its label after a comma, a colon, `is`, `to` or a line break, or come before it. A ticket with two problems gets both settled, each by its own rule and clause. "
+            "A later ticket of the same customer about the same order and the same problem is the same request in whatever words (`still "
+            "waiting for`, `writing again`, `no money yet`): compare order, item and problem, never the text. Unless a rule says otherwise, merge "
+            "it into the first if a tool can, and pay nothing twice; one about another item or problem is a request of its own.\n"
+            "Keep the patterns short: before the app asks the customer a question or hands a ticket over because it did not understand "
+            "the text, it asks `read_problems` what is wrong, and `extractor.extract_json` for any other missing fact, checked against the text.\n"
             f"STATUS the handler returns: {DELIVERY_STATUSES}.\n"
             "MONEY UNITS: read each tool's amount unit from its schema and sample outputs (an integer `amount` is normally "
             "CENTS). Convert at the tool boundary, and compare an approval's amount in the unit you requested it in.\n"
@@ -821,7 +873,45 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
         ]
 
         plan_md = jail.read_text("PLAN.md") if jail.exists("PLAN.md") else None
+        if all(jail.exists(name) for name, _instruction, _lines in file_specs):
+            # A change or a repair: one call sees every file and edits those that need it. Only a file whose edits do not
+            # fit is asked for by itself below.
+            current = {name: jail.read_text(name) for name, _instruction, _lines in file_specs}
+            resp = await self.llm.complete(
+                route=route,
+                system=(
+                    "You are a senior Python engineer in a Verified Delivery Harness.\n"
+                    "The product below exists. Bring its files in line with the mold, the plan and the feedback with the fewest edits: "
+                    "keep every part that still holds. For each file what was asked when it was written:\n\n"
+                    + "\n\n".join(f"{name} (under {lines} lines):\n{instruction}" for name, instruction, lines in file_specs)
+                    + "\n\nNow ignore `Write ONLY` above. " + EDIT_ANSWER + "\nPut the line `### FILE <name>` before the edits of each file, and "
+                    "leave out files that need none. Keep test_unit.py true to the new behaviour. Output nothing else."
+                ),
+                user=json.dumps(
+                    {"architecture_plan": plan_md, "mold": json.loads(mold_json), "runtime_lib_interface": runtime_sig, "gate_or_verify_feedback": feedback_text or None},
+                    indent=2,
+                ) + "".join(f"\n\nCurrent {name}:\n```python\n{text}\n```" for name, text in current.items()),
+                max_tokens=code_tokens(route.model),
+            )
+            acc["input_tokens"] = int(acc["input_tokens"]) + resp.input_tokens
+            acc["output_tokens"] = int(acc["output_tokens"]) + resp.output_tokens
+            acc["cost_usd"] = float(acc["cost_usd"]) + resp.cost_usd
+            acc["provider"] = resp.provider
+            acc["model"] = resp.model
+            answers = edits_by_file(resp.text)
+            if answers and set(answers) <= set(current):
+                cut_off = list(answers)[-1:] if resp.finish_reason in ("length", "max_tokens") else []
+                for name, text in current.items():
+                    edited = apply_edits(text, answers[name]) if name in answers and name not in cut_off else None
+                    if edited is not None and not _parses(edited):
+                        edited = None  # an edit that broke the file: ask for that file by itself
+                    if edited is not None or (name not in answers and not cut_off):
+                        generated[name] = edited if edited is not None else text
+                if len(generated) == len(current):
+                    return generated
         for filename, instruction, max_lines in file_specs:
+            if filename in generated:
+                continue
             existing = jail.read_text(filename) if jail.exists(filename) else None
             prior_context = {k: v for k, v in generated.items()}
             system = (

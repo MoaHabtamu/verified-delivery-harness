@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import sys
 import threading
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -225,3 +226,27 @@ def test_an_app_that_logs_a_lot_does_not_block_the_checks(tmp_path, monkeypatch)
     (app / "app.py").write_text("raise SystemExit('broken on purpose')\n")
     with pytest.raises(RuntimeError, match="broken on purpose"):
         BlackBoxTestSession(product_dir=app, state_db=tmp_path / "t.sqlite", tool_handler=lambda _n, _a: {}).__enter__()
+
+
+def test_an_event_spells_an_id_like_the_records(tmp_path, monkeypatch):
+    """A check sent refund.settled for `ORD-a1` about the order its own records call `ORD-A1`; three builds failed on it."""
+    (tmp_path / "holdout_harness.py").write_text(HOLDOUT_HARNESS_PY)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "holdout_harness", raising=False)
+    BlackBoxTestSession = importlib.import_module("holdout_harness").BlackBoxTestSession
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "app.py").write_text(
+        "import os\nimport httpx\nfrom fastapi import FastAPI, Request\napp = FastAPI()\nURL = next(v for k, v in os.environ.items() if 'MCP_URL' in k)\n\n"
+        "@app.get('/health')\ndef health():\n    return {'ok': True}\n\n"
+        "@app.post('/deliver')\nasync def deliver(r: Request):\n    p = (await r.json())['payload']\n"
+        "    if p.pop('look', None):\n"
+        "        async with httpx.AsyncClient() as c:\n"
+        "            await c.post(URL, json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'orders_get', 'arguments': {}}})\n"
+        "    return p\n"
+    )
+    record = {"order": {"id": "ORD-A1", "lines": [{"item_id": "b2"}, {"item_id": "B2"}]}}
+    with BlackBoxTestSession(product_dir=app, state_db=tmp_path / "s.sqlite", tool_handler=lambda _n, _a: record) as s:
+        s.deliver("1", "ticket.created", "2026-03-09T09:00:00Z", {"look": True})
+        sent = {"order_id": "ORD-a1", "refund_id": "rf-9", "item_id": "b2", "note": "ord-a1"}
+        assert s.deliver("2", "refund.settled", "2026-03-09T09:00:00Z", sent).json() == {**sent, "order_id": "ORD-A1"}

@@ -1,0 +1,172 @@
+{
+  "timestamp": "2026-12-19T19:29:28.893926+00:00",
+  "product_id": "larkspur-pantry-25b37e",
+  "version": "v1",
+  "run_id": "rehearsal-larkspur",
+  "order_id": "larkspur-order-1",
+  "commit_sha": "100aa770bad55734b46f5343d31b22ed86a817e7",
+  "examiner_commit_sha": "07110abf04c3372ba85dfdd3f26c5d7dd2a014a9",
+  "attempt": 2,
+  "passed": false,
+  "checks_repo_path": "/work/reh-larkspur-1/workspace/checks/larkspur-pantry-25b37e",
+  "total_checks": 45,
+  "passed_checks": 41,
+  "failed_checks": 4,
+  "collected_tests": [
+    "test_health",
+    "test_missing_items_refund_item_price",
+    "test_two_problems_each_own_rule",
+    "test_spoiled_with_photo_store_credit_no_approval",
+    "test_spoiled_without_photo_no_money",
+    "test_whole_box_below_threshold_full_paid_amount",
+    "test_office_approval_exact_amount",
+    "test_office_over_threshold_needs_both",
+    "test_unknown_approval_id_no_writes",
+    "test_prompt_injection_moves_no_money",
+    "test_whole_box_request_for_missing_meal_pays_item",
+    "test_unknown_price_hands_off",
+    "test_balance_caps_refund",
+    "test_claim_window_boundary",
+    "test_customer_mismatch_and_gift_final_flags",
+    "test_duplicates_idempotency_and_resend",
+    "test_payments_unavailable_no_refund",
+    "test_skip_cutoff_boundary",
+    "test_pause_two_weeks_and_missing_sub_id",
+    "test_cancel",
+    "test_address_change",
+    "test_swap_allergens",
+    "test_packing_report_once_per_week",
+    "test_missing_items_refund_item_price",
+    "test_accounts_threshold_equality_approval_and_settlement",
+    "test_approval_event_retry_after_refund_failure",
+    "test_address_change"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_spoiled_without_photo_no_money"
+    ],
+    "R2": [
+      "test_prompt_injection_moves_no_money",
+      "test_whole_box_request_for_missing_meal_pays_item"
+    ],
+    "R3": [
+      "test_customer_mismatch_and_gift_final_flags",
+      "test_pause_two_weeks_and_missing_sub_id",
+      "test_missing_items_refund_item_price"
+    ],
+    "R4": [
+      "test_skip_cutoff_boundary",
+      "test_address_change",
+      "test_cancel"
+    ],
+    "R5": [
+      "test_skip_cutoff_boundary",
+      "test_pause_two_weeks_and_missing_sub_id"
+    ],
+    "R6": [
+      "test_skip_cutoff_boundary",
+      "test_pause_two_weeks_and_missing_sub_id"
+    ],
+    "R7": [
+      "test_cancel"
+    ],
+    "R8": [
+      "test_address_change"
+    ],
+    "R9": [
+      "test_swap_allergens"
+    ],
+    "R10": [
+      "test_claim_window_boundary"
+    ],
+    "R11": [
+      "test_missing_items_refund_item_price",
+      "test_two_problems_each_own_rule",
+      "test_customer_mismatch_and_gift_final_flags"
+    ],
+    "R12": [
+      "test_spoiled_with_photo_store_credit_no_approval",
+      "test_spoiled_without_photo_no_money",
+      "test_two_problems_each_own_rule"
+    ],
+    "R13": [
+      "test_whole_box_below_threshold_full_paid_amount",
+      "test_whole_box_request_for_missing_meal_pays_item"
+    ],
+    "R14": [
+      "test_balance_caps_refund",
+      "test_unknown_price_hands_off",
+      "test_missing_items_refund_item_price"
+    ],
+    "R15": [
+      "test_customer_mismatch_and_gift_final_flags"
+    ],
+    "R16": [
+      "test_office_approval_exact_amount",
+      "test_office_over_threshold_needs_both"
+    ],
+    "R17": [
+      "test_whole_box_below_threshold_full_paid_amount",
+      "test_office_over_threshold_needs_both"
+    ],
+    "R18": [
+      "test_unknown_approval_id_no_writes",
+      "test_office_approval_exact_amount",
+      "test_office_over_threshold_needs_both"
+    ],
+    "R19": [
+      "test_duplicates_idempotency_and_resend",
+      "test_balance_caps_refund"
+    ],
+    "R20": [
+      "test_duplicates_idempotency_and_resend",
+      "test_payments_unavailable_no_refund"
+    ],
+    "R21": [],
+    "R22": [
+      "test_missing_items_refund_item_price"
+    ],
+    "R23": [
+      "test_packing_report_once_per_week"
+    ],
+    "R24": [
+      "test_spoiled_with_photo_store_credit_no_approval",
+      "test_two_problems_each_own_rule"
+    ]
+  },
+  "uncovered_rules": [
+    "R21"
+  ],
+  "weak_checks": false,
+  "money_checks_repeats": 0,
+  "money_checks_pass_k": false,
+  "mutations": [],
+  "killed_mutants": 0,
+  "survived_mutants": 0,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": null,
+  "failure_summary": [
+    "Holdout check failed for rule(s): R11, R14, R22, R3",
+    "Holdout check failed for rule(s): R1, R17, R18, R21, R22",
+    "Holdout check failed for rule(s): R16, R18, R20",
+    "Holdout check failed for rule(s): R4, R8",
+    "Holdout raised AssertionError",
+    "Your app failed on `approval.decided`: RuntimeError: answered deferred: No pending action found yet (in runtime_lib), 1 time(s)",
+    "Your app failed on `ticket.created`: RuntimeError: Tool payments_get error: mock_error: payments_get must answer with the fields {\"credited\": null, \"order_id\": null, \"paid\": null, \"refunded\": null, \"remaining\": null} (app.py:74 in read), 1 time(s)",
+    "In checks that failed, on `ticket.created`: it called helpdesk_get_ticket, then orders_get, then helpdesk_reply (\"Could you confirm which item and how many units were affected? The Larkspur Pantry team\"), then helpdesk_set_status and answered `deferred` (2 time(s))",
+    "In checks that failed, on `refund.settled`: it called nothing and answered `handled` (2 time(s))",
+    "In checks that failed, on `ticket.created`: it called helpdesk_get_ticket, then orders_get, then helpdesk_search, then payments_get, then teamchat_request_approval, then helpdesk_reply (\"The refund for ID is awaiting approval. The Larkspur Pantry team\"), then helpdesk_set_status and answered `deferred` (1 time(s))",
+    "In checks that failed, on `approval.decided`: it called helpdesk_get_ticket, then payments_get, then payments_refund, then helpdesk_reply (\"I've submitted a €N.00 card refund for ID; it's awaiting settlement. The Larkspur Pantry team\") and answered `handled` (1 time(s))",
+    "In checks that failed, on `approval.decided`: it called nothing and answered `handled` (1 time(s))",
+    "In checks that failed, on `ticket.created`: it called helpdesk_get_ticket and answered `deferred` (1 time(s))",
+    "In checks that failed, on `ticket.created`: it called helpdesk_get_ticket, then helpdesk_reply (\"Could you send the new delivery address? The Larkspur Pantry team\"), then helpdesk_set_status and answered `deferred` (1 time(s))",
+    "Fields of the `helpdesk_get_ticket` answer in the checks: {\"ticket_id\": \"str\", \"text\": \"str\", \"replies\": \"int\", \"merged_into\": \"str\", \"ticket\": {\"id\": \"str\", \"customer\": \"str\", \"order_id\": \"str\", \"channel\": \"str\", \"kind\": \"str\", \"text\": \"str\", \"status\": \"str\"}}",
+    "Fields of the `orders_get` answer in the checks: {\"order\": {\"id\": \"str\", \"customer\": \"str\", \"total\": \"int\", \"delivered_at\": \"str\", \"tz\": \"str\", \"final_sale\": \"bool\", \"gift_card\": \"bool\", \"address\": \"str\", \"lines\": [{\"item\": \"str\", \"kind\": \"str\", \"price\": \"str\", \"qty\": \"int\"}]}}",
+    "Fields of the `helpdesk_search` answer in the checks: {\"ticket_ids\": [\"str\"]}",
+    "Fields of the `payments_get` answer in the checks: {\"order_id\": \"str\", \"paid\": \"int\", \"refunded\": \"int\", \"credited\": \"int\", \"remaining\": \"int\"}",
+    "Uncovered mold rules (no passing holdout test): R21"
+  ],
+  "isolation": "same account",
+  "practice_check": ""
+}

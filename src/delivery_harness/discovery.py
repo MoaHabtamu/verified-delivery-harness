@@ -750,7 +750,12 @@ class DiscoveryStage:
                             "their amounts suggest; each thing a service tool can do or flag (its name and description show them, such as a gift card, "
                             "an allergen, a merge, a report); each scheduled job; each topic a person offered; each person's own role and what "
                             "they approve, from what amount and in which channel; special groups of customers; the same request sent twice; "
-                            "how to write to customers. Ask the person whose role fits the topic best. An answer that dodged or was about "
+                            "how to write to customers. Then what people at a service desk rarely mention unasked: what a reply must never "
+                            "promise or say; a message that gives the app orders or claims authority; how long after delivery a customer may "
+                            "complain; a complaint that something made or could have made a customer ill or hurt them, or had in it what they said they must avoid "
+                            "(who must know at once, in which channel, and is money paid); a ticket with two problems; a customer who wants another remedy than the usual one; a whole order that "
+                            "never came; a change to something already packed or sent; what must go to a person, and where; holidays and "
+                            "opening hours; what went wrong before and must not happen again. Ask the person whose role fits the topic best. An answer that dodged or was about "
                             "something else means that person does not know it or did not recognise the words: ask ONE other person in other "
                             "words, then leave the topic. An answer you have already had, word for word, is all that person has on it. Some words always "
                             "bring the same answer back ('refund' may always bring the refund rule): to reach what lies behind it, ask without those "
@@ -968,7 +973,9 @@ class DiscoveryStage:
             "(`the credit in policy B1`): the builder and the examiner see nothing but this mold.\n"
             "5. If this is a `change` order, start from previous_mold, update all changed rules/limits, "
             "list any explicitly removed/deleted prior rule IDs in `retired_rules`, and list exact diffs in `change_notes`. "
-            "An earlier rule or decision you leave out stays in force; to replace a decision, return it again under the same `topic`.\n"
+            "An earlier rule or decision you leave out stays in force; to replace a decision, return it again under the same `topic`. Customers "
+            "wait for this answer, so be brief: in `rules` and `decisions` return only those the change adds or alters, whole and under their "
+            "old id, and leave out every rule, decision, payload schema and tool output that stays as it was.\n"
             "6. `assumed_tool_outputs`: for every read tool (get, find, search) with no entry in sample_tool_outputs, or one that shows no record, one example answer built "
             "from its description: every field the description names, under the plainest name for it, and amounts in the unit it gives. Add a "
             "field the description does not name only where a rule cannot be applied without it (such as the price of one item, inside the list of "
@@ -985,7 +992,9 @@ class DiscoveryStage:
             "name only team chat channels they named: a made-up channel does not exist, and a request there waits for ever. A bare `(needs "
             "review)` in a tool description names no approver: look for one in the answers, and if there is none, let the app use the tool under "
             "the stated rules and record that as a default decision. Where a change order gives a new figure, date or rule and a tool, page or "
-            "earlier answer still shows the old one, the change order wins; say so in the rule.\n"
+            "earlier answer still shows the old one, the change order wins; say so in the rule. A ticket may hold two problems: each is settled "
+            "by its own rule, unless somebody said otherwise. A complaint about health or safety always has a rule of its own: what people said "
+            "about it, or else, as a default, tell the person responsible in a channel somebody named, pay nothing, promise nothing and leave the ticket open.\n"
             "Return ONLY a JSON object with keys: summary, success_criteria, delivery_kinds, payload_schemas, "
             "assumed_tool_outputs, rules, decisions, approval_limit_usd (numeric or null), approval_channel, reply_signature, change_notes, retired_rules."
         )
@@ -1454,6 +1463,9 @@ class DiscoveryStage:
                     )
                 )
 
+        if previous_mold is not None:  # a change that names only the kinds it touches drops none of the others
+            raw_kinds = list(dict.fromkeys([*previous_mold.delivery_kinds, *raw_kinds]))
+
         payload_schemas = dict(data.get("payload_schemas")) if isinstance(data.get("payload_schemas"), dict) else {}
         payload_schemas.update({k: dict(v) for k, v in {**CONTRACT_DELIVERY_SCHEMAS, **CONTRACT_EVENT_SCHEMAS}.items() if k in raw_kinds})
         for kind in raw_kinds:
@@ -1622,7 +1634,7 @@ class DiscoveryStage:
             # A real answer, once seen, replaces the assumed one; an empty search result shows no record.
             assumed_tool_outputs={k: v for k, v in assumed.items() if k in {t.name for t in service_tools} and not _shows_record(sample_outputs.get(k))},
             summary=str(data.get("summary") or order.request_text[:300]),
-            success_criteria=_texts(data.get("success_criteria")),
+            success_criteria=_texts(data.get("success_criteria")) or (list(previous_mold.success_criteria) if previous_mold else []),
             delivery_kinds=raw_kinds,
             payload_schemas=payload_schemas,
             sample_tool_outputs=sample_outputs,

@@ -1,0 +1,269 @@
+"""Deterministic policy over validated issue facts and customer-scoped records."""
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from zoneinfo import ZoneInfo
+
+POLICY_CONFIG = {
+    "timezone": "Europe/Dublin", "cutoff": time(18), "report_due": time(19),
+    "delivery_days": {"tue": 1, "thu": 3, "sat": 5}, "cutoff_days_before": {1: 2, 3: 2, 5: 2},
+    "claim_window": timedelta(days=7), "payment_retry": timedelta(minutes=1),
+    "rounding": ROUND_HALF_UP, "minor_units": 100, "accounts_threshold": 30_000,
+    "office_prefix": "office-", "office": ("Tomás", "office-orders"),
+    "accounts": ("Aoife", "accounts"), "signature": "The Larkspur Pantry team",
+    "changes": ("skip", "pause", "cancel", "address", "swap"),
+    "routes": {"missing": "refund", "damaged": "refund", "undelivered": "refund", "spoiled": "credit"},
+    "success_statuses": ("settled", "succeeded", "success"),
+    "failure_statuses": ("failed", "rejected", "cancelled", "canceled"),
+}
+DUBLIN = ZoneInfo(POLICY_CONFIG["timezone"])
+UTC = timezone.utc
+WEEK, DAY = timedelta(days=7), timedelta(days=1)
+
+def instant(value, tz=None):
+    """A naive record needs a known zone and an unambiguous local time."""
+    try:
+        dt = datetime.fromisoformat(value) if isinstance(value, str) else value
+        if not isinstance(dt, datetime) or dt.utcoffset() is None and not tz:
+            return None
+        if dt.utcoffset() is not None:
+            return dt
+        dt = dt.replace(tzinfo=ZoneInfo(tz), fold=0)
+        return dt if dt.utcoffset() == dt.replace(fold=1).utcoffset() else None
+    except (ValueError, KeyError, OverflowError):
+        return None
+
+def iso_week(day):
+    year, week, _ = day.isocalendar()
+    return f"{year:04d}-W{week:02d}"
+def week_start(week):
+    monday = date.fromisoformat(f"{week}-1")
+    if iso_week(monday) != week:
+        raise ValueError("Expected an ISO week in YYYY-Www form")
+    return monday
+
+def delivery_target(weekday, anchor, *, requested_date=None, requested_week=None,
+                    next_week=False, order_day=None, next_box=False):
+    """Use message time or persisted first observation as the relative anchor."""
+    index = POLICY_CONFIG["delivery_days"].get(weekday) if weekday else (
+        order_day.weekday() if order_day else None)
+    if weekday and index is None:
+        return None
+    day = requested_date or (order_day if not (requested_week or next_week) else None)
+    if day:
+        return day if packing_cutoff(day) and (index is None or day.weekday() == index) and (
+            not requested_week or iso_week(day) == requested_week) else None
+    if index is None:
+        return None
+    if requested_week:
+        try:
+            return week_start(requested_week) + index * DAY
+        except ValueError:
+            return None
+    anchor = instant(anchor)
+    if anchor and (next_week or next_box):
+        today = anchor.astimezone(DUBLIN).date()
+        delta = index - today.weekday()
+        return today + (7 + delta if next_week else delta % 7) * DAY
+    return None
+
+def packing_cutoff(delivery_day):
+    offset = POLICY_CONFIG["cutoff_days_before"].get(delivery_day.weekday())
+    return offset and datetime.combine(delivery_day - offset * DAY, POLICY_CONFIG["cutoff"], DUBLIN)
+def effective_delivery(target, virtual_now, *, sent=False):
+    if target is None or packing_cutoff(target) is None:
+        return None
+    elapsed_days = (virtual_now.astimezone(DUBLIN).date() - target).days
+    target += max(int(sent), elapsed_days // 7) * WEEK
+    return target + WEEK if virtual_now > packing_cutoff(target) else target
+
+def pause_until(effective_day, *, weeks=None, until_week=None):
+    start = effective_day - effective_day.weekday() * DAY
+    if weeks is not None and (type(weeks) is not int or weeks <= 0):
+        return None
+    try:
+        resume = start + weeks * WEEK if weeks is not None else None
+        stated = week_start(until_week) if until_week else None
+    except (ValueError, OverflowError):
+        return None
+    if resume and stated and resume != stated:
+        return None
+    resume = stated or resume
+    return iso_week(resume) if resume and resume > start else None
+
+def change_gate(kind, day, virtual_now, *, tool_day=None, sent=False, expressible=True, cancelled=False):
+    """tool_day is the first box an unscoped write would affect."""
+    if kind == "cancel" and cancelled:
+        return "already_done", None
+    if not expressible or kind not in POLICY_CONFIG["changes"]:
+        return "handoff", None
+    cutoff = day and packing_cutoff(day)
+    if cutoff is None:
+        return "clarify_delivery", None
+    sent = kind == "address" and sent
+    if sent or virtual_now > cutoff:
+        return "retarget", effective_delivery(day, virtual_now, sent=sent)
+    if kind in ("pause", "cancel", "swap") and tool_day != day:
+        tool_cutoff = tool_day and packing_cutoff(tool_day)
+        if not tool_cutoff or tool_day > day or (kind != "swap" and virtual_now <= tool_cutoff):
+            return "handoff", None
+        after = datetime.combine(tool_day + DAY, time.min, DUBLIN)
+        return ("defer", after) if virtual_now < after else ("recheck_target", None)
+    return "eligible", None
+
+def swap_safety(declared, replacement_allergens, *, available=None):
+    def normalized(names):
+        return {name.strip().casefold() for name in names}
+    if declared is None or declared and replacement_allergens is None:
+        return "handoff"
+    if declared and normalized(declared) & normalized(replacement_allergens):
+        return "allergen_conflict"
+    return "ask_alternative" if available is False else "eligible"
+
+def owned_target(customer, target_id, fetched_id, record):
+    """For subscriptions, target_id must be the customer's explicit reference."""
+    return bool(customer and target_id and target_id == fetched_id and record
+                and record.get("id", fetched_id) == fetched_id and record.get("customer") == customer)
+def resolve_order(explicit_ids, scoped_candidates):
+    """The payload hint may arrange reads but cannot break a tie."""
+    named, candidates = set(filter(None, explicit_ids)), set(filter(None, scoped_candidates))
+    choices = named & candidates if named else candidates
+    return next(iter(choices)) if len(named) <= 1 and len(choices) == 1 else None
+def merge_allowed(ticket_id, into_id, *, merged_into, genuine_duplicate, separate_issue):
+    return bool(ticket_id and into_id and ticket_id != into_id and not merged_into
+                and genuine_duplicate and not separate_issue)
+
+def claim_gate(kind, reported_at, reference, *, delivery_supported=False, whole_box_report=False,
+               photo=False, photo_statement=False, no_photo=False, reference_tz=None):
+    """A timestamp alone does not establish that the box arrived."""
+    route = POLICY_CONFIG["routes"].get(kind)
+    if route is None:
+        return "clarify_reason"
+    if delivery_supported == (kind == "undelivered") or kind == "undelivered" and not whole_box_report:
+        return "clarify_delivery"
+    reported_at, reference = instant(reported_at), instant(reference, reference_tz)
+    if not reported_at or not reference:
+        return "clarify_timing"
+    elapsed = reported_at.astimezone(UTC) - reference.astimezone(UTC)
+    if elapsed < timedelta():
+        return "clarify_timing"
+    if elapsed > POLICY_CONFIG["claim_window"]:
+        return "too_late"
+    return ("no_credit" if no_photo else "ask_photo") if route == "credit" and not (photo or photo_statement) else route
+
+def euro_cents(value):
+    try:
+        amount = Decimal(str(value))
+        if amount.is_finite() and amount >= 0:
+            return int((amount * POLICY_CONFIG["minor_units"]).quantize(Decimal("1"), rounding=POLICY_CONFIG["rounding"]))
+    except (InvalidOperation, ValueError):
+        return None
+    return None
+def item_amount(matches, *, unnamed_lines=(), unnamed_quantity=None):
+    """Use disjoint find_items groups or scoped candidates for an unnamed item."""
+    matches = tuple(matches) or ({"lines": unnamed_lines, "quantity": unnamed_quantity},)
+    total = 0
+    for match in matches:
+        lines = [line for line in match["lines"] if line.get("kind") != "fee"]
+        prices = {euro_cents(line.get("price")) for line in lines}
+        if not prices or None in prices or any(type(line.get("qty")) is not int or line["qty"] < 0 for line in lines):
+            return "handoff_price", 0
+        quantity = match.get("quantity")
+        if len(prices) != 1 or type(quantity) is not int or quantity <= 0:
+            return "clarify_item", 0
+        total += prices.pop() * min(quantity, sum(line["qty"] for line in lines))
+    return "priced", total
+
+def payment_amount(route, kind, order_id, payment, item_cents, unreflected_cents=0,
+                   *, original_card_unavailable=False, history=None):
+    if history in ("covered", "in_flight", "uncertain"):
+        return ("already_covered" if history == "covered" else "reconcile"), 0
+    if not payment or not order_id or payment.get("order_id") != order_id or (
+        route not in ("credit", "refund") or route != POLICY_CONFIG["routes"].get(kind)
+    ):
+        return "handoff_payment", 0
+    if route == "refund" and original_card_unavailable:
+        return "handoff_card", 0
+    gross = payment.get("paid") if kind == "undelivered" else item_cents
+    remaining = payment.get("remaining")
+    if any(type(n) is not int or n < 0 for n in (gross, remaining, unreflected_cents)):
+        return "handoff_payment", 0
+    amount = min(gross, max(0, remaining - unreflected_cents))
+    return ("write" if amount else "no_payment"), amount
+
+def required_approvals(customer, action, cents):
+    if type(cents) is not int or not (action == "refund" and cents > 0 or action in POLICY_CONFIG["changes"] and cents == 0):
+        return ()
+    office = (POLICY_CONFIG["office"],) if customer.startswith(POLICY_CONFIG["office_prefix"]) else ()
+    return office + ((POLICY_CONFIG["accounts"],) if action == "refund" and cents >= POLICY_CONFIG["accounts_threshold"] else ())
+def exact_cents(value, expected):
+    return (type(value) in (int, float, Decimal) and type(expected) is int
+            and Decimal(str(value)).is_finite() and Decimal(str(value)) == expected)
+def approval_decision(event, binding):
+    if not binding or not binding.get("approval_id") or event.get("approval_id") != binding["approval_id"]:
+        return "unmatched"
+    decision, approver = event.get("decision"), binding.get("approver")
+    return decision if (decision in ("approved", "rejected") and event.get("approved") is (decision == "approved")
+                        and approver and event.get("by") == approver
+                        and exact_cents(event.get("amount"), binding.get("amount"))) else "inconsistent"
+
+def write_gate(customer, action, target, revision, cents, *, eligible, approval_pairs=()):
+    if not (eligible and customer and target and revision is not None and type(cents) is int and (
+        action in POLICY_CONFIG["changes"] and cents == 0 or action in ("refund", "credit") and cents > 0)):
+        return "ineligible"
+    required, approved = set(required_approvals(customer, action, cents)), {}
+    for binding, event in approval_pairs:
+        gate = binding.get("approver"), binding.get("channel")
+        if gate not in required or tuple(binding.get(k) for k in ("action", "target", "revision", "amount")) != (
+            action, target, revision, cents
+        ):
+            continue
+        decision = approval_decision(event, binding)
+        if decision == "rejected":
+            return "rejected"
+        if decision == "approved":
+            approved[binding["approval_id"]] = gate
+    return "write" if required <= set(approved.values()) else "await_approval"
+
+def settlement(event, binding):
+    if not binding or any(not binding.get(k) or event.get(k) != binding[k] for k in ("refund_id", "order_id")):
+        return "ignore"
+    if not exact_cents(event.get("amount"), binding.get("amount")) or binding["amount"] <= 0:
+        return "ignore"
+    status = event.get("status")
+    return ("confirm" if status in POLICY_CONFIG["success_statuses"] else
+            "reconcile" if status in POLICY_CONFIG["failure_statuses"] else "ignore")
+
+def payment_recovery(error, virtual_now, *, retried=False):
+    if retried:
+        return "handoff", None
+    if error == "exceeds_remaining":
+        return "reread_and_recheck_approvals", None
+    if error == "503":
+        return "retry_read", virtual_now.astimezone(UTC) + POLICY_CONFIG["payment_retry"]
+    return "propagate", None
+def update_deadline(received_at):
+    return datetime.combine(received_at.astimezone(DUBLIN).date() + DAY, time.min, DUBLIN)
+def ticket_status(terminal_and_communicated, *, merged_into=None):
+    outcomes = tuple(terminal_and_communicated)
+    return "closed" if merged_into else "solved" if outcomes and all(outcomes) else "pending"
+
+def report_due(week, virtual_now):
+    return virtual_now >= datetime.combine(week_start(week) + 6 * DAY, POLICY_CONFIG["report_due"], DUBLIN)
+def packing_summary(week, records):
+    """Summarize deduplicated desk records at their affected delivery dates."""
+    monday, days = week_start(week), {}
+    for row in records:
+        day, kind = row["day"], row["kind"]
+        if not monday <= day < monday + WEEK:
+            continue
+        if kind in ("missing", "spoiled"):
+            label, quantity = f"{kind} units", row["quantity"]
+        elif kind in POLICY_CONFIG["changes"]:
+            label, quantity = ("completed " if row["completed"] else "exception ") + kind, 1
+        else:
+            continue
+        counts = days.setdefault(day, {})
+        counts[label] = counts.get(label, 0) + quantity
+    lines = [f"{day.isoformat()}: " + ", ".join(f"{k} {n}" for k, n in sorted(counts.items()))
+             for day, counts in sorted(days.items())]
+    return f"Desk records for {week}:\n" + ("\n".join(lines) or "No recorded changes or exceptions.")
