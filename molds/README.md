@@ -32,7 +32,10 @@ R10, R11 and R15 move money, so a client should confirm those three first. One m
 
 The mold of the change order (`larkspur-pantry-063a36-v2.yaml`) keeps 16 of the 20 rules word for word, so the guesses above stand in it too. It
 changes R4, R11, R13 and R15. What it had to decide alone is marked as a default: the new 20 euro limit counts all missing items of one
-claim together, Tomás is asked before Aoife, and how the switch treats work already started. The app does not always add the items up
+claim together, Tomás is asked before Aoife (he did say "first", `v2:Q5`), and how the switch treats work already started, which the
+released app does differently (`CLAIMS.md`, gap 3). Its `approval_limit_usd` of 20.00, also
+marked as a default, is the lowest of two limits and stops other refunds above 20.00 as well, against R15. In v1 the same field is empty
+although Aoife had named 300 euros (`CLAIMS.md`, gaps 3 and 9). The app does not always add the items up
 (`CLAIMS.md`, gap 3). The molds of attempts 2 and 3 were not read this way.
 
 The four Halden Trail molds mark no rule as a default. Their rules were written by hand for that client and each source was picked by

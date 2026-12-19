@@ -1087,7 +1087,7 @@ class HarnessOrchestrator:
                         return not practice_problems
 
                     out_of_budget = ""
-                    examiner_repairs = 0  # at most one per attempt and two per order: each could loosen a check
+                    examiner_repairs = 0  # two per order, or four if the checks only miss planted bugs: each could loosen a check
                     for attempt in range(1, self.config.max_build_retries + 1):
                         if gated is not None and llm.run_spend_usd() >= llm.budget_usd / 2:
                             break  # it can be released as it is: the change order and the shift need the rest

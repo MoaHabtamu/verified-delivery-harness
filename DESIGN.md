@@ -19,7 +19,7 @@ The front door (`src/delivery_harness/server.py`) is a Starlette + official `mcp
 
 ## 3. Stage Loop, Routing, and Ledger
 
-Orders execute seven tracked stages: `discover -> analyse -> examine -> implement -> evaluate -> practice -> deploy`, plus live `runtime_extract`. `practice` runs a new product that passed the gate against the client's practice copy; changes skip it. If the gate fails, the examiner may repair its own checks at most twice per order, and every repair is a commit in the checks repository. Nobody reviews a repair, and one of them let a mistake through (CLAIMS gap 3).
+Orders execute seven tracked stages: `discover -> analyse -> examine -> implement -> evaluate -> practice -> deploy`, plus live `runtime_extract`. `practice` runs a new product that passed the gate against the client's practice copy; changes skip it. If the gate fails, the examiner may repair its own checks at most twice per order (twice more if they only miss too many planted bugs), and every repair is a commit in the checks repository. Nobody reviews a repair, and one of them let a mistake through (CLAIMS gap 3).
 
 | Stage | Component | Default Provider / Model | Rationale |
 | :--- | :--- | :--- | :--- |

@@ -1,6 +1,6 @@
 # Results
 
-Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl`, `ledger/routing_changes.jsonl`, and `deliveries/*.jsonl`.
+Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl` and `deliveries/*.jsonl`; the routing changes are from `ledger/routing_note.md`, or `ledger/routing_changes.jsonl` where that exists.
 
 ## Totals
 
@@ -59,8 +59,8 @@ The harness logs a change of route in `ledger/routing_changes.jsonl` only if it 
 | Stage | Before | After | Reason | Measured effect |
 | :--- | :--- | :--- | :--- | :--- |
 | `analyse`, change orders | GPT Sol | no model: the change's plan is written from its rules (`change-notes`) | In rehearsal 15 the change ran out of time, and a plan that only repeats the new rules needs no model | Before: 3 calls, 20.4 s and $0.045 each (replays 2 and 3 of rehearsal 13, rehearsal 15). After: 2 calls, 0.0 s and $0.000 each (rehearsal 16, attempt 4). Both changes planned this way passed the gate and went live |
-| `implement`, attempt 1 | GPT Sol | `safe-degraded-fallback`, chosen by the harness itself | Every one of its five builds had failed the checks | Before: 5 builds, 1343 s and $2.61, at most 17 of 35 checks, nothing to release. After: 0.0 s and $0.00, released. It moves no money, 1 of 42 outcomes was right and the run scored 42 (`ledger/sim_hours_grades.json`) |
-| `implement` and `examine`, between rehearsals 12 and 13 | GLM 5.3 free for both | GPT Sol builds, Claude Opus writes the checks | The free model's builds kept failing, and it was rate limited through its repairs | Before: building $0.00, checks 1 call, 116.0 s and $0.000 each, best build 5 of 24 checks. After: building $1.86, checks 3 calls, 120.6 s and $0.453 each, three builds passed all 45 checks. Neither rehearsal released a model's build. The harness also changed in between, so not all of this is the models' doing |
+| `implement`, attempt 1 | GPT Sol | `safe-degraded-fallback`, chosen by the harness itself | Every one of its five builds had failed the checks | Before: 5 builds, 1343 s and $2.61, at most 17 of 35 checks, nothing to release. After: $0.00, time not measured, released. It moves no money, 1 of 42 outcomes was right and the run scored 42 (`ledger/sim_hours_grades.json`) |
+| `implement` and `examine`, between rehearsals 12 and 13 | GLM 5.3 free for both (two repairs by GLM 5.3 flash) | GPT Sol builds, Claude Opus writes the checks | The free model's builds kept failing, and it was rate limited through its repairs | Before: building $0.004, checks 1 call, 116.0 s and $0.000 each, best build 5 of 24 checks. After: building $1.86, checks 3 calls, 120.6 s and $0.453 each, three builds passed all 45 checks. Neither rehearsal released a model's build. The harness also changed in between, so not all of this is the models' doing |
 | `discover`, `analyse`, `examine`, `implement`, interim to Friday | the Halden Trail template, no model | GPT Sol, with Claude Opus for `examine` | The template knows only Halden Trail; without a model a new client gets the safe fallback | Before: $0.00 a release. After: $3.08 to $4.17 for each first version a model built (table above). On Larkspur Pantry the fallback scored 42 (attempt 1, stopped early) and the models' apps 61, 84 and 96. The harness was improved between attempts too |
 
 Earlier model changes between rehearsals, with their effects, are in `REHEARSALS.md`. They are not from a Sim Hours run.

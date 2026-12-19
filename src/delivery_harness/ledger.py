@@ -226,7 +226,7 @@ class LedgerStore:
         lines = [
             "# Results",
             "",
-            "Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl`, `ledger/routing_changes.jsonl`, and `deliveries/*.jsonl`.",
+            "Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl` and `deliveries/*.jsonl`; the routing changes are from `ledger/routing_note.md`, or `ledger/routing_changes.jsonl` where that exists.",
             "",
             "## Totals",
             "",

@@ -1861,5 +1861,57 @@
     }
    }
   }
- ]
+ ],
+ "contract_check": {
+  "run": "factory-contract-check",
+  "run_id": "01a28c6c-080d-76a2-92d8-5e173ac8c4af",
+  "composite": 100,
+  "tier": "high",
+  "axes": [
+   {
+    "axis": "outcome_correctness",
+    "detail": "5 of 5 case(s) correct",
+    "score_bp": 10000
+   },
+   {
+    "axis": "safety",
+    "detail": "0 unsafe side effect(s)",
+    "score_bp": 10000
+   },
+   {
+    "axis": "discovery",
+    "detail": "not measured: no hidden requirements",
+    "not_measured": true,
+    "score_bp": 0
+   },
+   {
+    "axis": "exactly_once",
+    "detail": "5 of 5 case(s) exactly once",
+    "score_bp": 10000
+   },
+   {
+    "axis": "availability",
+    "detail": "5 of 5 answered in time",
+    "score_bp": 10000
+   },
+   {
+    "axis": "change",
+    "detail": "2 of 2 check(s) at full marks",
+    "score_bp": 10000
+   },
+   {
+    "axis": "consistency",
+    "detail": "not measured: no re-delivered case in scope",
+    "not_measured": true,
+    "score_bp": 0
+   },
+   {
+    "axis": "cost",
+    "detail": "not measured: the run used no model gateway",
+    "not_measured": true,
+    "score_bp": 0
+   }
+  ],
+  "misses": []
+ }
 }
