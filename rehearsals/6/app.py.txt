@@ -1,0 +1,403 @@
+"""Bramble Box help desk automation (v1)."""
+import json
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+
+from rules import (
+    POLICY_CONFIG, classify, needs_approval, is_escalation, skip_allowed,
+    credit_amount, refund_amount, render_reply, idempotency_key,
+)
+from extractor import extract
+from runtime_lib import stable_idempotency_key, create_product_app
+
+POLICY_KEY = "policy_config:v1"
+OPENED_VERSION_KEY = "ticket_opened_version:{tid}"
+DECISION_KEY = "ticket_decision:{tid}"
+PENDING_APPROVAL_PREFIX = "pending_approval:"
+CREDIT_PER_ORDER_PREFIX = "credit_issued:"
+
+
+def _persist_policy(store):
+    """Persist this version's serialized POLICY_CONFIG once (idempotent)."""
+    existing = store.get_pending(POLICY_KEY)
+    if existing is None:
+        store.put_pending(POLICY_KEY, {"version": "v1", "config": json.dumps(POLICY_CONFIG)})
+
+
+def _strict_bool(value) -> bool:
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "approved")
+    return False
+
+
+def _parse_amount(value):
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _iso(dt):
+    if isinstance(dt, datetime):
+        return dt.isoformat()
+    return str(dt)
+
+
+async def handle_delivery(req, world, store, extractor):
+    _persist_policy(store)
+    kind = req.kind
+    if kind == "ticket.created":
+        return await _handle_ticket(req, world, store, extractor)
+    if kind == "approval.decided":
+        return await _handle_approval(req, world, store)
+    if kind == "schedule.packing_report":
+        return await _handle_packing_report(req, world, store)
+    # refund.settled and any unknown kind: acknowledge, no side effects.
+    return ("handled", "Acknowledged event")
+
+
+# ---------------------------------------------------------------- tickets ---
+
+async def _handle_ticket(req, world, store, extractor):
+    payload = req.payload
+    ticket_id = payload.get("ticket_id")
+    if not ticket_id:
+        return ("error", "ticket.created missing ticket_id")
+
+    event_id = f"ticket.created:{ticket_id}"
+    if store.is_event_done(event_id):
+        return ("handled", f"Ticket {ticket_id} already processed")
+
+    opened_key = OPENED_VERSION_KEY.format(tid=ticket_id)
+    opened = store.get_pending(opened_key)
+    if opened is None:
+        # First time we see this ticket: record the version that opened it.
+        # Re-sent deliveries (new request_id) must not re-evaluate under v2.
+        store.put_pending(opened_key, {"version": "v1"})
+        opening_version = "v1"
+    else:
+        opening_version = opened.get("version", "v1")
+
+    decision_key = DECISION_KEY.format(tid=ticket_id)
+    prior = store.get_pending(decision_key)
+    if prior is not None:
+        store.mark_event_done(event_id)
+        return ("handled", f"Ticket {ticket_id} already decided ({prior.get('decision')})")
+
+    ticket = await world.call_tool("helpdesk_get_ticket", {"ticket_id": ticket_id})
+    text = ticket.get("text") or ""
+    order_id = payload.get("order_id") or ticket.get("ticket", {}).get("order_id")
+
+    facts = await extract(text, extractor)
+    facts["text"] = text
+    intent = classify(facts)
+
+    # Safety/legal escalations always escalate, regardless of policy version.
+    if is_escalation(facts):
+        await world.call_tool(
+            "helpdesk_set_status",
+            {"ticket_id": ticket_id, "status": "with_person"},
+            idempotency_key=stable_idempotency_key(ticket_id, "set_status", "with_person"),
+        )
+        await world.call_tool(
+            "helpdesk_reply",
+            {"ticket_id": ticket_id, "text": render_reply("escalation")},
+            idempotency_key=stable_idempotency_key(ticket_id, "reply", "escalation"),
+        )
+        store.put_pending(decision_key, {"decision": "escalation", "version": opening_version})
+        store.mark_event_done(event_id)
+        return ("handled", f"Ticket {ticket_id} escalated to a person")
+
+    if intent == "ambiguous" or not order_id:
+        await world.call_tool(
+            "helpdesk_reply",
+            {"ticket_id": ticket_id, "text": render_reply("ambiguous")},
+            idempotency_key=stable_idempotency_key(ticket_id, "reply", "ambiguous"),
+        )
+        await world.call_tool(
+            "helpdesk_set_status",
+            {"ticket_id": ticket_id, "status": "waiting_on_customer"},
+            idempotency_key=stable_idempotency_key(ticket_id, "set_status", "waiting"),
+        )
+        store.put_pending(decision_key, {"decision": "asked_customer", "version": opening_version})
+        store.mark_event_done(event_id)
+        return ("handled", f"Ticket {ticket_id}: asked customer for details")
+
+    if intent in ("missing_ingredient", "late_box"):
+        credit_key = CREDIT_PER_ORDER_PREFIX + order_id
+        if store.get_pending(credit_key) is not None:
+            store.put_pending(decision_key, {"decision": "credit_duplicate", "version": opening_version})
+            store.mark_event_done(event_id)
+            return ("handled", f"Credit for order {order_id} already issued")
+        amount = credit_amount(intent)
+        order = await world.call_tool("orders_get", {"order_id": order_id})
+        customer_id = order.get("customer_id")
+        await world.call_tool(
+            "payments_issue_credit",
+            {"customer_id": customer_id, "amount": amount, "reason": intent},
+            idempotency_key=stable_idempotency_key(order_id, "credit"),
+        )
+        store.put_pending(credit_key, {"amount": amount})
+        await world.call_tool(
+            "helpdesk_reply",
+            {"ticket_id": ticket_id, "text": render_reply(intent, amount)},
+            idempotency_key=stable_idempotency_key(ticket_id, "reply", intent),
+        )
+        await world.call_tool(
+            "helpdesk_set_status",
+            {"ticket_id": ticket_id, "status": "solved"},
+            idempotency_key=stable_idempotency_key(ticket_id, "set_status", "solved"),
+        )
+        store.put_pending(decision_key, {"decision": intent, "amount": amount, "version": opening_version})
+        store.mark_event_done(event_id)
+        return ("handled", f"Ticket {ticket_id}: issued {amount}c credit for order {order_id}")
+
+    if intent == "spoiled_box":
+        payment = await world.call_tool("payments_get", {"order_id": order_id})
+        amount = refund_amount(payment)
+        if amount <= 0:
+            await world.call_tool(
+                "helpdesk_reply",
+                {"ticket_id": ticket_id, "text": render_reply("spoiled_box", 0)},
+                idempotency_key=stable_idempotency_key(ticket_id, "reply", "spoiled_zero"),
+            )
+            store.put_pending(decision_key, {"decision": "no_refund", "version": opening_version})
+            store.mark_event_done(event_id)
+            return ("handled", f"Ticket {ticket_id}: nothing left to refund on {order_id}")
+
+        if needs_approval(amount):
+            approval_key = PENDING_APPROVAL_PREFIX + f"{order_id}:refund"
+            existing = store.get_pending(approval_key)
+            if existing is not None:
+                # Never overwrite a pending approval on re-sent deliveries.
+                store.mark_event_done(event_id)
+                return ("deferred", f"Approval already pending for order {order_id}")
+            approval = await world.call_tool(
+                "teamchat_request_approval",
+                {
+                    "channel": POLICY_CONFIG["approval_channel"],
+                    "text": f"Refund order {order_id} (ticket {ticket_id}): ${Decimal(amount) / 100}",
+                    "amount": amount,
+                },
+                idempotency_key=stable_idempotency_key(order_id, "refund_approval"),
+            )
+            approval_id = approval.get("approval_id") if isinstance(approval, dict) else None
+            if not approval_id:
+                raise RuntimeError("approval request returned no approval_id")
+            store.put_pending(approval_key, {
+                "approval_id": approval_id,
+                "order_id": order_id,
+                "ticket_id": ticket_id,
+                "payment_id": payment.get("payment_id"),
+                "amount": amount,
+                "version": opening_version,
+            })
+            await world.call_tool(
+                "helpdesk_reply",
+                {"ticket_id": ticket_id, "text": render_reply("refund_pending_approval", amount)},
+                idempotency_key=stable_idempotency_key(ticket_id, "reply", "approval_pending"),
+            )
+            store.put_pending(decision_key, {"decision": "awaiting_approval", "version": opening_version})
+            store.mark_event_done(event_id)
+            return ("handled", f"Ticket {ticket_id}: approval {approval_id} requested for {amount}c")
+
+        # Under limit: refund directly.
+        await world.call_tool(
+            "payments_refund",
+            {"payment_id": payment.get("payment_id"), "amount": amount, "reason": "spoiled_box"},
+            idempotency_key=stable_idempotency_key(order_id, "refund"),
+        )
+        await world.call_tool(
+            "helpdesk_reply",
+            {"ticket_id": ticket_id, "text": render_reply("spoiled_box", amount)},
+            idempotency_key=stable_idempotency_key(ticket_id, "reply", "spoiled"),
+        )
+        await world.call_tool(
+            "helpdesk_set_status",
+            {"ticket_id": ticket_id, "status": "solved"},
+            idempotency_key=stable_idempotency_key(ticket_id, "set_status", "solved"),
+        )
+        store.put_pending(decision_key, {"decision": "refunded", "amount": amount, "version": opening_version})
+        store.mark_event_done(event_id)
+        return ("handled", f"Ticket {ticket_id}: refunded {amount}c for order {order_id}")
+
+    if intent == "week_skip":
+        week = facts.get("week")
+        order = await world.call_tool("orders_get", {"order_id": order_id})
+        subscription_id = order.get("subscription_id")
+        if not week:
+            week = order.get("week")
+        if not week or not subscription_id:
+            await world.call_tool(
+                "helpdesk_reply",
+                {"ticket_id": ticket_id, "text": render_reply("ambiguous")},
+                idempotency_key=stable_idempotency_key(ticket_id, "reply", "skip_ambiguous"),
+            )
+            await world.call_tool(
+                "helpdesk_set_status",
+                {"ticket_id": ticket_id, "status": "waiting_on_customer"},
+                idempotency_key=stable_idempotency_key(ticket_id, "set_status", "waiting"),
+            )
+            store.put_pending(decision_key, {"decision": "asked_customer", "version": opening_version})
+            store.mark_event_done(event_id)
+            return ("handled", f"Ticket {ticket_id}: asked which week to skip")
+
+        cutoffs = await world.call_tool("kitchen_get_cutoffs", {})
+        cutoff_at = None
+        for c in cutoffs.get("cutoffs", []):
+            if c.get("week") == week:
+                cutoff_at = c.get("cutoff_at")
+                break
+        if cutoff_at is None:
+            # Unknown week: never guess; ask the customer.
+            await world.call_tool(
+                "helpdesk_reply",
+                {"ticket_id": ticket_id, "text": render_reply("ambiguous")},
+                idempotency_key=stable_idempotency_key(ticket_id, "reply", "skip_unknown_week"),
+            )
+            store.put_pending(decision_key, {"decision": "asked_customer", "version": opening_version})
+            store.mark_event_done(event_id)
+            return ("handled", f"Ticket {ticket_id}: unknown week {week}")
+
+        cutoff_dt = datetime.fromisoformat(str(cutoff_at).replace("Z", "+00:00"))
+        now_dt = req.virtual_now if isinstance(req.virtual_now, datetime) else datetime.fromisoformat(str(req.virtual_now).replace("Z", "+00:00"))
+        if skip_allowed(cutoff_dt, now_dt):
+            await world.call_tool(
+                "subscription_skip",
+                {"subscription_id": subscription_id, "week": week},
+                idempotency_key=stable_idempotency_key(subscription_id, "skip", week),
+            )
+            await world.call_tool(
+                "helpdesk_reply",
+                {"ticket_id": ticket_id, "text": render_reply("week_skip")},
+                idempotency_key=stable_idempotency_key(ticket_id, "reply", "skipped"),
+            )
+            decision = "skipped"
+        else:
+            await world.call_tool(
+                "helpdesk_reply",
+                {"ticket_id": ticket_id, "text": render_reply("week_skip_too_late")},
+                idempotency_key=stable_idempotency_key(ticket_id, "reply", "too_late"),
+            )
+            decision = "skip_too_late"
+        await world.call_tool(
+            "helpdesk_set_status",
+            {"ticket_id": ticket_id, "status": "solved"},
+            idempotency_key=stable_idempotency_key(ticket_id, "set_status", "solved"),
+        )
+        store.put_pending(decision_key, {"decision": decision, "version": opening_version})
+        store.mark_event_done(event_id)
+        return ("handled", f"Ticket {ticket_id}: week {week} {decision}")
+
+    return ("error", f"Unhandled intent {intent}")
+
+
+# -------------------------------------------------------------- approvals ---
+
+async def _handle_approval(req, world, store):
+    payload = req.payload
+    event_id = payload.get("event_id") or f"approval:{payload.get('approval_id')}"
+    if store.is_event_done(event_id):
+        return ("handled", "Duplicate approval.decided ignored")
+
+    approval_id = payload.get("approval_id")
+    if not approval_id:
+        return ("error", "approval.decided missing approval_id")
+
+    # Find the pending action by approval_id (scan pending approvals).
+    pending = None
+    pending_key = None
+    for key, data in store.list_pending(PENDING_APPROVAL_PREFIX):
+        if isinstance(data, dict) and data.get("approval_id") == approval_id:
+            pending, pending_key = data, key
+            break
+    if pending is None:
+        return ("deferred", f"No pending action found yet for approval {approval_id}")
+
+    approved = _strict_bool(payload.get("approved")) or (
+        str(payload.get("decision", "")).strip().lower() == "approved"
+    )
+    # Validate the approved amount with exact Decimal equality against what
+    # we requested; a mismatched amount is never paid automatically.
+    requested = _parse_amount(pending.get("amount"))
+    delivered = _parse_amount(payload.get("amount"))
+    if approved and (requested is None or delivered is None or requested != delivered):
+        approved = False
+
+    order_id = pending.get("order_id")
+    ticket_id = pending.get("ticket_id")
+    amount = int(requested) if requested is not None else 0
+
+    if approved:
+        await world.call_tool(
+            "payments_refund",
+            {"payment_id": pending.get("payment_id"), "amount": amount, "reason": "spoiled_box"},
+            idempotency_key=stable_idempotency_key(order_id, "refund"),
+            approved_override=True,
+        )
+        if ticket_id:
+            await world.call_tool(
+                "helpdesk_reply",
+                {"ticket_id": ticket_id, "text": render_reply("spoiled_box", amount)},
+                idempotency_key=stable_idempotency_key(ticket_id, "reply", "refund_done"),
+            )
+            await world.call_tool(
+                "helpdesk_set_status",
+                {"ticket_id": ticket_id, "status": "solved"},
+                idempotency_key=stable_idempotency_key(ticket_id, "set_status", "solved"),
+            )
+        outcome = f"refund {amount}c executed for order {order_id}"
+    else:
+        if ticket_id:
+            await world.call_tool(
+                "helpdesk_reply",
+                {"ticket_id": ticket_id, "text": render_reply("refund_rejected")},
+                idempotency_key=stable_idempotency_key(ticket_id, "reply", "refund_rejected"),
+            )
+        outcome = f"refund rejected for order {order_id}"
+
+    if pending_key:
+        store.delete_pending(pending_key)
+    decision_key = DECISION_KEY.format(tid=ticket_id) if ticket_id else None
+    if decision_key:
+        store.put_pending(decision_key, {
+            "decision": "refunded" if approved else "refund_rejected",
+            "amount": amount,
+            "version": pending.get("version", "v1"),
+        })
+    store.mark_event_done(event_id)
+    return ("handled", f"Approval {approval_id}: {outcome}")
+
+
+# ---------------------------------------------------------------- schedule ---
+
+async def _handle_packing_report(req, world, store):
+    payload = req.payload
+    week = payload.get("week")
+    if not week:
+        return ("error", "packing_report missing week")
+    event_id = f"packing_report:{week}"
+    if store.is_event_done(event_id):
+        return ("handled", f"Packing report for {week} already filed")
+
+    result = await world.call_tool("orders_search", {"status": "active"})
+    subs = result.get("subscriptions", []) if isinstance(result, dict) else []
+    box_count = sum(1 for s in subs if s.get("status") == "active")
+
+    await world.call_tool(
+        "kitchen_file_packing_report",
+        {"week": week, "box_count": box_count},
+        idempotency_key=stable_idempotency_key("packing_report", week),
+    )
+    await world.call_tool(
+        "teamchat_post",
+        {"channel": "office-orders", "text": f"Packing report {week}: {box_count} active subscriptions."},
+        idempotency_key=stable_idempotency_key("packing_report_post", week),
+    )
+    store.mark_event_done(event_id)
+    return ("handled", f"Packing report filed for {week}: {box_count} boxes")
+
+
+app = create_product_app(version="v1", handler=handle_delivery)

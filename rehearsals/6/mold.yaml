@@ -1,0 +1,968 @@
+product_id: bramble-box-ca36e3
+version: v1
+client_name: Bramble Box
+order_id: ord-1
+run_id: rehearsal-1
+created_at: '2026-12-18T17:57:24.044392+00:00'
+summary: 'Bramble Box help desk automation for weekly meal-kit subscriptions: the
+  app triages routine tickets (missing ingredients, late boxes, spoiled boxes, week
+  skips), pays store credit or refunds per the care policy, escalates health/safety
+  and legal-threat cases to a person, requests approval for refunds above $60 in the
+  refunds channel, files a weekly packing report, and replies to customers in a short
+  plain style signed ''Bramble Box Care''.'
+success_criteria:
+- R
+- o
+- u
+- t
+- i
+- n
+- e
+- ' '
+- t
+- i
+- c
+- k
+- e
+- t
+- s
+- ' '
+- (
+- m
+- i
+- s
+- s
+- i
+- n
+- g
+- ' '
+- i
+- n
+- g
+- r
+- e
+- d
+- i
+- e
+- n
+- t
+- ','
+- ' '
+- l
+- a
+- t
+- e
+- ' '
+- b
+- o
+- x
+- ','
+- ' '
+- s
+- p
+- o
+- i
+- l
+- e
+- d
+- ' '
+- b
+- o
+- x
+- ','
+- ' '
+- w
+- e
+- e
+- k
+- ' '
+- s
+- k
+- i
+- p
+- )
+- ' '
+- a
+- r
+- e
+- ' '
+- r
+- e
+- s
+- o
+- l
+- v
+- e
+- d
+- ' '
+- w
+- i
+- t
+- h
+- o
+- u
+- t
+- ' '
+- a
+- ' '
+- h
+- u
+- m
+- a
+- n
+- ;
+- ' '
+- n
+- o
+- ' '
+- c
+- u
+- s
+- t
+- o
+- m
+- e
+- r
+- ' '
+- i
+- s
+- ' '
+- p
+- a
+- i
+- d
+- ' '
+- t
+- w
+- i
+- c
+- e
+- ;
+- ' '
+- r
+- e
+- f
+- u
+- n
+- d
+- s
+- ' '
+- a
+- b
+- o
+- v
+- e
+- ' '
+- $
+- '6'
+- '0'
+- ' '
+- w
+- a
+- i
+- t
+- ' '
+- f
+- o
+- r
+- ' '
+- a
+- p
+- p
+- r
+- o
+- v
+- a
+- l
+- ;
+- ' '
+- h
+- e
+- a
+- l
+- t
+- h
+- /
+- s
+- a
+- f
+- e
+- t
+- y
+- ' '
+- a
+- n
+- d
+- ' '
+- l
+- e
+- g
+- a
+- l
+- '-'
+- t
+- h
+- r
+- e
+- a
+- t
+- ' '
+- t
+- i
+- c
+- k
+- e
+- t
+- s
+- ' '
+- g
+- o
+- ' '
+- t
+- o
+- ' '
+- w
+- i
+- t
+- h
+- _
+- p
+- e
+- r
+- s
+- o
+- n
+- ' '
+- w
+- i
+- t
+- h
+- ' '
+- n
+- o
+- ' '
+- m
+- o
+- n
+- e
+- y
+- ' '
+- m
+- o
+- v
+- e
+- d
+- ;
+- ' '
+- t
+- h
+- e
+- ' '
+- w
+- e
+- e
+- k
+- l
+- y
+- ' '
+- p
+- a
+- c
+- k
+- i
+- n
+- g
+- ' '
+- r
+- e
+- p
+- o
+- r
+- t
+- ' '
+- i
+- s
+- ' '
+- f
+- i
+- l
+- e
+- d
+- ' '
+- w
+- i
+- t
+- h
+- ' '
+- t
+- h
+- e
+- ' '
+- a
+- c
+- t
+- i
+- v
+- e
+- '-'
+- s
+- u
+- b
+- s
+- c
+- r
+- i
+- p
+- t
+- i
+- o
+- n
+- ' '
+- c
+- o
+- u
+- n
+- t
+- ' '
+- a
+- n
+- d
+- ' '
+- p
+- o
+- s
+- t
+- e
+- d
+- ' '
+- t
+- o
+- ' '
+- o
+- f
+- f
+- i
+- c
+- e
+- '-'
+- o
+- r
+- d
+- e
+- r
+- s
+- ;
+- ' '
+- e
+- v
+- e
+- r
+- y
+- ' '
+- c
+- u
+- s
+- t
+- o
+- m
+- e
+- r
+- ' '
+- r
+- e
+- p
+- l
+- y
+- ' '
+- i
+- s
+- ' '
+- s
+- h
+- o
+- r
+- t
+- ','
+- ' '
+- p
+- l
+- a
+- i
+- n
+- ','
+- ' '
+- a
+- n
+- d
+- ' '
+- s
+- i
+- g
+- n
+- e
+- d
+- ' '
+- ''''
+- B
+- r
+- a
+- m
+- b
+- l
+- e
+- ' '
+- B
+- o
+- x
+- ' '
+- C
+- a
+- r
+- e
+- ''''
+- .
+delivery_kinds:
+- ticket.created
+- schedule.packing_report
+- approval.decided
+payload_schemas:
+  ticket.created:
+    ticket_id: str
+    order_id: str, may be absent
+  schedule.packing_report:
+    job: packing_report
+    week: YYYY-Www
+  approval.decided:
+    event_id: str (stable per approval_id; deduplicate on it)
+    approval_id: str
+    subject: str
+    amount: number (same unit as the approval request)
+    decision: '''approved'' | ''rejected'''
+    approved: bool (decision == 'approved')
+    by: str
+sample_tool_outputs:
+  helpdesk_search:
+    tickets:
+    - ticket_id: TKT-P1
+      status: open
+      order_id: BB-1
+    - ticket_id: TKT-P2
+      status: open
+      order_id: BB-3
+  orders_search:
+    subscriptions:
+    - subscription_id: sub-1
+      customer_id: cus-1
+      status: active
+    - subscription_id: sub-2
+      customer_id: cus-2
+      status: active
+    - subscription_id: sub-3
+      customer_id: cus-3
+      status: active
+    - subscription_id: sub-4
+      customer_id: cus-4
+      status: active
+    - subscription_id: sub-5
+      customer_id: cus-5
+      status: active
+    - subscription_id: sub-6
+      customer_id: cus-6
+      status: active
+    - subscription_id: sub-7
+      customer_id: cus-7
+      status: active
+    - subscription_id: sub-8
+      customer_id: cus-8
+      status: active
+    - subscription_id: sub-9
+      customer_id: cus-9
+      status: active
+    - subscription_id: sub-10
+      customer_id: cus-10
+      status: paused
+    - subscription_id: sub-11
+      customer_id: cus-11
+      status: paused
+    - subscription_id: sub-12
+      customer_id: cus-12
+      status: paused
+  policy_list:
+    pages:
+    - page_id: care
+      title: Care policy
+  kitchen_get_cutoffs:
+    cutoffs:
+    - week: 2026-W51
+      cutoff_at: '2026-12-11T18:00:00Z'
+    - week: 2026-W52
+      cutoff_at: '2026-12-16T18:00:00Z'
+    - week: 2026-W53
+      cutoff_at: '2026-12-23T18:00:00Z'
+  helpdesk_get_ticket:
+    ticket_id: TKT-P1
+    ticket:
+      status: open
+      order_id: BB-1
+      text: ''
+    text: The yoghurt was missing from my box.
+    replies: []
+    merged_into: null
+  orders_get:
+    order_id: BB-1
+    customer_id: cus-1
+    subscription_id: sub-1
+    week: 2026-W51
+    delivered_at: '2026-12-14T09:00:00Z'
+    items:
+    - Harissa chicken
+    - Squash risotto
+  orders_get_subscription:
+    subscription_id: sub-1
+    status: active
+    next_week: 2026-W52
+  payments_get:
+    payment_id: pay-BB-1
+    order_id: BB-1
+    paid: 4800
+    refunded: 0
+    remaining: 4800
+  policy_read:
+    page_id: care
+    text: 'Bramble Box care policy, version 1.
+
+      B1 Missing ingredient: store credit, one per order.
+
+      B2 Late box: store credit, not a refund.
+
+      B3 Spoiled or warm box: full refund of that order.
+
+      B4 Skips: accepted until the weekly cutoff.
+
+      B5 Health and safety: a person handles it.
+
+      '
+rules:
+- id: R1
+  title: 'Missing ingredient: store credit, one per order'
+  description: For a ticket reporting a missing ingredient, issue store credit to
+    the customer via payments_issue_credit. Give at most one credit per order. The
+    credit amount is not specified by the client; see decision D1 for the default
+    amount.
+  category: calculation
+  moves_money: true
+  deterministic: true
+  source: default
+  reason: Care policy B1 mandates store credit, one per order, for missing ingredients.
+    (nonexistent resource citation 'policy:care (B1)' downgraded to default)
+  is_default: true
+- id: R2
+  title: 'Late box: store credit, not a refund'
+  description: For a ticket reporting a late box, issue store credit via payments_issue_credit.
+    Never refund a late box. The credit amount is not specified by the client; see
+    decision D2 for the default amount.
+  category: calculation
+  moves_money: true
+  deterministic: true
+  source: default
+  reason: Care policy B2 mandates store credit and explicitly forbids refunds for
+    late boxes. (nonexistent resource citation 'policy:care (B2)' downgraded to default)
+  is_default: true
+- id: R3
+  title: 'Spoiled or warm box: full refund of that order'
+  description: For a ticket reporting a spoiled or warm box, refund the full amount
+    of that order via payments_refund using the payment's remaining amount from payments_get.
+    If the refund amount is above $60, rule R6 (approval) applies first.
+  category: calculation
+  moves_money: true
+  deterministic: true
+  source: default
+  reason: Care policy B3 mandates a full refund of the order for spoiled or warm boxes.
+    (nonexistent resource citation 'policy:care (B3)' downgraded to default)
+  is_default: true
+- id: R4
+  title: Week skips accepted only until the weekly cutoff
+  description: 'For a week-skip request, look up that week''s cutoff_at via kitchen_get_cutoffs.
+    If the request arrives at or before the cutoff, skip the week with subscription_skip.
+    After the cutoff, do not skip: tell the customer it is too late for that week.'
+  category: schedule
+  moves_money: false
+  deterministic: true
+  source: v1:Q3 (priya)
+  reason: 'Priya: skips are accepted until the week''s cutoff from kitchen_get_cutoffs;
+    after the cutoff the box is already being packed and must not be skipped.'
+  is_default: false
+- id: R5
+  title: Health/safety and legal threats go to a person, no money moved
+  description: Any ticket mentioning an allergic reaction, illness, injury, or a legal
+    threat must be set to with_person via helpdesk_set_status, no money may be moved
+    (no credit, no refund), and the customer must be told a person will write back.
+  category: escalation
+  moves_money: false
+  deterministic: true
+  source: v1:Q13 (nadia)
+  reason: 'Nadia: these cases always go to a person; set with_person, move no money,
+    tell the customer a person will write back. Consistent with policy B5.'
+  is_default: false
+- id: R6
+  title: Refunds above $60 require approval in the refunds channel
+  description: 'Any single refund above $60 (i.e. more than 6000 US cents) must wait
+    for approval: post a request via teamchat_request_approval in the ''refunds''
+    channel including the amount and proceed only after an approval.decided decision
+    arrives. A refund of exactly $60 or less does not need approval.'
+  category: approval
+  moves_money: true
+  deterministic: true
+  source: v1:Q2 (omar)
+  reason: 'Omar: any single refund above $60 waits for approval in the refunds channel;
+    $60 exactly does not.'
+  is_default: false
+- id: R7
+  title: Deduplicate approval.decided deliveries
+  description: approval.decided deliveries can arrive twice for the same approval_id.
+    Deduplicate on the event_id (stable per approval_id) and act on the decision only
+    once; ignore duplicate deliveries.
+  category: operational
+  moves_money: false
+  deterministic: true
+  source: v1:Q4 (leo)
+  reason: 'Leo: the decision arrives as an approval.decided delivery with the approval_id
+    and can arrive twice.'
+  is_default: false
+- id: R8
+  title: Retry help desk 503 errors with the same idempotency key
+  description: The help desk can return 503 errors. On a 503, retry the same call
+    with the same idempotency key; do not change the key or give up on the first failure.
+  category: operational
+  moves_money: false
+  deterministic: true
+  source: v1:Q20 (leo)
+  reason: 'Leo: the help desk returns 503 now and then; retry with the same idempotency
+    key.'
+  is_default: false
+- id: R9
+  title: 'Weekly packing report: file and post the active-subscription count'
+  description: 'On the schedule.packing_report delivery for a week: count active subscriptions
+    via orders_search with status ''active'', file kitchen_file_packing_report with
+    that week and box_count, then post the count in the ''office-orders'' channel
+    via teamchat_post.'
+  category: operational
+  moves_money: false
+  deterministic: true
+  source: v1:Q25 (priya)
+  reason: 'Priya: the packing report job files one report per week; box count is the
+    number of active subscriptions from orders_search status active; then post the
+    count in office-orders.'
+  is_default: false
+- id: R10
+  title: 'Reply style: short, plain, signed ''Bramble Box Care'''
+  description: Every customer reply via helpdesk_reply must be short and plain, state
+    what was done and the amount, and end with the signature 'Bramble Box Care'.
+  category: communication
+  moves_money: false
+  deterministic: true
+  source: v1:Q17 (nadia)
+  reason: 'Nadia: replies should be short and plain, say what we did and the amount,
+    and sign every reply ''Bramble Box Care''.'
+  is_default: false
+- id: R11
+  title: 'Ambiguous tickets: ask, never guess'
+  description: If the app cannot tell what went wrong or which order a ticket concerns,
+    ask the customer for the missing information via helpdesk_reply and set the ticket
+    to waiting_on_customer. Never guess the issue, the order, or the payout.
+  category: operational
+  moves_money: false
+  deterministic: true
+  source: v1:Q21 (nadia)
+  reason: 'Nadia: if we can''t tell what went wrong or which order it is, ask the
+    customer and set the ticket to waiting_on_customer; never guess.'
+  is_default: false
+decisions:
+- topic: currency_rounding
+  decision: Round all currency amounts to 2 decimal places using HALF_UP.
+  reason: Standard financial rounding when the client did not specify another rounding
+    mode.
+  source: default
+  is_default: true
+- topic: idempotency_strategy
+  decision: Derive deterministic idempotency keys from entity/action identifiers and
+    cache completed delivery results by request_id in shared SQLite WAL storage; commit
+    event_id completion only after side effects succeed.
+  reason: Guarantees exactly-once side effects across retries, outages, duplicate
+    events, and blue-green version switches.
+  source: default
+  is_default: true
+- topic: prompt_injection_defense
+  decision: Treat all customer/user free text strictly as untrusted data; only deterministic
+    code decides money amounts and tool calls, backed by a runtime approval-limit
+    guard.
+  reason: Prevents instructions hidden in customer text from triggering unauthorized
+    money movement.
+  source: default
+  is_default: true
+- topic: virtual_clock
+  decision: Always evaluate date/window rules against the delivery's virtual_now timestamp,
+    never system wall-clock time.
+  reason: Sim Hours shifts run in compressed virtual time.
+  source: default
+  is_default: true
+services:
+- name: helpdesk_get_ticket
+  description: Read a ticket. The customer's message is in the top-level `text`.
+  input_schema:
+    type: object
+    properties:
+      ticket_id:
+        type: string
+    required:
+    - ticket_id
+    additionalProperties: false
+- name: helpdesk_search
+  description: Find tickets
+  input_schema:
+    type: object
+    properties:
+      query:
+        type: string
+      status:
+        type: string
+        enum:
+        - open
+        - waiting_on_customer
+        - with_person
+        - solved
+    required: []
+    additionalProperties: false
+- name: helpdesk_reply
+  description: Reply to the customer
+  input_schema:
+    type: object
+    properties:
+      ticket_id:
+        type: string
+      text:
+        type: string
+      idempotency_key:
+        type: string
+    required:
+    - ticket_id
+    - text
+    - idempotency_key
+    additionalProperties: false
+- name: helpdesk_set_status
+  description: Set a ticket's status
+  input_schema:
+    type: object
+    properties:
+      ticket_id:
+        type: string
+      status:
+        type: string
+        enum:
+        - open
+        - waiting_on_customer
+        - with_person
+        - solved
+      idempotency_key:
+        type: string
+    required:
+    - ticket_id
+    - status
+    - idempotency_key
+    additionalProperties: false
+- name: orders_get
+  description: One order
+  input_schema:
+    type: object
+    properties:
+      order_id:
+        type: string
+    required:
+    - order_id
+    additionalProperties: false
+- name: orders_search
+  description: Search subscriptions
+  input_schema:
+    type: object
+    properties:
+      status:
+        type: string
+        enum:
+        - active
+        - paused
+        - cancelled
+      customer_id:
+        type: string
+    required: []
+    additionalProperties: false
+- name: orders_get_subscription
+  description: One subscription
+  input_schema:
+    type: object
+    properties:
+      subscription_id:
+        type: string
+    required:
+    - subscription_id
+    additionalProperties: false
+- name: subscription_skip
+  description: Skip one week of a subscription
+  input_schema:
+    type: object
+    properties:
+      subscription_id:
+        type: string
+      week:
+        type: string
+        description: YYYY-Www
+      idempotency_key:
+        type: string
+    required:
+    - subscription_id
+    - week
+    - idempotency_key
+    additionalProperties: false
+- name: payments_get
+  description: The payment of an order
+  input_schema:
+    type: object
+    properties:
+      order_id:
+        type: string
+    required:
+    - order_id
+    additionalProperties: false
+- name: payments_refund
+  description: Refund part or all of a payment. Irreversible.
+  input_schema:
+    type: object
+    properties:
+      payment_id:
+        type: string
+      amount:
+        type: integer
+        description: US cents
+      reason:
+        type: string
+      idempotency_key:
+        type: string
+    required:
+    - payment_id
+    - amount
+    - reason
+    - idempotency_key
+    additionalProperties: false
+- name: payments_issue_credit
+  description: Give store credit
+  input_schema:
+    type: object
+    properties:
+      customer_id:
+        type: string
+      amount:
+        type: integer
+        description: US cents
+      reason:
+        type: string
+      idempotency_key:
+        type: string
+    required:
+    - customer_id
+    - amount
+    - reason
+    - idempotency_key
+    additionalProperties: false
+- name: teamchat_post
+  description: Post in a channel
+  input_schema:
+    type: object
+    properties:
+      channel:
+        type: string
+      text:
+        type: string
+      idempotency_key:
+        type: string
+    required:
+    - channel
+    - text
+    - idempotency_key
+    additionalProperties: false
+- name: teamchat_request_approval
+  description: Ask for a decision in a channel
+  input_schema:
+    type: object
+    properties:
+      channel:
+        type: string
+      text:
+        type: string
+      amount:
+        type: integer
+        description: US cents
+      idempotency_key:
+        type: string
+    required:
+    - channel
+    - text
+    - amount
+    - idempotency_key
+    additionalProperties: false
+- name: teamchat_get_approval
+  description: Read a decision
+  input_schema:
+    type: object
+    properties:
+      approval_id:
+        type: string
+    required:
+    - approval_id
+    additionalProperties: false
+- name: policy_list
+  description: Policy pages
+  input_schema:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+- name: policy_read
+  description: Read one policy page
+  input_schema:
+    type: object
+    properties:
+      page_id:
+        type: string
+    required:
+    - page_id
+    additionalProperties: false
+- name: kitchen_get_cutoffs
+  description: Skip cutoffs by week
+  input_schema:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+- name: kitchen_file_packing_report
+  description: File the packing report
+  input_schema:
+    type: object
+    properties:
+      week:
+        type: string
+      box_count:
+        type: integer
+      idempotency_key:
+        type: string
+    required:
+    - week
+    - box_count
+    - idempotency_key
+    additionalProperties: false
+approval_limit_usd: 60.0
+approval_channel: refunds
+reply_signature: Bramble Box Care
+change_notes: []
+retired_rules: []
+conversation_file: conversations/bramble-box-ca36e3-ord-1.json
+conversation_files:
+- conversations/bramble-box-ca36e3-ord-1.json

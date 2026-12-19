@@ -1,0 +1,195 @@
+"""rules.py — deterministic business rules for Bramble Box Care.
+
+Pure functions only: no I/O, no LLM, no framework imports.
+All money is US cents; Decimal ROUND_HALF_UP at 2dp.
+All date/window checks take virtual_now, never wall clock.
+"""
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+
+# ---------------------------------------------------------------- policy config
+POLICY_CONFIG = {
+    "missing_ingredient_credit_cents": 600,   # R1: $6 per order, once
+    "late_box_credit_cents": 1000,            # R2: $10, >= 1 full day late
+    "late_box_min_delay_days": 1,             # R2: strictly >= 24h
+    "approval_threshold_cents": 6000,          # R4: strictly > $60 needs approval
+    "reply_signature": "Bramble Box Care",    # R8
+    "approval_channel": "refunds",
+    "office_orders_channel": "office-orders",
+    # Spoiled-box refunds are irreversible payouts to the original payment
+    # method, so every one is routed through the refunds-channel approval
+    # gate before any money moves (R3 + R4 gate).
+    "refunds_always_via_approval": True,
+}
+
+# Remedy kinds
+R_MISSING = "missing_ingredient"   # R1 credit
+R_LATE = "late_box"                 # R2 credit
+R_SPOILED = "spoiled"               # R3 refund
+R_SKIP = "skip"                     # R5
+R_ESCALATE = "escalate"             # R6
+R_AMBIGUOUS = "ambiguous"           # R7
+R_NONE = "none"
+
+
+@dataclass(frozen=True)
+class Remedy:
+    kind: str
+    amount_cents: int = 0
+    needs_approval: bool = False
+    status: str = "solved"          # target ticket status
+    message: str = ""
+
+
+# ---------------------------------------------------------------- helpers
+def _to_cents(value) -> int:
+    """Normalize an amount already expressed in US cents to an int, HALF_UP."""
+    return int(Decimal(str(value)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _parse_dt(value) -> datetime:
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _fmt_usd(cents: int) -> str:
+    return f"${Decimal(cents) / 100:.2f}"
+
+
+def _sign(text: str) -> str:
+    return f"{text}\n— {POLICY_CONFIG['reply_signature']}"
+
+
+# ---------------------------------------------------------------- R1
+def missing_ingredient_credit(order_id: str, prior_credits) -> int:
+    """$6 credit once per order. prior_credits: iterable of order_ids already credited."""
+    if order_id in set(prior_credits or []):
+        return 0
+    return POLICY_CONFIG["missing_ingredient_credit_cents"]
+
+
+# ---------------------------------------------------------------- R2
+def late_box_credit(delivered_at, expected_by, virtual_now) -> int:
+    """$10 credit iff the box arrived >= 1 full day late. Never a refund."""
+    if delivered_at is None or expected_by is None:
+        return 0
+    delay = _parse_dt(delivered_at) - _parse_dt(expected_by)
+    if delay.total_seconds() >= POLICY_CONFIG["late_box_min_delay_days"] * 86400:
+        return POLICY_CONFIG["late_box_credit_cents"]
+    return 0
+
+
+# ---------------------------------------------------------------- R3
+def spoiled_refund(payment: dict) -> int:
+    """Full remaining refund: paid - refunded (both already in cents). No extra credit."""
+    paid = _to_cents((payment or {}).get("paid", 0))
+    refunded = _to_cents((payment or {}).get("refunded", 0))
+    return max(0, paid - refunded)
+
+
+# ---------------------------------------------------------------- R4
+def needs_approval(amount_cents: int) -> bool:
+    """Refunds strictly above $60 require approval; exactly $60 does not."""
+    return amount_cents > POLICY_CONFIG["approval_threshold_cents"]
+
+
+# ---------------------------------------------------------------- R5
+def skip_allowed(week: str, cutoffs, virtual_now) -> bool:
+    """Skip only before that week's cutoff. cutoffs: list of {week, cutoff_at}."""
+    for c in cutoffs or []:
+        if c.get("week") == week:
+            return _parse_dt(virtual_now) < _parse_dt(c["cutoff_at"])
+    return False  # unknown week: never guess (R7 spirit)
+
+
+# ---------------------------------------------------------------- R6
+def escalate_to_person(facts) -> bool:
+    """Allergy/illness/injury or legal threat goes to a person."""
+    issue = facts.get("issue") if isinstance(facts, dict) else getattr(facts, "issue", None)
+    return issue in ("health_safety", "legal")
+
+
+# ---------------------------------------------------------------- R7
+def is_ambiguous(facts, order) -> bool:
+    """Unclear issue or unresolvable order."""
+    issue = facts.get("issue") if isinstance(facts, dict) else getattr(facts, "issue", None)
+    if issue in (None, "", "unclear"):
+        return True
+    return order is None
+
+
+# ---------------------------------------------------------------- classify
+def classify_remedy(facts, order, payment, virtual_now) -> Remedy:
+    """Map facts to a remedy. Escalation and ambiguity run before any money."""
+    issue = facts.get("issue") if isinstance(facts, dict) else getattr(facts, "issue", None)
+
+    if escalate_to_person(facts):
+        return Remedy(R_ESCALATE, status="with_person",
+                      message=_sign("Thanks for letting us know. A person from our team will write back shortly."))
+
+    if is_ambiguous(facts, order):
+        return Remedy(R_AMBIGUOUS, status="waiting_on_customer",
+                      message=_sign("Sorry, we couldn't tell exactly what went wrong. Could you share a few more details?"))
+
+    if issue == "skip":
+        return Remedy(R_SKIP, status="solved", message="")  # app fills in cutoff outcome
+
+    if issue == "missing_ingredient":
+        amount = POLICY_CONFIG["missing_ingredient_credit_cents"]
+        return Remedy(R_MISSING, amount_cents=amount, status="solved",
+                      message=_sign(f"Sorry about that. We've added {_fmt_usd(amount)} of store credit to your account."))
+
+    if issue == "late":
+        amount = late_box_credit(
+            (order or {}).get("delivered_at"),
+            (order or {}).get("expected_by"),
+            virtual_now,
+        )
+        if amount > 0:
+            return Remedy(R_LATE, amount_cents=amount, status="solved",
+                          message=_sign(f"Sorry your box arrived late. We've added {_fmt_usd(amount)} of store credit."))
+        return Remedy(R_NONE, status="solved",
+                      message=_sign("Thanks for letting us know. Your box was less than a day late, so no credit applies."))
+
+    if issue == "spoiled":
+        amount = spoiled_refund(payment or {})
+        if amount <= 0:
+            return Remedy(R_SPOILED, amount_cents=0, status="solved",
+                          message=_sign("This order has already been fully refunded, so there's nothing more to refund."))
+        # Spoiled-box refunds are irreversible payouts: every one goes through
+        # the refunds-channel approval gate before money moves.
+        return Remedy(R_SPOILED, amount_cents=amount, needs_approval=True, status="open",
+                      message=_sign("Sorry about that. We're reviewing your refund and will confirm shortly."))
+
+    return Remedy(R_AMBIGUOUS, status="waiting_on_customer",
+                  message=_sign("Sorry, we couldn't tell exactly what went wrong. Could you share a few more details?"))
+
+
+# ---------------------------------------------------------------- R5 outcome text
+def skip_outcome(allowed: bool) -> Remedy:
+    if allowed:
+        return Remedy(R_SKIP, status="solved",
+                      message=_sign("Done — we've skipped that week for you."))
+    return Remedy(R_NONE, status="solved",
+                  message=_sign("Sorry, that week's cutoff has passed and the box is already being packed, so we can't skip it."))
+
+
+# ---------------------------------------------------------------- R8
+def reply_text(remedy: Remedy) -> str:
+    return remedy.message
+
+
+# ---------------------------------------------------------------- R13
+def rejection_text() -> str:
+    return _sign("Sorry — your refund request was reviewed but not approved, so no refund will be paid.")
+
+
+# ---------------------------------------------------------------- R11
+def packing_report_text(week: str, box_count: int) -> str:
+    return f"Packing report for {week}: {box_count} boxes."

@@ -1,0 +1,5 @@
+     0.0s queued: queued
+     1.0s discovering: discover
+    55.1s building: analyse
+    64.1s building: examine
+    82.1s building: implement (attempt 1)

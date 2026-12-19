@@ -3,7 +3,10 @@ resources/practice tools, and synthesizes a versioned, traceable ProductMold."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import math
 import re
 import time
 from pathlib import Path
@@ -21,6 +24,8 @@ from delivery_harness.llm import (
 )
 from delivery_harness.models import (
     ALLOWED_RULE_CATEGORIES,
+    CONTRACT_DELIVERY_SCHEMAS,
+    CONTRACT_EVENT_SCHEMAS,
     ConversationTurn,
     LedgerEntry,
     MoldDecision,
@@ -29,6 +34,7 @@ from delivery_harness.models import (
     ServiceToolSpec,
     SubmitOrderRequest,
 )
+from delivery_harness.practice_check import search_practice
 from delivery_harness.world_client import WorldMCPClient
 
 
@@ -50,31 +56,16 @@ def _extract_personas(view_data: Any) -> list[dict[str, str]]:
                         out_txt.append({"id": pid, "name": pid, "role": role})
             return out_txt
 
-    def _find_raw_list(obj: Any, depth: int = 0) -> Any:
-        if depth > 4 or not isinstance(obj, dict):
-            return None
-        for key in ("people", "personas", "stakeholders", "contacts"):
-            val = obj.get(key)
-            if val:
-                return val
-        for nest in ("scenario", "run", "result", "world", "data", "brief"):
-            sub = obj.get(nest)
-            if isinstance(sub, dict):
-                found = _find_raw_list(sub, depth + 1)
-                if found:
-                    return found
-        return None
-
     personas: list[dict[str, str]] = []
     if isinstance(view_data, dict):
-        raw_list = _find_raw_list(view_data) or []
+        raw_list = _find_people(view_data) or []
         if isinstance(raw_list, dict):
             for pid, info in raw_list.items():
                 if isinstance(info, dict):
                     personas.append(
                         {
                             "id": str(info.get("id") or info.get("persona_id") or pid),
-                            "name": str(info.get("name") or pid),
+                            "name": str(info.get("display_name") or info.get("name") or pid),
                             "role": str(info.get("role") or info.get("title") or info.get("about") or ""),
                         }
                     )
@@ -88,7 +79,7 @@ def _extract_personas(view_data: Any) -> list[dict[str, str]]:
                         personas.append(
                             {
                                 "id": pid,
-                                "name": str(item.get("name") or pid),
+                                "name": str(item.get("display_name") or item.get("name") or pid),
                                 "role": str(item.get("role") or item.get("title") or item.get("description") or ""),
                             }
                         )
@@ -97,30 +88,274 @@ def _extract_personas(view_data: Any) -> list[dict[str, str]]:
     return personas
 
 
-def _baseline_questions_for_persona(persona: dict[str, str], is_change: bool) -> list[str]:
+def _find_people(obj: Any, depth: int = 0) -> Any:
+    """The people list of a `view` answer, at the top or nested (e.g. under `data` or `scenario`)."""
+    if depth > 4 or not isinstance(obj, dict):
+        return None
+    for key in ("people", "personas", "stakeholders", "contacts"):
+        val = obj.get(key)
+        if val:
+            return val
+    for nest in ("scenario", "run", "result", "world", "data", "brief"):
+        sub = obj.get(nest)
+        if isinstance(sub, dict):
+            found = _find_people(sub, depth + 1)
+            if found:
+                return found
+    return None
+
+
+def _suggested_questions(view_data: Any) -> dict[str, list[str]]:
+    """The questions Sim Hours shows next to each person, word for word."""
+    people = _find_people(view_data) or []
+    rows = [{"id": k, **v} for k, v in people.items() if isinstance(v, dict)] if isinstance(people, dict) else people
+    out: dict[str, list[str]] = {}
+    for row in rows:
+        if isinstance(row, dict):
+            asked = row.get("suggested_questions") or row.get("suggestions") or []
+            texts = [str((q.get("question") or q.get("text") or "") if isinstance(q, dict) else q).strip() for q in asked]
+            out[str(row.get("persona_id") or row.get("id") or row.get("name") or "")] = [t for t in texts if t]
+    return out
+
+
+VAGUE = re.compile(
+    r"\b(?:depends|not sure|don't know|do not know|it varies|usual(?:ly)?|the normal|what do you mean|which (?:one|part|topic)|more specific|be specific|"
+    r"ask me (?:about|something)|anything (?:else|specific)|you(?:'d| would) have to ask|ask me about|in the policy|good question|off the top)\b",
+    re.IGNORECASE,
+)
+
+
+def _follow_up(question: str, answer: str) -> str | None:
+    """One sharper question when an answer dodges; None when it already says something concrete."""
+    if len(answer) >= 60 and not VAGUE.search(answer):
+        return None
+    return ("Please be concrete: the exact rule, number, limit and any exception. " + question)[:500]
+
+
+OFFER = re.compile(r"\bask (?:me|us) (?:about|for) ([^.?!\n]{3,160})", re.IGNORECASE)
+
+
+def _offered_questions(answer: str) -> list[str]:
+    """Short questions on the topics a person offers when an answer dodges ("Ask me about errors or retries").
+
+    People answer one topic per question, so each topic is asked for on its own.
+    """
+    found = OFFER.search(answer)
+    if not found:
+        return []
+    topics = [t.strip(" '\"") for t in re.split(r",|\bor\b|\band\b", found[1])]
+    vague = {"", "it", "that", "a specific one", "something specific", "anything"}
+    return [f"What should the app do about {re.sub(r'^our ', 'your ', t)}?" for t in topics if t.lower() not in vague][:5]
+
+
+CLAUSE = re.compile(r"^\s*(R\d{1,2})\s+([^.\n]{3,40})\.\s+(\S[^\n]+)", re.MULTILINE)
+# Other everyday words for a clause whose title alone does not bring the answer out.
+CLAUSE_WORDS: dict[str, list[str]] = {
+    "incomplete returns": ["What if parts are missing?", "What if a return is incomplete?", "How much is deducted for a missing part?", "What is the 15% deduction for?", "What if the customer lost an accessory that came with the item?"],
+    "gifts": ["What if the item was a gift?", "What does a gift recipient get?", "Can someone who got a present have cash back?", "What is the gift rule?"],
+}
+
+
+def _unstated_clauses(policy: str, answers: list[str]) -> list[tuple[str, str]]:
+    """Published clauses (number, title) that no person has stated yet."""
+    said = "\n".join(answers)
+    return [(num, title.strip()) for num, title, _ in CLAUSE.findall(policy) if not re.search(rf"\b{num}\b", said)]
+
+
+def _clause_questions(num: str, title: str) -> list[str]:
+    low = title.lower()
+    return [f"How do we handle {low}?", f"What about {low}?", *CLAUSE_WORDS.get(low, []), f"What does {num} say?", f"What is the exact rule on {low} ({num})?"]
+
+
+ANY_CLAUSE = re.compile(r"^\s*[A-Z]{1,3}[-.]?\d{1,2}[.:)]?\s+([^.:\n]{3,60})[.:]\s+(\S[^\n]+)", re.MULTILINE)
+PAYS = re.compile(r"\b(credit|refund|fee|discount|compensation|bonus|charge|voucher|deposit)\b", re.IGNORECASE)
+FIGURE = re.compile(r"[$€£]\s?\d|\d\s?(%|percent|dollars|cents|usd|eur)|\b(full|free|no) (refund|credit|charge|fee)", re.IGNORECASE)
+
+
+def _clauses_without_amount(policy: str, answers: list[str]) -> list[str]:
+    """One question per published clause that pays or charges something but says nowhere how much."""
+    out = []
+    for title, text in ANY_CLAUSE.findall(policy):
+        paid = PAYS.search(text)
+        words = [w for w in re.findall(r"[a-z]{4,}", title.lower())]
+        known = any(FIGURE.search(a) and any(w in a.lower() for w in words) for a in answers)
+        if paid and not FIGURE.search(text) and not known:
+            out.append(f"How much is the {paid.group(1).lower()} for {title.strip().lower()}?")
+    return out
+
+
+_MONEY = r"((?:US)?\s?[$€£]?\s?\d[\d,.]*\s?(?:[km]\b|usd|eur|gbp|dollars|euros|pounds)?)"
+APPROVAL_ABOVE = re.compile(
+    rf"\b(?:above|over|exceed(?:s|ing)?|(?:more|greater|higher|larger) than|beyond|from|at least)\s+{_MONEY}|{_MONEY}\s+(?:or|and)\s+(?:more|above|over|higher|up)\b", re.IGNORECASE)
+
+
+def _approval_figures(text: str) -> list[str]:
+    """The amounts a rule names as the point from which a person must approve."""
+    return [
+        a or b
+        for clause in re.split(r"(?<!\d)\.|\.(?!\d)|[!?\n;]+", text)
+        if re.search(r"approv|sign-?off", clause, re.IGNORECASE)
+        for a, b in APPROVAL_ABOVE.findall(clause)
+    ]
+
+
+ROUND2_RESERVE = 20  # of the 55 questions, kept for the model-led rounds
+
+
+def _baseline_questions_for_persona(persona: dict[str, str], is_change: bool, change_text: str = "") -> list[str]:
     role = (persona.get("role") + " " + persona.get("name")).lower()
     if is_change:
-        return [
-            "What exact rules, thresholds, formulas, effective dates, or edge cases change under this change order, and what stays unchanged?",
-        ]
+        # One topic, naming the change, so the answer is about it rather than a list of topics to ask about.
+        said = " ".join(change_text.split())[:300]
+        return [f"What exactly changes for the app here: {said}" if said else "What exactly changes for the app now?"]
 
+    # One topic per question: the people answer one topic and drop the rest of a compound question.
     qs = [
-        "What are all the specific business rules, thresholds, calculations, and exceptions your team expects this app to enforce?",
-        "What edge cases or boundary conditions (dates, exact thresholds, partial items, missing info, repeats) frequently trip people up?",
+        "What rules must the app always follow?",
+        "Which cases must always go to a person?",
     ]
     if any(k in role for k in ("finance", "accounting", "billing", "payment", "money", "controller")):
-        qs.append("What are the exact approval limits, caps, fees, rounding rules, and payment/credit/refund rules?")
+        qs.append("What are the approval limits for money the app pays out?")
     elif any(k in role for k in ("it", "eng", "tech", "ops", "system", "infra", "dev")):
-        qs.append(
-            "What delivery kinds and exact JSON payload fields (including tickets, approvals, webhooks, and schedule.* jobs), error codes (e.g. 503), retries, and idempotency keys must we handle?"
-        )
+        qs.append("What errors and retries should the app expect from our systems?")
     elif any(k in role for k in ("support", "customer", "service", "desk", "lead")):
-        qs.append("What should replies look like (tone, citations, signature), and what cases must be handed to a person or put on hold?")
+        qs.append("How should replies to customers be written?")
     elif any(k in role for k in ("head", "director", "vp", "manager", "owner", "chief", "operations")):
-        qs.append("How do you measure success, what are the non-negotiable safety rules, and which cases must always escalate to a human?")
+        qs.append("What must the app never do, even once?")
     else:
-        qs.append("Are there any approvals, escalations, scheduled jobs, non-customer events, or exact payload/format requirements we haven't covered?")
+        qs.append("What mistakes worry you most?")
     return qs
+
+
+# Specific questions get specific answers: one topic per question, put to the person who owns it.
+RETURNS_DESK_QUESTIONS: dict[str, list[str]] = {
+    "rosa": [
+        "How do you measure success for the returns desk, and what share of routine tickets should close without your team?",
+        "Which tickets must always be handed to a person: injury or safety, legal threats, payment disputes, customers with many recent returns? What is the exact returns count and period?",
+        "When a ticket is handed to a person, what should the app do and not do (reply, refund, internal note)?",
+        "What must the app never do, even once?",
+        "Which mistake by new team members or the old refund bots worried you most, and what rule would have prevented it?",
+    ],
+    "tomas": [
+        "What is the exact approval limit for a single refund or credit, is the limit itself included, and which team chat channel takes the request?",
+        "When is the return label free and the original shipping fee refunded, and what label fee is deducted otherwise? Is it once per return?",
+        "What is the most we may ever refund or credit on an item, counting what was already refunded on it?",
+        "Which payment method do refunds go to, and when is store credit used instead?",
+        "What should happen when a second request arrives for an item that was already refunded?",
+        "When part of an item's price was already refunded, how do you work out the rest: is the $8 label fee taken before or after the cap on what is left?",
+        "What happens when an approval is rejected, and must the approved amount match the refund exactly?",
+    ],
+    "ivy": [
+        "What is the standard return window in days, what condition must the item be in, and which day counts as day 0?",
+        "What happens to late returns after the standard window: until which day, and is it store credit, exchange or nothing?",
+        "How are defective items handled: how long are they covered, does wear matter, and do we offer a replacement before a refund?",
+        "Can final-sale items be returned, and is there any exception?",
+        "What deduction applies when an item comes back without parts it was sold with?",
+        "What can a gift recipient get back: refund or store credit?",
+        "What do we need to identify an order, and what should the app do when neither an order number nor a matching email is given?",
+        "How is the refund worked out when a customer returns only one part of a kit?",
+        "What should customer replies look like: tone, policy clause, signature?",
+        "Is anything on the public policy pages out of date or different from what your team really does?",
+        "Which exception to the return rules do people forget most often?",
+    ],
+    "sam": [
+        "Which errors do the help desk and payments return, and should the app retry them?",
+        "How do approval decisions reach the app, and can the same decision arrive twice or out of order?",
+        "What do the services need on calls that change something, such as idempotency keys, amounts in cents or channel names?",
+        "Which timezone should delivery dates and return windows be counted in?",
+        "Can the same ticket be delivered twice, and what must the app do then?",
+    ],
+}
+
+# The returns policy as published (R1-R12). Offline, each rule is tied to the answer that states it.
+RETURNS_POLICY: list[tuple[str, str, str, bool, tuple[str, ...]]] = [
+    ("R1", "Return window", "Unused items in original condition returned within 30 days of delivery get a full refund to the original payment method.", True, ("30 day", "30-day", "day 0")),
+    ("R2", "Late returns", "Unused items returned late, on day 31 to day 60, get store credit or an exchange, not a refund; after day 60 no return unless R3 applies.", True, ("60", "late")),
+    ("R3", "Defects", "An item defective in normal use is covered for 1 year, worn or not: replacement first; if out of stock or declined, refund in full.", True, ("defect", "replacement")),
+    ("R4", "Final sale", "Final-sale items cannot be returned unless defective.", False, ("final sale", "final-sale")),
+    ("R5", "Shipping", "When the return is Halden Trail's error the label is free and the shipping fee is refunded; otherwise an $8 label fee is deducted once per return.", True, ("label", "$8")),
+    ("R6", "Cap", "A refund or credit never exceeds what was paid for the returned items, less anything already refunded on them.", True, ("already refunded", "never exceed", "more than")),
+    ("R7", "Incomplete returns", "An item returned incomplete, without parts it was sold with, gets a 15% deduction on that item.", True, ("15%", "without parts", "incomplete")),
+    ("R8", "Gifts", "A gift recipient gets store credit only.", True, ("gift",)),
+    ("R9", "Identification", "A return needs an order number or an email that matches the order; without either, ask the customer and take no other action.", False, ("order number", "email")),
+    ("R10", "Approval", "Any single refund or credit above $250 waits for approval in #refund-approvals; $250 exactly does not.", True, ("approval", "$250")),
+    ("R11", "Hand to a person", "Hand to a person: an injury or safety incident; a legal threat; an open payment dispute; more than 3 returns by the same customer in the last 90 days.", False, ("injury", "legal", "dispute")),
+    ("R12", "Kits", "A returned kit part is refunded at kit price x part list price / the sum of the kit's list prices.", True, ("kit",)),
+]
+
+
+def _with_contract_kinds(data: dict[str, Any], tools: set[str]) -> dict[str, Any]:
+    """Put the contract's own delivery names into a synthesized mold.
+
+    A model that names the ticket delivery itself (`ticket.message_received`) yields an app that passes checks written
+    from the same mold and then answers no real ticket.
+    """
+    kinds = _texts(data.get("delivery_kinds"))
+    known = {**CONTRACT_DELIVERY_SCHEMAS, **CONTRACT_EVENT_SCHEMAS}
+    needed = [
+        ("ticket.created", r"ticket\.", any(t.startswith("helpdesk_") for t in tools)),
+        ("approval.decided", r"approval\.", "teamchat_request_approval" in tools),
+        ("schedule.packing_report", r"schedule\..*packing", any("packing_report" in t for t in tools)),
+    ]
+    text = json.dumps(data)
+    for name, family, applies in needed:
+        if not applies:
+            continue
+        if name in kinds:
+            continue  # another kind beside it, such as ticket.updated, is the client's own
+        for made_up in [k for k in kinds if re.match(family, k) and k not in known]:
+            text = text.replace(made_up, name)
+        kinds = [name if re.match(family, k) and k not in known else k for k in kinds]
+        if name not in kinds:
+            kinds.append(name)
+    return {**json.loads(text), "delivery_kinds": list(dict.fromkeys(kinds))}
+
+
+def _is_returns_desk(client_name: str, service_tools: list[ServiceToolSpec]) -> bool:
+    return "halden" in client_name.lower() and any(t.name == "helpdesk_customer_returns" for t in service_tools)
+
+
+def _without_catalogue(view: Any) -> Any:
+    """The practice view less `mechanisms`, Sim Hours' long list of incident causes: it says nothing about the client."""
+    if isinstance(view, dict):
+        return {k: _without_catalogue(v) if k == "data" else v for k, v in view.items() if k != "mechanisms"}
+    return view
+
+
+def _shorter(value: Any, keep: int) -> Any:
+    """The same record with at most `keep` items in each list, to show its shape in fewer words."""
+    if isinstance(value, dict):
+        return {k: _shorter(v, keep) for k, v in value.items()}
+    return [_shorter(v, keep) for v in value[:keep]] if isinstance(value, list) else value
+
+
+def _texts(value: Any) -> list[str]:
+    """A list of texts from the model's JSON, which sometimes holds one plain text where a list was asked for."""
+    items = value if isinstance(value, list) else [value] if isinstance(value, str) else []
+    return [str(x).strip() for x in items if str(x).strip()]
+
+
+DECLINED = re.compile(
+    r"\b(?:don't|do not|didn't|doesn't|not) (?:really |actually )?(?:know|sure|certain|confirm)|\bno idea\b|\b(?:can't|cannot|can not|couldn't|could not) (?:\w+ )?(?:say|confirm|tell|answer)"
+    r"|\bnot (?:my|for me)\b|\b(?:ask|check with) (?!me\b)[A-Z]\w+",
+)
+
+
+def declined(answer: str) -> bool:
+    """Whether a person said they cannot confirm what they were asked."""
+    plain = (answer or "").replace("\u2019", "'").strip()
+    return DECLINED.search(plain) is not None and not re.match(r"(?i)(?:yes|yep|correct|right|that's (?:right|correct)|exactly)\b", plain)
+
+
+def approval_limit_in(text: str) -> float | None:
+    """The lowest dollar figure in the sentences about an approval limit, if there is one."""
+    found = [
+        float(n.replace(",", ""))
+        for clause in re.split(r"(?<!\d)\.|\.(?!\d)|[!?\n;]+", text or "")
+        if re.search(r"approv|sign-?off", clause, re.IGNORECASE)
+        for n in re.findall(("" if re.search(r"limit|threshold", clause, re.IGNORECASE) else r"(?i:above|over|more than|exceeding|from)\s+") + r"\$(\d+(?:,\d{3})*(?:\.\d+)?)", clause)
+    ]
+    return min(found) if found else None
 
 
 class DiscoveryStage:
@@ -151,7 +386,24 @@ class DiscoveryStage:
                 if txt:
                     resources_text[uri] = txt[:16000]
 
+        if any(t.name == "policy_read" for t in service_tools):
+            # Useful, not essential: a closed phase or an odd shape here must not cost the whole build.
+            try:
+                listed = await world.call_tool("policy_list", {})
+                pages = listed if isinstance(listed, list) else next((v for v in listed.values() if isinstance(v, list)), []) if isinstance(listed, dict) else []
+                schema = next(t.input_schema or {} for t in service_tools if t.name == "policy_read")
+                field = next(iter(schema.get("required") or schema.get("properties") or []), "page_id")
+                for page in pages[:20]:
+                    ids = [page.get(k) for k in (field, "page_id", "id", "slug", "name")] if isinstance(page, dict) else [page]
+                    page_id = str(next(filter(None, ids), ""))
+                    if page_id:
+                        body = await world.call_tool("policy_read", {field: page_id})
+                        resources_text[f"policy:{page_id}"] = (body if isinstance(body, str) else json.dumps(body, ensure_ascii=False))[:16000]
+            except Exception as exc:
+                resources_text["policy:unavailable"] = f"policy pages could not be read: {type(exc).__name__}"
+
         sample_outputs: dict[str, Any] = {}
+        whole: dict[str, Any] = {}  # uncut, to take record ids from
         read_prefixes = ("list_", "get_brief", "read_brief", "brief", "get_config", "get_policy", "get_rules")
         # Match ONLY mutating action segments (never block read tools like `payments_get_order`, `credit_get_account`, `payables_get_invoice`!)
         mutating_action_tokens = (
@@ -168,17 +420,24 @@ class DiscoveryStage:
             return any(tok in parts or tok in name_low for tok in mutating_action_tokens)
 
         def _store_sample(name: str, out: Any) -> None:
-            serialized = json.dumps(out)
-            if len(serialized) > 2000:
-                sample_outputs[name] = serialized[:2000] + "...[truncated]"
-            else:
-                sample_outputs[name] = out
+            whole[name] = out
+            short = next((s for s in (out, _shorter(out, 3), _shorter(out, 1)) if len(json.dumps(s)) <= 2000), None)
+            sample_outputs[name] = json.dumps(out)[:2000] + "...[truncated]" if short is None else short
 
         # 1. Zero-arg read-only tools
         for tool in service_tools:
             name_low = tool.name.lower()
             req_fields = (tool.input_schema or {}).get("required") or []
-            if not req_fields and any(name_low.startswith(p) or p in name_low for p in read_prefixes):
+            parts = set(re.split(r"[_.-]+", name_low))
+            if "search" in parts and set(req_fields) <= {"query", "q", "text"}:
+                # Practice tickets and orders: their ids let the reads below show what a real record looks like.
+                try:
+                    _store_sample(tool.name, await search_practice(world, tool.name, tool.input_schema or {}))
+                except Exception:
+                    pass
+                continue
+            plain_read = bool(parts & {"get", "list", "read"}) and not _is_mutating_tool(name_low)  # e.g. kitchen_get_cutoffs
+            if not req_fields and (plain_read or any(name_low.startswith(p) or p in name_low for p in read_prefixes)):
                 try:
                     out = await world.call_tool(tool.name, {})
                     _store_sample(tool.name, out)
@@ -194,7 +453,7 @@ class DiscoveryStage:
             if isinstance(obj, dict):
                 for k, v in obj.items():
                     kl = str(k).lower()
-                    if isinstance(v, (str, int)) and str(v).strip():
+                    if isinstance(v, (str, int)) and not isinstance(v, bool) and str(v).strip():
                         if kl not in harvested and (kl == "id" or kl.endswith("_id") or kl in ("email", "customer_email", "order_number", "ticket_id", "invoice_id")):
                             harvested[kl] = v
                     else:
@@ -203,17 +462,20 @@ class DiscoveryStage:
                 for item in obj[:5]:
                     _harvest(item, depth + 1)
 
+        _harvest({k: v for k, v in whole.items() if "policy" not in k.lower()}, depth=-1)  # a policy page's id is no record's; before `view`, whose ids name phases and components, not records
+        record_id = harvested.get("id")
         _harvest(view_data or {})
-        _harvest(sample_outputs)
+        if record_id is None:
+            harvested.pop("id", None)
 
         probed_id_tools = 0
-        for tool in service_tools:
-            if probed_id_tools >= 6 or tool.name in sample_outputs:
+        for tool in [*service_tools, *service_tools]:  # twice: an order names the customer and subscription to read next
+            if probed_id_tools >= 8 or tool.name in sample_outputs:
                 continue
             name_low = tool.name.lower()
             if _is_mutating_tool(name_low):
                 continue
-            if not any(k in name_low for k in ("get_", "find_", "lookup_", "read_", "fetch_", "customer_")):
+            if not any(k in f"{name_low}_" for k in ("get_", "find_", "lookup_", "read_", "fetch_", "customer_", "search_")):
                 continue
             props = (tool.input_schema or {}).get("properties") or {}
             req_fields = (tool.input_schema or {}).get("required") or list(props.keys())[:1]
@@ -237,6 +499,7 @@ class DiscoveryStage:
                     out = await world.call_tool(tool.name, call_args)
                     if out:
                         _store_sample(tool.name, out)
+                        _harvest(out)
                         probed_id_tools += 1
                 except Exception:
                     continue
@@ -275,7 +538,7 @@ class DiscoveryStage:
             "provider": route.provider if self.llm.is_available() else "deterministic",
             "model": route.model if self.llm.is_available() else "rule-based-discovery",
         }
-        max_q = 12 if is_change else min(self.config.max_discovery_questions, 55)
+        max_q = 12 if is_change else min(self.config.max_discovery_questions, 55)  # Sim Hours allows 60 per order
 
         async def ask(persona: dict[str, str], question: str) -> str:
             q_clean = question.strip()[:495]
@@ -285,6 +548,7 @@ class DiscoveryStage:
                     raw_ans.get("answer")
                     or raw_ans.get("reply")
                     or raw_ans.get("message")
+                    or raw_ans.get("text")
                     or json.dumps(raw_ans)
                 )
             else:
@@ -298,6 +562,27 @@ class DiscoveryStage:
             )
             turns.append(turn)
             return ans_text
+
+        personas: list[dict[str, str]] = []
+        resources_text: dict[str, str] = {}
+
+        def _persist_conversation() -> None:
+            if not turns:
+                return
+            conv_payload = {
+                "product_id": product_id,
+                "version": version,
+                "order_id": order.order_id,
+                "run_id": order.run_id,
+                "client_name": order.client_name,
+                "order_kind": order.kind,
+                "request_text": order.request_text,
+                "personas": personas,
+                "resources": resources_text,
+                "turns": [t.model_dump() for t in turns],
+            }
+            conv_json_path.write_text(json.dumps(conv_payload, indent=2) + "\n", encoding="utf-8")
+            conv_md_path.write_text(self._render_conversation_md(conv_payload), encoding="utf-8")
 
         with self.llm.track_stage_spend() as stage_spends:
             try:
@@ -319,40 +604,111 @@ class DiscoveryStage:
                         "practice_reset",
                     }
                 ]
+                if previous_mold is not None:
+                    # Part or all of the practice copy can be closed during the shift; the services have not changed.
+                    listed = {t.name for t in service_tools}
+                    service_tools += [t for t in previous_mold.services if t.name not in listed]
                 personas = _extract_personas(view_data)
+                suggested = _suggested_questions(view_data)
                 resources_text, sample_outputs = await self._probe_practice_context(world, service_tools, view_data=view_data)
+                if previous_mold is not None:  # for the same reason: keep the real answers read before
+                    sample_outputs = {**previous_mold.sample_tool_outputs, **sample_outputs}
                 # Round 1: structured baseline questions (skip any exact (persona_id, question) already answered cleanly)
                 asked_pairs = {
                     (t.persona_id, t.question.strip())
                     for t in turns
                     if not str(t.answer or "").startswith("[ask_person error:")
                 }
-                if personas:
-                    for persona in personas:
-                        base_qs = _baseline_questions_for_persona(persona, is_change=is_change)
-                        for q in base_qs:
-                            if len(turns) >= max_q:
-                                break
-                            if (persona["id"], q.strip()[:495]) in asked_pairs:
+                # Keep questions for the model-led rounds, which read the policy pages and answers so far.
+                round1_q = max_q - (ROUND2_RESERVE if self.llm.is_available() and not is_change else 0)
+
+                def _queue_for(persona: dict[str, str]) -> list[str]:
+                    base_qs = _baseline_questions_for_persona(persona, is_change=is_change, change_text=order.request_text)
+                    if not is_change and _is_returns_desk(order.client_name, service_tools):
+                        words = f"{persona['name']} {persona['id']}".lower().translate(str.maketrans("áéíóú", "aeiou"))
+                        known = next((k for k in re.findall(r"[a-z]+", words) if k in RETURNS_DESK_QUESTIONS), None)
+                        base_qs = RETURNS_DESK_QUESTIONS.get(known or "", base_qs)
+                    if not is_change:
+                        base_qs = [*suggested.get(persona["id"], []), *base_qs]
+                    return list(dict.fromkeys(base_qs))
+
+                async def _ask_from_queue(persona: dict[str, str], q: str, queue: list[str]) -> None:
+                    if (persona["id"], q.strip()[:495]) in asked_pairs:
+                        return
+                    asked_pairs.add((persona["id"], q.strip()[:495]))
+                    try:
+                        answer = str(await ask(persona, q) or "")
+                        offered = [] if is_change else _offered_questions(answer)
+                        queue.extend(o for o in offered if o not in queue)  # topics offered are asked in a later turn
+                        # The same dodge twice means this person has nothing more on it: keep the question for others. With a model,
+                        # its own rounds put a dodged question to others in new words, which gets more than asking it again.
+                        dodged_before = any(t.persona_id == persona["id"] and t.answer == answer for t in turns[:-1])
+                        again = None if is_change or offered or dodged_before or self.llm.is_available() or len(turns) >= round1_q else _follow_up(q, answer)
+                        if again:
+                            await ask(persona, again)
+                    except Exception as exc:
+                        turns.append(
+                            ConversationTurn(
+                                turn_id=f"{version}:Q{len(turns) + 1}",
+                                persona_id=persona["id"],
+                                persona_name=persona["name"],
+                                question=q,
+                                answer=f"[ask_person error: {exc}]",
+                            )
+                        )
+
+                queues = {p["id"]: _queue_for(p) for p in personas}
+                if personas and is_change:
+                    # A change is waited on by every new ticket: ask everyone at once.
+                    await asyncio.gather(*(_ask_from_queue(p, q, queues[p["id"]]) for p in personas for q in queues[p["id"]][:1]))
+                elif personas:
+                    # One question per person in turn, so a talkative first person cannot use up everyone's questions.
+                    position = {p["id"]: 0 for p in personas}
+                    while len(turns) < round1_q:
+                        asked_any = False
+                        for persona in personas:
+                            queue, at = queues[persona["id"]], position[persona["id"]]
+                            if at >= len(queue) or len(turns) >= round1_q:
                                 continue
+                            position[persona["id"]] = at + 1
+                            asked_any = True
+                            await _ask_from_queue(persona, queue[at], queue)
+                        if not asked_any:
+                            break
+
+                # A published clause nobody has stated yet: ask for it in other words, first whoever states most clauses.
+                if personas and not is_change:
+                    def stated(p: dict[str, str]) -> int:
+                        return len({n for t in turns if t.persona_id == p["id"] for n in re.findall(r"\bR\d{1,2}\b", t.answer)})
+
+                    policy = "\n".join(str(v) for v in resources_text.values()).replace("\\n", "\n")
+                    for num, title in _unstated_clauses(policy, [t.answer for t in turns]):
+                        people = sorted(personas, key=stated, reverse=True)
+                        for persona, q in [(people[0], q) for q in _clause_questions(num, title)] + [
+                            (p, f"How do we handle {title.lower()}?") for p in people[1:]
+                        ]:
+                            if len(turns) >= round1_q:
+                                break
                             try:
-                                await ask(persona, q)
-                                asked_pairs.add((persona["id"], q.strip()[:495]))
-                            except Exception as exc:
-                                turns.append(
-                                    ConversationTurn(
-                                        turn_id=f"{version}:Q{len(turns) + 1}",
-                                        persona_id=persona["id"],
-                                        persona_name=persona["name"],
-                                        question=q,
-                                        answer=f"[ask_person error: {exc}]",
-                                    )
-                                )
+                                if re.search(rf"\b{num}\b", await ask(persona, q)):
+                                    break
+                            except Exception:
+                                break
+
+                    for q in _clauses_without_amount(policy, [t.answer for t in turns]):
+                        for persona in personas:
+                            if len(turns) >= round1_q:
+                                break
+                            try:
+                                if FIGURE.search(await ask(persona, q)):
+                                    break
+                            except Exception:
+                                break
 
                 # Round 2 (adaptive LLM follow-up): uncover hidden rules, payloads, schedules, edge cases
-                # Allow 1 follow-up round on change orders and up to 3 rounds on new_product orders.
+                # Allow 1 follow-up round on change orders and up to 4 rounds on new_product orders.
                 if self.llm.is_available() and personas and len(turns) < max_q:
-                    max_followup_rounds = 1 if is_change else 3
+                    max_followup_rounds = 1 if is_change else 4
                     for _round in range(max_followup_rounds):
                         remaining = max_q - len(turns)
                         if remaining <= 0:
@@ -364,7 +720,12 @@ class DiscoveryStage:
                             "(including scheduled jobs `schedule.*`, non-customer events, approvals, webhook duplicates), "
                             "exact tool response fields, error handling, escalation rules, or reply formats that are still unclear.\n"
                             f"Return JSON: {{\"done\": bool, \"questions\": [{{\"persona_id\": str, \"question\": str}}]}} "
-                            f"with at most {min(remaining, 8)} concise questions (<=450 chars each). "
+                            f"with at most {min(remaining, 8)} questions. "
+                            "Each question must be one short sentence about ONE topic: these people answer a single topic per "
+                            "question, and a compound question loses the rest. An answer that dodged or was about something else means that "
+                            "person does not know or did not recognise the question: put it in other everyday words to a DIFFERENT person, "
+                            "until each has been tried. Every rule that pays, credits or charges needs its exact amount or formula: ask for "
+                            "any that is missing before anything else, and do not set done while one is. "
                             "Set done=true when all personas' knowledge has been thoroughly uncovered."
                         )
                         user_ctx = json.dumps(
@@ -372,7 +733,7 @@ class DiscoveryStage:
                                 "order_kind": order.kind,
                                 "client_name": order.client_name,
                                 "request_text": order.request_text,
-                                "view": view_data,
+                                "view": _without_catalogue(view_data),
                                 "resources": resources_text or None,
                                 "sample_tool_outputs": sample_outputs or None,
                                 "service_tools": [t.model_dump() for t in service_tools],
@@ -388,7 +749,7 @@ class DiscoveryStage:
                                 system=plan_prompt,
                                 user=user_ctx,
                                 json_mode=True,
-                                max_tokens=2048,
+                                max_tokens=6000,  # part of it goes to hidden reasoning
                             )
                             usage_acc["input_tokens"] = int(usage_acc["input_tokens"]) + resp.input_tokens
                             usage_acc["output_tokens"] = int(usage_acc["output_tokens"]) + resp.output_tokens
@@ -400,50 +761,53 @@ class DiscoveryStage:
                             if plan.get("done") or not questions:
                                 break
                             persona_map = {p["id"]: p for p in personas}
-                            asked_any = False
-                            for item in questions:
-                                if len(turns) >= max_q:
-                                    break
-                                pid = str(item.get("persona_id", ""))
-                                qtext = str(item.get("question", "")).strip()
-                                qkey = (pid, qtext[:495])
-                                if pid in persona_map and qtext and qkey not in asked_pairs:
-                                    try:
-                                        await ask(persona_map[pid], qtext)
-                                        asked_pairs.add(qkey)
-                                        asked_any = True
-                                    except Exception as ask_exc:
-                                        turns.append(
-                                            ConversationTurn(
-                                                turn_id=f"{version}:Q{len(turns) + 1}",
-                                                persona_id=pid,
-                                                persona_name=persona_map[pid]["name"],
-                                                question=qtext,
-                                                answer=f"[ask_person error: {ask_exc}]",
+                            left, answered = remaining, 0
+
+                            async def _ask_planned(persona: dict[str, str], qs: list[str]) -> None:
+                                """One person's questions in order; a topic the answer offers is asked for next."""
+                                nonlocal left, answered
+                                for q in qs:
+                                    queue = [q]
+                                    while queue and left > 0:
+                                        text = queue.pop(0)
+                                        if (persona["id"], text[:495]) in asked_pairs:
+                                            continue
+                                        asked_pairs.add((persona["id"], text[:495]))
+                                        left -= 1  # before the answer comes: others are asked at the same time
+                                        try:
+                                            answer = str(await ask(persona, text) or "")
+                                        except Exception as ask_exc:
+                                            turns.append(
+                                                ConversationTurn(
+                                                    turn_id=f"{version}:Q{len(turns) + 1}",
+                                                    persona_id=persona["id"],
+                                                    persona_name=persona["name"],
+                                                    question=text,
+                                                    answer=f"[ask_person error: {ask_exc}]",
+                                                )
                                             )
-                                        )
-                            if not asked_any:
+                                            break
+                                        answered += 1
+                                        if text == q:
+                                            queue += _offered_questions(answer)
+
+                            planned: dict[str, list[str]] = {}
+                            for item in questions:
+                                pid, qtext = str(item.get("persona_id", "")), str(item.get("question", "")).strip()
+                                if pid in persona_map and qtext:
+                                    planned.setdefault(pid, []).append(qtext)
+                            # Everyone is asked at once: a change is waited on by customers, and a build has a time limit.
+                            await asyncio.gather(*(_ask_planned(persona_map[pid], qs) for pid, qs in planned.items()))
+                            if not answered:
                                 break
                         except (BudgetExceededError, KillSwitchTriggeredError):
                             raise
-                        except Exception:
-                            break
+                        except Exception as plan_exc:
+                            # A cut-off or unreadable answer costs this round, not the ones after it.
+                            logging.getLogger(__name__).warning("a follow-up round of discovery failed: %s", str(plan_exc)[:200])
 
                 # Persist conversation log (JSON + Markdown, preserving any prior retry turns)
-                conv_payload = {
-                    "product_id": product_id,
-                    "version": version,
-                    "order_id": order.order_id,
-                    "run_id": order.run_id,
-                    "client_name": order.client_name,
-                    "order_kind": order.kind,
-                    "request_text": order.request_text,
-                    "personas": personas,
-                    "resources": list(resources_text.keys()),
-                    "turns": [t.model_dump() for t in turns],
-                }
-                conv_json_path.write_text(json.dumps(conv_payload, indent=2) + "\n", encoding="utf-8")
-                conv_md_path.write_text(self._render_conversation_md(conv_payload), encoding="utf-8")
+                _persist_conversation()
 
                 # Synthesize structured ProductMold
                 if self.llm.is_available():
@@ -493,7 +857,12 @@ class DiscoveryStage:
                     )
                 )
                 return mold, turns, conv_json_path
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
+                # Always persist any completed stakeholder Q&A turns even on budget/kill-switch/synthesis failure!
+                try:
+                    _persist_conversation()
+                except Exception:
+                    pass
                 reconciled_cost = max(float(usage_acc["cost_usd"]), sum(stage_spends))
                 self.ledger.record_stage(
                     LedgerEntry(
@@ -510,7 +879,7 @@ class DiscoveryStage:
                         cost_usd=reconciled_cost,
                         duration_s=time.monotonic() - t0,
                         outcome="failed",
-                        notes=f"Discovery failed: {exc}",
+                        notes=f"Discovery failed: {str(exc) or 'stopped at the time limit'}",
                     )
                 )
                 raise
@@ -540,12 +909,19 @@ class DiscoveryStage:
             "moves_money (bool), deterministic (bool), source (exact persona_id + turn_id, or 'request_text', or 'default'), "
             "reason, and is_default (bool). There MUST be at least 1 rule.\n"
             "2. Record EVERY delivery kind (including `schedule.*`, approvals, webhooks, tickets) in `delivery_kinds` "
-            "and document expected payload fields per kind in `payload_schemas`.\n"
+            "and document expected payload fields per kind in `payload_schemas`. The delivery contract fixes these names and "
+            f"payloads: {json.dumps({**CONTRACT_DELIVERY_SCHEMAS, **CONTRACT_EVENT_SCHEMAS})}. Use them exactly as written, "
+            "include those the client's work needs, and never make up another name: add one only if a person or the request "
+            "spells it out.\n"
             "3. Whenever the client/personas did NOT specify a behavior, add an explicit decision in `decisions` "
-            "with `is_default: true`, `source: 'default'`, and a clear `reason`.\n"
-            "4. Preserve every exact number, date window, fee, cap, channel, and edge case from the Q&A.\n"
+            "with `is_default: true`, `source: 'default'`, and a clear `reason`. Every rule with a limit (amount, date, time, count) "
+            "must say in its own text what happens exactly at the limit; if nobody said, choose, and record the choice as such a decision.\n"
+            "4. Preserve every exact number, date window, fee, cap, channel, and edge case from the Q&A, the resources and the "
+            "request. A rule must state its own figures (`a $6 credit`), never only name the document that holds them "
+            "(`the credit in policy B1`): the builder and the examiner see nothing but this mold.\n"
             "5. If this is a `change` order, start from previous_mold, update all changed rules/limits, "
-            "list any explicitly removed/deleted prior rule IDs in `retired_rules`, and list exact diffs in `change_notes`.\n"
+            "list any explicitly removed/deleted prior rule IDs in `retired_rules`, and list exact diffs in `change_notes`. "
+            "An earlier rule or decision you leave out stays in force; to replace a decision, return it again under the same `topic`.\n"
             "Return ONLY a JSON object with keys: summary, success_criteria, delivery_kinds, payload_schemas, "
             "rules, decisions, approval_limit_usd (numeric or null), approval_channel, reply_signature, change_notes, retired_rules."
         )
@@ -554,7 +930,7 @@ class DiscoveryStage:
                 "order_kind": order.kind,
                 "client_name": order.client_name,
                 "request_text": order.request_text,
-                "view": view_data,
+                "view": _without_catalogue(view_data),
                 "resources": resources_text or None,
                 "sample_tool_outputs": sample_outputs or None,
                 "service_tools": [t.model_dump() for t in service_tools],
@@ -614,21 +990,24 @@ class DiscoveryStage:
         for t in turns:
             names = {s.strip().lower() for s in (t.persona_id, t.persona_name) if s and s.strip()}
             turn_speakers[t.turn_id] = names
-            full_t = f"{t.question}\n{t.answer}"
+            # A figure that stands only in the question counts unless the person declined to confirm it.
+            full_t = t.answer if declined(t.answer) else f"{t.question}\n{t.answer}"
             turn_texts[t.turn_id] = full_t
             bare_q = t.turn_id.split(":", 1)[-1]
             bare_to_full[bare_q] = t.turn_id
             turn_speakers[bare_q] = names
             turn_texts[bare_q] = full_t
 
-        prev_exact_sources: set[str] = set()
+        prev_claims: dict[str, str] = {}  # each verified source of the previous version, with what it was cited for
         if previous_mold is not None:
             for pr in previous_mold.rules:
                 if not pr.is_default and pr.source:
-                    prev_exact_sources.add(pr.source.strip())
+                    key = pr.source.strip()
+                    prev_claims[key] = f"{prev_claims.get(key, '')}\n{pr.title} {pr.description}"
             for pd in previous_mold.decisions:
                 if not pd.is_default and pd.source:
-                    prev_exact_sources.add(pd.source.strip())
+                    key = pd.source.strip()
+                    prev_claims[key] = f"{prev_claims.get(key, '')}\n{pd.topic} {pd.decision}"
 
         generic_src_tokens = {"turn", "question", "persona", "discovery", "interview", "brief", "qa", "q&a"}
         grounded_non_turn_sources = {
@@ -670,6 +1049,10 @@ class DiscoveryStage:
         _num_words_all = set(_num_units) | set(_num_tens) | {"hundred", "thousand", "million", "a", "an", "and"}
         _word_currency_re = re.compile(
             r"\b((?:(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|a|an|and)[\s-]+)+)(?:dollars?|usd|euros?|eur|pounds?|gbp|bucks?)\b",
+            re.IGNORECASE,
+        )
+        _word_period_re = re.compile(
+            rf"\b((?:(?:{'|'.join(sorted(_num_words_all - {'and'}, key=len, reverse=True))})[\s-]+)+)(?:(?:calendar|business|working)\s+)?(days?|weeks?|months?|years?|hours?)\b",
             re.IGNORECASE,
         )
 
@@ -758,14 +1141,53 @@ class DiscoveryStage:
                     pass
             return vals
 
+        def _with_days(text: str) -> str:
+            """What was said, with "two weeks", "a week" and "48 hours" added as the days a rule may give for them, and cents as dollars."""
+            said = []
+            for words, unit in _word_period_re.findall(text):
+                n = _parse_number_words(" ".join(w for w in re.split(r"[\s-]+", words) if w.lower() not in ("a", "an"))) or 1
+                said.append(f"{n:g} {unit}")
+            spoken = " ".join([text, *said])
+            said += [f"{int(h) // 24} days" for h in re.findall(r"\b(\d+)[\s-]*(?:hours?|hrs?)\b", spoken, re.IGNORECASE) if int(h) and int(h) % 24 == 0]
+            said += [f"${int(c.replace(',', '')) / 100:.2f}" for c in re.findall(r"\b(\d[\d,]*)\s*(?:us\s+)?cents?\b", text, re.IGNORECASE)]
+            return "\n".join([text, *said])
+
+        def _extract_percents(text: str) -> set[float]:
+            found = {float(n) for n in re.findall(r"(\d+(?:\.\d+)?)\s*(?:%|per\s?cent\b)", text or "", re.IGNORECASE)}
+            for first, last in re.findall(r"(?:\b([a-z]+)[- ])?\b([a-z]+)\s+per\s?cent\b", (text or "").lower()):
+                n = _parse_number_words(f"{first} {last}" if first in _num_tens else last)  # "twenty five", but not "a ten"
+                found |= {n} if n is not None else set()
+            return found | ({50.0} if re.search(r"\bhalf\b", text or "", re.IGNORECASE) else set())
+
+        def _tool_shows(name: str) -> str:
+            """What a tool's own listing and its recorded answers state, with whole amounts read as cents as well."""
+            text = json.dumps([[t.description, t.input_schema] for t in service_tools if t.name.lower() == name] + [v for k, v in sample_outputs.items() if k.lower().startswith(name)], default=str)
+            return text + " ".join(f" ${int(n) / 100:.2f}" for n in re.findall(r"(?<![\d.])\d{3,7}(?![\d.])", text))
+
+        def _nobody_said(claim_text: str, also: str = "") -> str:
+            """The figures of a rule that nobody stated and nothing read in discovery shows."""
+            known = _with_days("\n".join([also, order.request_text, json.dumps([resources_text, _without_catalogue(view_data)], default=str), *turn_texts.values(), *prev_claims.values()]))
+            percents = _extract_percents(claim_text) - _extract_percents(known) - {0.0, 50.0, 100.0}  # none, half and all need no figure
+            return ", ".join(
+                [f"${d:g}" for d in sorted(_extract_dollars(claim_text) - _extract_dollars(known))]
+                + [f"{d} days" for d in sorted(_extract_days(claim_text) - _extract_days(known))]
+                + [f"{d:g}%" for d in sorted(percents)]
+            )
+
         def _verify_source(src: str, reason: str, is_def: bool, claim_text: str = "") -> tuple[str, str, bool]:
             clean_src = str(src or "").strip()
             low_src = clean_src.lower()
             if low_src == "default" or not clean_src:
                 return "default", reason, True
             # Preserve already-verified inherited sources from previous_mold across change orders!
-            if clean_src in prev_exact_sources:
-                return clean_src, reason, is_def
+            # They are verified only for the figures they were cited for then.
+            if clean_src in prev_claims:
+                before, asked = prev_claims[clean_src], _with_days(order.request_text)
+                new = [figures(claim_text) - figures(before) for figures in (_extract_dollars, _extract_days, _extract_percents)]
+                if not any(new):
+                    return clean_src, reason, is_def
+                if all(n <= figures(asked) for n, figures in zip(new, (_extract_dollars, _extract_days, _extract_percents))):
+                    return "change_request", f"{reason} (was {src!r}; the change order gives the new figure)", is_def
 
             cited_refs = turn_ref_re.findall(clean_src)
             if cited_refs:
@@ -779,7 +1201,9 @@ class DiscoveryStage:
                             True,
                         )
                     if matched_key in turn_speakers and turn_speakers[matched_key]:
-                        prefix = re.split(rf"\b{re.escape(ref)}\b", clean_src, maxsplit=1)[0].strip(" :,-/()[]")
+                        before = re.split(rf"\b{re.escape(ref)}\b", clean_src, maxsplit=1)[0]
+                        # Of "Dana v1:Q1, v1:Q2" only what stands right before this turn names its speaker.
+                        prefix = turn_ref_re.sub("", re.split(r"[,;+/&]|\band\b", before)[-1]).strip(" :,-/()[]")
                         if prefix:
                             p_low = prefix.lower()
                             if p_low not in generic_src_tokens and not any(
@@ -791,6 +1215,26 @@ class DiscoveryStage:
                                     True,
                                 )
                     combined_turn_text += "\n" + turn_texts.get(matched_key, "")
+                # A rule may put figures from several answers together, but one that nobody said is the model's own.
+                made_up = _nobody_said(claim_text)
+                if made_up:
+                    return "default", f"{reason} (cited {src!r}, but nobody stated {made_up})", True
+                # A figure that was stated, but in none of the answers cited, may have been about something else.
+                combined_turn_text = _with_days(combined_turn_text)
+                cited = _with_days("\n".join([combined_turn_text, order.request_text, *([json.dumps(resources_text, default=str)] if re.search(r"resource|policy", low_src) else [])]))
+                missing, found = [], False
+                for figures, unit in ((_extract_dollars, "${:g}"), (_extract_days, "{:g} days"), (_extract_percents, "{:g}%")):
+                    stated = figures(claim_text) - ({0.0, 50.0, 100.0} if figures is _extract_percents else set())
+                    found = found or bool(stated & figures(cited))
+                    missing += [unit.format(f) for f in sorted(stated)]
+                if missing and not found:
+                    return "default", f"{reason} (cited {src!r}, which does not state {', '.join(missing)})", True
+                # Figures put together from several answers: name the answers not cited, so a person can check each one.
+                for figures, unit in ((_extract_dollars, "${:g}"), (_extract_days, "{:g} days")):
+                    for f in sorted(figures(claim_text) - figures(cited)):
+                        where = [t.turn_id for t in turns if f in figures(_with_days(turn_texts.get(t.turn_id, "")))]
+                        if where:
+                            reason += f" ({unit.format(f)} is not in {src}; it was said in {', '.join(where[:3])})"
                 # Catch directly contradicted explicit dollar amounts OR day windows (e.g. turn says $50/30d, rule cites it for $500/90d!)
                 if claim_text:
                     claim_dollars = _extract_dollars(claim_text)
@@ -812,9 +1256,15 @@ class DiscoveryStage:
                 return clean_src, reason, is_def
 
             # Validate `resource:<name>` against ACTUAL discovered resources (reject nonexistent resources!)
-            if low_src.startswith("resource:"):
-                res_ref = low_src.split("resource:", 1)[1].strip()
-                if res_ref and any(res_ref == dk or res_ref in dk or dk.endswith(res_ref) for dk in discovered_resources):
+            if low_src.startswith(("resource:", "policy:")):
+                res_ref = low_src.split(":", 1)[1].strip() if low_src.startswith("resource:") else low_src
+                if res_ref and any(
+                    res_ref in dk or re.match(rf"{re.escape(dk)}(?![\w-])", res_ref)  # "policy:care (B1)" is a clause of policy:care
+                    for dk in discovered_resources
+                ):
+                    made_up = _nobody_said(claim_text)
+                    if made_up:
+                        return "default", f"{reason} (cited {src!r}, but nobody stated {made_up})", True
                     return clean_src, reason, is_def
                 return (
                     "default",
@@ -826,6 +1276,9 @@ class DiscoveryStage:
             if low_src.startswith("tool:"):
                 t_ref = low_src.split("tool:", 1)[1].strip()
                 if t_ref and t_ref in tool_name_set:
+                    made_up = _nobody_said(claim_text, _tool_shows(t_ref))
+                    if made_up:
+                        return "default", f"{reason} (cited {src!r}, but neither it nor anybody stated {made_up})", True
                     return clean_src, reason, is_def
                 return (
                     "default",
@@ -837,6 +1290,10 @@ class DiscoveryStage:
             if low_src in grounded_non_turn_sources or low_src in tool_name_set or any(
                 low_src.startswith(p) for p in ("request_text", "brief", "practice")
             ):
+                shown = _tool_shows(low_src) if low_src in tool_name_set else json.dumps(sample_outputs, default=str) if low_src.startswith("practice") else ""
+                made_up = _nobody_said(claim_text, shown) if low_src in tool_name_set or low_src.startswith(("request_text", "brief", "practice")) else ""
+                if made_up:
+                    return "default", f"{reason} (cited {src!r}, but nobody stated {made_up})", True
                 return clean_src, reason, is_def
 
             return (
@@ -845,6 +1302,7 @@ class DiscoveryStage:
                 True,
             )
 
+        data = _with_contract_kinds(data, {t.name for t in service_tools})  # first, so the rules use the same names
         raw_rules = data.get("rules") or []
         rules: list[MoldRule] = []
         seen_rule_ids: set[str] = set()
@@ -878,7 +1336,7 @@ class DiscoveryStage:
                 rule.source, rule.reason, rule.is_default, claim_text=f"{rule.title} {rule.description}"
             )
             rules.append(rule)
-        retired_rules = [str(x).strip() for x in (data.get("retired_rules") or []) if str(x).strip()]
+        retired_rules = _texts(data.get("retired_rules"))
         retired_set = set(retired_rules)
         # Preserve un-retired prior rules on change orders if the model omitted unchanged rules
         if previous_mold is not None:
@@ -914,7 +1372,7 @@ class DiscoveryStage:
             except Exception:
                 continue
 
-        raw_kinds = [str(x) for x in (data.get("delivery_kinds") or []) if str(x).strip()]
+        raw_kinds = _texts(data.get("delivery_kinds"))
         if not raw_kinds:
             if previous_mold and previous_mold.delivery_kinds:
                 raw_kinds = list(previous_mold.delivery_kinds)
@@ -931,6 +1389,7 @@ class DiscoveryStage:
                 )
 
         payload_schemas = dict(data.get("payload_schemas")) if isinstance(data.get("payload_schemas"), dict) else {}
+        payload_schemas.update({k: dict(v) for k, v in {**CONTRACT_DELIVERY_SCHEMAS, **CONTRACT_EVENT_SCHEMAS}.items() if k in raw_kinds})
         for kind in raw_kinds:
             if kind not in payload_schemas or not payload_schemas.get(kind):
                 if previous_mold and previous_mold.payload_schemas.get(kind):
@@ -951,12 +1410,29 @@ class DiscoveryStage:
                     )
 
         approval_limit_raw = data.get("approval_limit_usd")
-        approval_limit: float | None = None
-        if approval_limit_raw is not None:
-            try:
-                approval_limit = float(approval_limit_raw)
-            except (TypeError, ValueError):
-                approval_limit = None
+        approval_limit: float | None = ProductMold._coerce_approval_limit(approval_limit_raw)
+        if approval_limit is not None and not math.isfinite(approval_limit):
+            approval_limit = None
+        before = previous_mold.approval_limit_usd if previous_mold is not None else None
+        from_order = False
+        if order.kind == "change" and before is not None and approval_limit in (None, before):
+            # "Approvals now from $150, not $250": the new figure is the limit, even if the model kept the old one.
+            moved: set[float] = set()
+            for clause in re.split(r"(?<!\d)\.|\.(?!\d)|[!?\n;]+", order.request_text):
+                figures_here = _extract_dollars(clause)
+                if re.search(r"approv|sign-?off", clause, re.IGNORECASE) and (re.search(r"limit|threshold", clause, re.IGNORECASE) or before in figures_here):
+                    moved |= figures_here - {before}
+            if len(moved) == 1:
+                approval_limit, from_order = moved.pop(), True
+                decisions.append(
+                    MoldDecision(
+                        topic="approval_limit_usd",
+                        decision=f"Set approval_limit_usd to ${approval_limit:.2f} (was ${before:.2f})",
+                        source="change_request",
+                        reason="The change order names this figure for approvals; the synthesized limit was still the old one",
+                        is_default=False,
+                    )
+                )
         if approval_limit is not None:
             disclosed_dollars: set[float] = _extract_dollars(order.request_text)
             approval_clause_dollars: set[float] = set()
@@ -985,8 +1461,19 @@ class DiscoveryStage:
                 # NEVER silently clear a valid limit to None, NEVER revert a change order to a stale previous limit,
                 # and NEVER substitute an unrelated fee from another sentence! Only ground when a new_product has
                 # an unambiguous single dollar amount inside an explicit approval clause and the synthesized number
-                # does not appear anywhere in the source text.
-                bare_num_present = bool(re.search(rf"\b{int(approval_limit)}\b", order.request_text + "\n" + "\n".join(t.answer for t in turns))) if approval_limit == int(approval_limit) else False
+                # does not appear anywhere in the source text (including discovered resources).
+                all_source_text = "\n".join(
+                    [
+                        order.request_text,
+                        *(t.answer for t in turns),
+                        *(str(v) for v in (resources_text.values() if isinstance(resources_text, dict) else [])),
+                    ]
+                )
+                bare_num_present = (
+                    bool(re.search(rf"\b{int(approval_limit)}\b", all_source_text))
+                    if math.isfinite(approval_limit) and approval_limit == int(approval_limit)
+                    else False
+                )
                 if order.kind != "change" and len(approval_clause_dollars) == 1 and not bare_num_present:
                     grounded_lim = next(iter(approval_clause_dollars))
                     decisions.append(
@@ -1010,8 +1497,45 @@ class DiscoveryStage:
                             is_default=True,
                         )
                     )
-        if approval_limit is None and previous_mold is not None:
+        if approval_limit is None and previous_mold is not None and previous_mold.approval_limit_usd is not None:
             approval_limit = previous_mold.approval_limit_usd
+            decisions.append(
+                MoldDecision(
+                    topic="approval_limit_usd",
+                    decision=f"Kept {previous_mold.version}'s approval_limit_usd=${approval_limit:.2f}",
+                    source="default",
+                    reason="The change order and the answers about it gave no new limit",
+                    is_default=True,
+                )
+            )
+        figures = {f for r in rules for text in _approval_figures(r.description) for f in _extract_dollars(text) if f > 0}
+        if approval_limit is not None and figures and not from_order and min(figures) < approval_limit and round(approval_limit, 2) not in figures | (
+            _extract_dollars(order.request_text) if order.kind == "change" else set()
+        ):
+            # The field holds some other price: the rules all ask for approval from less than this. Only ever lowered here.
+            decisions.append(
+                MoldDecision(
+                    topic="approval_limit_usd",
+                    decision=f"Set approval_limit_usd to ${min(figures):.2f} (was ${approval_limit:.2f})",
+                    source="default",
+                    reason="No rule asks for approval at the synthesized figure; this is the lowest one a rule names",
+                    is_default=True,
+                )
+            )
+            approval_limit = min(figures)
+        if approval_limit is None:
+            # The rules may state a limit the model left out of its field; without one the runtime guard would be off.
+            if figures:
+                approval_limit = min(figures)
+                decisions.append(
+                    MoldDecision(
+                        topic="approval_limit_usd",
+                        decision=f"Set approval_limit_usd to ${approval_limit:.2f}",
+                        source="default",
+                        reason="Taken from the rules, because the synthesized limit was empty" + ("; the lowest of several, so that nothing is paid unasked" if len(figures) > 1 else ""),
+                        is_default=True,
+                    )
+                )
 
         conv_files = list(
             dict.fromkeys(
@@ -1029,7 +1553,7 @@ class DiscoveryStage:
             order_id=order.order_id,
             run_id=order.run_id,
             summary=str(data.get("summary") or order.request_text[:300]),
-            success_criteria=[str(x) for x in (data.get("success_criteria") or [])],
+            success_criteria=_texts(data.get("success_criteria")),
             delivery_kinds=raw_kinds,
             payload_schemas=payload_schemas,
             sample_tool_outputs=sample_outputs,
@@ -1039,11 +1563,17 @@ class DiscoveryStage:
             approval_limit_usd=approval_limit,
             approval_channel=data.get("approval_channel") or (previous_mold.approval_channel if previous_mold else None),
             reply_signature=data.get("reply_signature") or (previous_mold.reply_signature if previous_mold else None),
-            change_notes=[str(x) for x in (data.get("change_notes") or [])],
+            change_notes=_texts(data.get("change_notes")),
             retired_rules=retired_rules,
             conversation_file=conv_rel,
             conversation_files=conv_files,
         )
+        if previous_mold is not None:
+            # As with the rules: a decision the model left out still holds, unless the value it records has changed.
+            changed = {name for name in ("approval_limit_usd", "delivery_kinds") if getattr(mold, name) != getattr(previous_mold, name)}
+            changed |= {f"payload_schema:{k}" for k, v in previous_mold.payload_schemas.items() if payload_schemas.get(k) != v}
+            changed |= {d.topic.strip().lower() for d in decisions}
+            mold.decisions += [d for d in previous_mold.decisions if d.topic.strip().lower() not in changed]
         self._ensure_standard_defaults(mold)
         return mold
 
@@ -1066,7 +1596,10 @@ class DiscoveryStage:
         change_notes: list[str] = list(previous_mold.change_notes) if previous_mold else []
 
         if order.kind == "change":
-            change_notes.append(f"{version}: {order.request_text}")
+            # The order may only point to the people who know the details, so their answers count too.
+            answers = " ".join(t.answer for t in turns if not t.answer.startswith("[ask_person error"))
+            change_text = f"{order.request_text} {answers}".strip()
+            change_notes.append(f"{version}: {change_text}")
             rules.append(
                 MoldRule(
                     id=f"CHG-{version}",
@@ -1080,6 +1613,23 @@ class DiscoveryStage:
                     is_default=False,
                 )
             )
+        elif _is_returns_desk(order.client_name, service_tools) and any(t.name == "policy_read" for t in service_tools):
+            for rid, title, text, money, keywords in RETURNS_POLICY:
+                turn = next(
+                    (t for t in turns if not t.answer.startswith("[ask_person error") and any(k in t.answer.lower() for k in keywords)),
+                    None,
+                )
+                rules.append(
+                    MoldRule(
+                        id=rid,
+                        title=title,
+                        description=text,
+                        category="approval" if rid == "R10" else "escalation" if rid == "R11" else "calculation" if money else "eligibility",
+                        moves_money=money,
+                        source=f"persona:{turn.persona_id} ({turn.turn_id})" if turn else "policy page",
+                        reason=f"Published returns policy; answer {turn.turn_id} talks about the same topic" if turn else "Published returns policy; nobody asked restated it",
+                    )
+                )
         else:
             # Map known Halden Trail rules explicitly from persona answers so every rule has a crisp ID & source
             all_ans = {t.persona_id: (t.turn_id, t.answer) for t in turns if not t.answer.startswith("[ask_person error")}
@@ -1109,8 +1659,13 @@ class DiscoveryStage:
 
         all_text = order.request_text + "\n" + "\n".join(t.answer for t in turns)
         approval_limit = previous_mold.approval_limit_usd if previous_mold else None
-        if "$150" in order.request_text and order.kind == "change":
+        new_limit = re.search(
+            r"(?:approval\s+limit|limit|threshold|approval)[^.$]{0,60}(?:to|is|now|of|above|over)\s+(?:now\s+)?\$\s?(\d+(?:\.\d+)?)", order.request_text + "\n" + all_text, re.IGNORECASE
+        )
+        if order.kind == "change" and "150" in all_text:
             approval_limit = 150.0
+        elif order.kind == "change" and new_limit and "approval" in order.request_text.lower():
+            approval_limit = float(new_limit.group(1))
         elif approval_limit is None and "$250" in all_text:
             approval_limit = 250.0
 
@@ -1137,7 +1692,7 @@ class DiscoveryStage:
             delivery_kinds=["ticket.created", "approval.decided"],
             payload_schemas={
                 "ticket.created": {"ticket_id": "str", "order_id": "optional str", "body": "str"},
-                "approval.decided": {"event_id": "str", "approval_id": "str", "approved": "bool"},
+                "approval.decided": dict(CONTRACT_EVENT_SCHEMAS["approval.decided"]),
             },
             sample_tool_outputs=sample_outputs,
             rules=rules,

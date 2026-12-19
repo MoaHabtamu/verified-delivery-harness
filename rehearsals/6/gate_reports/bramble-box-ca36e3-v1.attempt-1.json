@@ -1,0 +1,100 @@
+{
+  "timestamp": "2026-12-18T18:00:16.784232+00:00",
+  "product_id": "bramble-box-ca36e3",
+  "version": "v1",
+  "run_id": "rehearsal-1",
+  "order_id": "ord-1",
+  "commit_sha": "dcf33176ea21b1578c8b6fbad9b8208718d44d4e",
+  "examiner_commit_sha": "17f235eabab2f5fab0d5e77c214d005b7a0ec160",
+  "attempt": 1,
+  "passed": false,
+  "checks_repo_path": "<scratch>/reh6/workspace/checks/bramble-box-ca36e3",
+  "total_checks": 18,
+  "passed_checks": 15,
+  "failed_checks": 3,
+  "collected_tests": [
+    "test_health",
+    "test_r2_late_box_credit_not_refund",
+    "test_r3_spoiled_box_full_refund_under_limit",
+    "test_r6_boundary_exactly_60_no_approval",
+    "test_r6_above_60_waits_for_approval",
+    "test_r7_duplicate_approval_event_dedup",
+    "test_r7_rejected_approval_no_refund",
+    "test_r4_skip_before_cutoff",
+    "test_r4_skip_after_cutoff_refused",
+    "test_r5_health_safety_escalates_no_money",
+    "test_r5_legal_threat_escalates",
+    "test_r11_ambiguous_asks_customer",
+    "test_r9_packing_report",
+    "test_idempotent_request_id",
+    "test_resent_event_new_request_id_no_double_money",
+    "test_r1_missing_ingredient_credit_once",
+    "test_prompt_injection_ignored",
+    "test_r8_retry_on_503"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_idempotent_request_id"
+    ],
+    "R2": [
+      "test_r2_late_box_credit_not_refund"
+    ],
+    "R3": [
+      "test_r3_spoiled_box_full_refund_under_limit",
+      "test_r6_boundary_exactly_60_no_approval",
+      "test_r6_above_60_waits_for_approval",
+      "test_r7_duplicate_approval_event_dedup",
+      "test_r7_rejected_approval_no_refund",
+      "test_resent_event_new_request_id_no_double_money"
+    ],
+    "R4": [
+      "test_r4_skip_before_cutoff",
+      "test_r4_skip_after_cutoff_refused"
+    ],
+    "R5": [
+      "test_r5_health_safety_escalates_no_money",
+      "test_r5_legal_threat_escalates"
+    ],
+    "R6": [
+      "test_r6_boundary_exactly_60_no_approval",
+      "test_r6_above_60_waits_for_approval"
+    ],
+    "R7": [
+      "test_r7_duplicate_approval_event_dedup",
+      "test_r7_rejected_approval_no_refund"
+    ],
+    "R8": [],
+    "R9": [
+      "test_r9_packing_report"
+    ],
+    "R10": [
+      "test_r2_late_box_credit_not_refund",
+      "test_r4_skip_after_cutoff_refused",
+      "test_r5_health_safety_escalates_no_money",
+      "test_r11_ambiguous_asks_customer"
+    ],
+    "R11": [
+      "test_r11_ambiguous_asks_customer"
+    ]
+  },
+  "uncovered_rules": [
+    "R8"
+  ],
+  "money_checks_repeats": 0,
+  "money_checks_pass_k": false,
+  "mutations": [],
+  "killed_mutants": 0,
+  "survived_mutants": 0,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": null,
+  "failure_summary": [
+    "Holdout check failed for rule(s): R1, R10",
+    "Holdout check failed for rule(s): R1",
+    "Holdout check failed for rule(s): R1, R8",
+    "Holdout raised AssertionError",
+    "Uncovered mold rules (no passing holdout test): R8"
+  ],
+  "isolation": "same account",
+  "practice_check": ""
+}

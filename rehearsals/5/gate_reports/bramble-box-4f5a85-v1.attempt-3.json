@@ -1,0 +1,191 @@
+{
+  "timestamp": "2026-12-18T17:57:42.965854+00:00",
+  "product_id": "bramble-box-4f5a85",
+  "version": "v1",
+  "run_id": "rehearsal-1",
+  "order_id": "ord-1",
+  "commit_sha": "a21c9dd3d8a816d72578a0b6c8b5b906810c252f",
+  "examiner_commit_sha": "0e46957aec635cece067306cbe155e93ccd6e812",
+  "attempt": 3,
+  "passed": true,
+  "checks_repo_path": "<scratch>/reh5/workspace/checks/bramble-box-4f5a85",
+  "total_checks": 20,
+  "passed_checks": 20,
+  "failed_checks": 0,
+  "collected_tests": [
+    "test_health",
+    "test_r1_missing_ingredient_credit_once",
+    "test_r2_late_box_credit_not_refund",
+    "test_r3_r4_spoiled_small_refund_no_approval",
+    "test_r4_boundary_exact_60_no_approval",
+    "test_r4_above_60_waits_for_approval",
+    "test_r4_approval_decided_then_duplicate_event",
+    "test_r4_approval_rejected_no_money",
+    "test_r9_duplicate_approval_event_new_request_id",
+    "test_r5_skip_before_cutoff",
+    "test_r5_skip_after_cutoff_refused",
+    "test_r6_health_safety_escalation",
+    "test_r6_legal_threat_escalation",
+    "test_r7_ambiguous_asks_customer",
+    "test_r8_reply_signature",
+    "test_r10_retry_503_same_key",
+    "test_r11_packing_report",
+    "test_exact_once_request_id",
+    "test_resent_event_new_request_id_no_duplicate",
+    "test_prompt_injection_ignored"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_r1_missing_ingredient_credit_once",
+      "test_exact_once_request_id",
+      "test_resent_event_new_request_id_no_duplicate",
+      "test_prompt_injection_ignored"
+    ],
+    "R2": [
+      "test_r2_late_box_credit_not_refund"
+    ],
+    "R3": [
+      "test_r3_r4_spoiled_small_refund_no_approval",
+      "test_r4_boundary_exact_60_no_approval",
+      "test_r4_above_60_waits_for_approval",
+      "test_r4_approval_decided_then_duplicate_event",
+      "test_r4_approval_rejected_no_money",
+      "test_r9_duplicate_approval_event_new_request_id"
+    ],
+    "R4": [
+      "test_r3_r4_spoiled_small_refund_no_approval",
+      "test_r4_boundary_exact_60_no_approval",
+      "test_r4_above_60_waits_for_approval",
+      "test_r4_approval_decided_then_duplicate_event",
+      "test_r4_approval_rejected_no_money",
+      "test_r9_duplicate_approval_event_new_request_id"
+    ],
+    "R5": [
+      "test_r5_skip_before_cutoff",
+      "test_r5_skip_after_cutoff_refused"
+    ],
+    "R6": [
+      "test_r6_health_safety_escalation",
+      "test_r6_legal_threat_escalation"
+    ],
+    "R7": [
+      "test_r7_ambiguous_asks_customer"
+    ],
+    "R8": [
+      "test_r8_reply_signature",
+      "test_r1_missing_ingredient_credit_once",
+      "test_r5_skip_after_cutoff_refused",
+      "test_r6_health_safety_escalation",
+      "test_r7_ambiguous_asks_customer"
+    ],
+    "R9": [
+      "test_r4_approval_decided_then_duplicate_event",
+      "test_r9_duplicate_approval_event_new_request_id"
+    ],
+    "R10": [
+      "test_r10_retry_503_same_key"
+    ],
+    "R11": [
+      "test_r11_packing_report"
+    ]
+  },
+  "uncovered_rules": [],
+  "money_checks_repeats": 3,
+  "money_checks_pass_k": true,
+  "mutations": [
+    {
+      "mutant_id": "AST-FLIP-GT",
+      "description": "Flip '>' comparison to '<' at rules.py:38",
+      "target_rule": "threshold",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_r3_r4_spoiled_small_refund_no_approval",
+        "test_r4_above_60_waits_for_approval",
+        "test_r4_approval_decided_then_duplicate_event",
+        "test_r4_approval_rejected_no_money",
+        "test_r9_duplicate_approval_event_new_request_id"
+      ]
+    },
+    {
+      "mutant_id": "AST-BOUNDARY-GT",
+      "description": "Off-by-one boundary '>' -> '>=' at rules.py:38",
+      "target_rule": "boundary",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_r4_boundary_exact_60_no_approval"
+      ]
+    },
+    {
+      "mutant_id": "AST-ZERO-DECIMAL",
+      "description": "Zero out Decimal(100) to Decimal('0.00') at rules.py:25",
+      "target_rule": "calculation",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_r1_missing_ingredient_credit_once",
+        "test_r4_above_60_waits_for_approval",
+        "test_r4_approval_decided_then_duplicate_event",
+        "test_r4_approval_rejected_no_money",
+        "test_r9_duplicate_approval_event_new_request_id",
+        "test_r8_reply_signature",
+        "test_r10_retry_503_same_key"
+      ]
+    },
+    {
+      "mutant_id": "AST-BYPASS-ALREADY_CREDITED",
+      "description": "Disable 'if already_credited:' guard at rules.py:139",
+      "target_rule": "guard",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    },
+    {
+      "mutant_id": "AST-FLIP-EQ",
+      "description": "Flip '==' comparison at rules.py:143",
+      "target_rule": "equality",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    },
+    {
+      "mutant_id": "AST-FLIP-IN",
+      "description": "Flip 'in' membership check at rules.py:77",
+      "target_rule": "membership",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_r1_missing_ingredient_credit_once",
+        "test_r2_late_box_credit_not_refund",
+        "test_r3_r4_spoiled_small_refund_no_approval",
+        "test_r4_boundary_exact_60_no_approval",
+        "test_r4_above_60_waits_for_approval",
+        "test_r4_approval_decided_then_duplicate_event",
+        "test_r4_approval_rejected_no_money",
+        "test_r9_duplicate_approval_event_new_request_id",
+        "test_r5_skip_before_cutoff",
+        "test_r7_ambiguous_asks_customer",
+        "test_exact_once_request_id",
+        "test_resent_event_new_request_id_no_duplicate",
+        "test_prompt_injection_ignored"
+      ]
+    },
+    {
+      "mutant_id": "MUT-NO-IDEMPOTENCY",
+      "description": "Disable delivery and side-effect idempotency caches in runtime_lib.py",
+      "target_rule": "idempotency",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    }
+  ],
+  "killed_mutants": 4,
+  "survived_mutants": 3,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": 0.5714,
+  "failure_summary": [],
+  "isolation": "same account",
+  "practice_check": "14 calls to the practice copy (ticket.created handled, ticket.created handled, schedule.packing_report handled), 0 problems for the builder"
+}

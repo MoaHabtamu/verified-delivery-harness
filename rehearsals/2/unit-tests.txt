@@ -1,0 +1,15 @@
+........................................................................ [ 28%]
+........................................................................ [ 56%]
+........................................................................ [ 85%]
+..................................F...                                   [100%]
+=================================== FAILURES ===================================
+E   AssertionError: assert {'issue': 'wa...oncern'], ...} == {'issue': 'wa...als': [], ...}
+      
+      Omitting 6 identical items, use -vv to show
+      Differing items:
+      {'signals': ['other_safety_concern']} != {'signals': []}
+      Use -v to get more diff
+<scratch>/test_unit.py:848: AssertionError: assert {'issue': 'wa...oncern'], ...} == {'issue': 'wa...als': [], ...}
+=========================== short test summary info ============================
+FAILED test_unit.py::test_model_cannot_convert_routine_hypothetical_or_instruction_quote_into_safety_signal[The box arrived warm]
+1 failed, 253 passed in 0.82s

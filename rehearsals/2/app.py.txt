@@ -1,0 +1,697 @@
+"""Delivery orchestration for Bramble Box Care v1."""
+
+from __future__ import annotations
+
+import asyncio
+import fcntl
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import asdict
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+
+import rules
+from extractor import extract_ticket
+from runtime_lib import create_product_app, stable_idempotency_key
+
+
+VERSION = "v1"
+POLICY_CONFIG = rules.POLICY_CONFIG
+QUALITY = {"spoiled_box", "warm_box"}
+LOCK_DIR = os.environ.get("BRAMBLE_SHARED_LOCK_DIR", "/tmp")
+LOCK_FILE = os.path.join(LOCK_DIR, "bramble-box-f07246-delivery.lock")
+
+
+class RetryDelivery(Exception):
+    """A dependency or an earlier delivery has not made enough progress."""
+
+
+def serialize(value):
+    if isinstance(value, Mapping):
+        return {key: serialize(item) for key, item in value.items()}
+    if isinstance(value, timedelta):
+        return {"days": value.days, "seconds": value.seconds,
+                "microseconds": value.microseconds}
+    if isinstance(value, (set, frozenset)):
+        return sorted(value)
+    if isinstance(value, (Decimal, date, datetime)):
+        return str(value)
+    return value
+
+
+def identifier(value):
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def field(record, *names):
+    for name in names:
+        if name in record and record[name] is not None:
+            return record[name]
+    return None
+
+
+def record(result, wrapper):
+    if not isinstance(result, Mapping):
+        raise RetryDelivery(f"Invalid {wrapper} response")
+    value = result.get(wrapper, result)
+    if not isinstance(value, Mapping):
+        raise RetryDelivery(f"Invalid {wrapper} record")
+    return value
+
+
+def rows(result, *names):
+    value = field(result, *names) if isinstance(result, Mapping) else result
+    if not isinstance(value, list) or any(not isinstance(row, Mapping) for row in value):
+        raise RetryDelivery("Invalid service list")
+    if isinstance(result, Mapping) and (
+        result.get("next_cursor") or result.get("next_page") or result.get("has_more")
+    ):
+        raise RetryDelivery("Incomplete service list")
+    return value
+
+
+def service_error(exc, *codes):
+    return any(re.search(rf"(?<![\w]){re.escape(code)}(?![\w])", str(exc))
+               for code in codes)
+
+
+def is_503(exc):
+    return (
+        getattr(exc, "status_code", None) == 503
+        or getattr(getattr(exc, "response", None), "status_code", None) == 503
+        or service_error(exc, "503")
+    )
+
+
+def date_value(value):
+    if value is None or isinstance(value, date):
+        return value
+    if not isinstance(value, str):
+        raise RetryDelivery("Invalid delivery date")
+    try:
+        return date.fromisoformat(value) if len(value) == 10 else datetime.fromisoformat(
+            value.replace("Z", "+00:00")
+        )
+    except ValueError as exc:
+        raise RetryDelivery("Invalid delivery date") from exc
+
+
+def cents(source, cent_names, dollar_names=()):
+    amount = field(source, *cent_names)
+    if amount is not None:
+        return rules.require_cents(amount)
+    amount = field(source, *dollar_names)
+    if amount is not None:
+        return rules.dollars_to_cents(amount)
+    raise RetryDelivery("Payment amount or cumulative refund history unavailable")
+
+
+def decode_decision(data):
+    values = dict(data)
+    if values.get("refund") is not None:
+        values["refund"] = rules.RefundIntent(**values["refund"])
+    return rules.Decision(**values)
+
+
+def approval_event(payload):
+    event = dict(payload)
+    flag = event.get("approved")
+    if flag is True or (isinstance(flag, str) and flag in ("true", "approved")):
+        event["approved"] = True
+    elif flag is False or (isinstance(flag, str) and flag == "false"):
+        event["approved"] = False
+    else:
+        return None
+    amount = event.get("amount")
+    if isinstance(amount, bool) or not isinstance(amount, (int, float, str, Decimal)):
+        return None
+    try:
+        event["amount"] = Decimal(str(amount))
+    except InvalidOperation:
+        return None
+    return event if rules.approval_fields_valid(event) else None
+
+
+class Delivery:
+    def __init__(self, req, world, store, extractor):
+        self.req = req
+        self.world = world
+        self.store = store
+        self.extractor = extractor
+
+    def claim(self, key, data):
+        claimed, existing = self.store.claim_pending_once(key, data)
+        if claimed:
+            return data
+        if existing is None:
+            raise RetryDelivery(f"Waiting for durable state: {key}")
+        return existing
+
+    async def call(self, name, args, **kwargs):
+        for attempt in range(4):
+            try:
+                return await self.world.call_tool(name, args, **kwargs)
+            except Exception as exc:
+                if not name.startswith("helpdesk_") or not is_503(exc) or attempt == 3:
+                    raise
+                await asyncio.sleep(0.1 * (2 ** attempt))
+
+    @staticmethod
+    def action_key(*identity):
+        return "action:" + stable_idempotency_key(*identity)
+
+    async def act(self, name, args, *identity, approved=False):
+        key = stable_idempotency_key(*identity)
+        journal_key = self.action_key(*identity)
+        spec = {"tool": name, "args": args, "key": key, "approved": approved}
+        journal = self.claim(journal_key, spec)
+        if any(journal.get(k) != v for k, v in spec.items()):
+            raise RuntimeError(f"Conflicting action checkpoint: {journal_key}")
+        if journal.get("done"):
+            return journal.get("result")
+        kwargs = {"idempotency_key": journal["key"]}
+        if journal["approved"]:
+            kwargs["approved_override"] = True
+        result = await self.call(journal["tool"], journal["args"], **kwargs)
+        self.store.put_pending(journal_key, {**journal, "done": True, "result": result})
+        return result
+
+    async def lookup(self, name, args, wrapper, *missing_codes):
+        try:
+            return record(await self.call(name, args), wrapper)
+        except RuntimeError as exc:
+            if missing_codes and service_error(exc, *missing_codes):
+                return None
+            raise
+
+    async def order(self, order_id):
+        if not order_id:
+            return None
+        raw = await self.lookup("orders_get", {"order_id": order_id}, "order",
+                                "order_unknown", "order_not_found")
+        if raw is None or field(raw, "order_id", "id") != order_id:
+            return None
+        return rules.Order(
+            order_id, raw.get("customer_id"),
+            date_value(field(raw, "promised_arrival", "promised_arrival_at",
+                             "promised_delivery_at", "promised_date", "promised_delivery_date")),
+            date_value(field(raw, "actual_arrival", "actual_arrival_at", "delivered_at",
+                             "actual_delivery_at", "actual_date", "delivered_date",
+                             "actual_delivery_date")),
+        )
+
+    async def payment(self, order_id):
+        raw = await self.lookup("payments_get", {"order_id": order_id}, "payment",
+                                "payment_unknown", "payment_not_found")
+        if raw is None:
+            return None
+        payment_id = identifier(field(raw, "payment_id", "id"))
+        if not payment_id:
+            raise RetryDelivery("Original payment identity unavailable")
+        try:
+            original = cents(
+                raw, ("original_cents", "original_amount_cents", "paid_cents", "amount_cents",
+                      "amount_paid_cents", "original_amount", "amount_paid", "amount"),
+                ("original_amount_usd", "paid_usd", "amount_usd"),
+            )
+            prior = cents(
+                raw, ("prior_refunded_cents", "refunded_cents", "already_refunded_cents",
+                      "refunded_amount_cents", "amount_refunded_cents", "total_refunded_cents",
+                      "refunded_amount", "amount_refunded", "already_refunded", "refunded"),
+                ("refunded_amount_usd", "refunded_usd"),
+            )
+        except ValueError as exc:
+            raise RetryDelivery("Invalid payment history") from exc
+        return rules.OriginalPayment(raw.get("order_id", order_id), payment_id, original, prior)
+
+    async def subscription(self, ticket, facts, customer):
+        refs = facts["subscription_refs"]
+        subscription_id = identifier(ticket.get("subscription_id"))
+        if subscription_id and refs and refs != [subscription_id]:
+            return None
+        if not subscription_id and len(refs) == 1:
+            subscription_id = refs[0]
+        if not subscription_id and not refs and customer:
+            result = await self.call("orders_search", {"customer_id": customer})
+            matches = {
+                sid for sub in rows(result, "subscriptions", "results", "items")
+                if sub.get("customer_id", customer) == customer
+                and (sid := identifier(field(sub, "subscription_id", "id")))
+            }
+            if len(matches) == 1:
+                subscription_id = matches.pop()
+        if not subscription_id:
+            return None
+        raw = await self.lookup(
+            "orders_get_subscription", {"subscription_id": subscription_id}, "subscription",
+            "subscription_unknown", "subscription_not_found",
+        )
+        if raw is None or field(raw, "subscription_id", "id") != subscription_id:
+            return None
+        return rules.Subscription(subscription_id, raw.get("customer_id"), raw.get("status"))
+
+    async def ticket(self, ticket_id):
+        ticket = record(await self.call("helpdesk_get_ticket", {"ticket_id": ticket_id}), "ticket")
+        if not isinstance(ticket.get("text"), str):
+            raise RetryDelivery("Top-level ticket text unavailable")
+        if "ticket_id" in ticket and ticket["ticket_id"] != ticket_id:
+            raise RetryDelivery("Ticket identity mismatch")
+        return ticket
+
+    async def notify(self, ticket_id, transition, decision=None, *, succeeded=False, update=None):
+        if update is None:
+            update = rules.customer_update(decision, tool_succeeded=succeeded)
+        if update is None:
+            raise RetryDelivery("Customer update is not ready")
+        status, text = update
+        await self.act("helpdesk_reply", {"ticket_id": ticket_id, "text": text},
+                       "ticket", ticket_id, transition, "reply")
+        await self.act("helpdesk_set_status", {"ticket_id": ticket_id, "status": status},
+                       "ticket", ticket_id, transition, "status")
+
+    def metrics(self, ticket_id, **changes):
+        key = f"metrics:ticket:{ticket_id}"
+        current = self.store.get_pending(key)
+        if current is not None:
+            self.store.put_pending(key, {**current, **changes})
+
+    async def handoff(self, ticket_id, *, order_id=None, subscription_id=None):
+        data = {"ticket_id": ticket_id}
+        self.claim(f"ticket_handoff:{ticket_id}", data)
+        if order_id:
+            self.claim(f"order_handoff:{order_id}", data)
+        if subscription_id:
+            self.claim(f"subscription_handoff:{subscription_id}", data)
+        self.metrics(ticket_id, human=True, automated_solved=False)
+        await self.notify(ticket_id, "handoff", rules.Decision("handoff", "health_safety_or_legal"))
+
+    def handed_off(self, ticket_id, order_id=None, subscription_id=None):
+        return bool(
+            self.store.get_pending(f"ticket_handoff:{ticket_id}")
+            or (order_id and self.store.get_pending(f"order_handoff:{order_id}"))
+            or (subscription_id and self.store.get_pending(
+                f"subscription_handoff:{subscription_id}"
+            ))
+        )
+
+    @staticmethod
+    def entity_key(issue, order, subscription, week):
+        if issue in QUALITY and order:
+            parts = ("refund", order.order_id)
+        elif issue in POLICY_CONFIG["credit_cents"] and order:
+            parts = ("credit", order.order_id, issue)
+        elif issue == "week_skip" and subscription and week:
+            parts = ("skip", subscription.subscription_id, week)
+        else:
+            return None
+        return "settlement:" + stable_idempotency_key(*parts)
+
+    @staticmethod
+    def plan_state(ticket_id, version, issue, decision):
+        plan = asdict(decision)
+        return {"ticket_id": ticket_id, "version": version, "issue": issue,
+                "first_decision": plan, "plan": plan, "generation": 0, "phase": "active"}
+
+    def finish(self, key, state, decision):
+        state = {**state, "phase": "finished", "outcome": asdict(decision)}
+        self.store.put_pending(key, state)
+        return state
+
+    async def present(self, key, state):
+        ticket_id = state["ticket_id"]
+        if self.handed_off(ticket_id):
+            await self.handoff(ticket_id)
+            return
+        generation = state["generation"]
+        if state["phase"] == "pending":
+            await self.notify(ticket_id, f"{key}:{generation}:pending",
+                              decode_decision(state["plan"]), succeeded=True)
+        elif state["phase"] == "finished":
+            decision = decode_decision(state["outcome"])
+            if decision.action == "handoff":
+                await self.handoff(ticket_id)
+            else:
+                await self.notify(ticket_id, f"{key}:{generation}:finished",
+                                  decision, succeeded=True)
+                self.metrics(ticket_id, automated_solved=True)
+
+    async def drive(self, key, state, *, pending=None, event=None):
+        """Run the saved proposal, or settle it using a matching verified event."""
+        ticket_id = state["ticket_id"]
+        decision = decode_decision(state["plan"])
+        intent = decision.refund
+        order_id = intent.order_id if intent else decision.order_id
+        if self.handed_off(ticket_id, order_id, decision.subscription_id):
+            await self.handoff(ticket_id, order_id=order_id,
+                               subscription_id=decision.subscription_id)
+            return
+        if state["phase"] == "finished" or (state["phase"] == "pending" and event is None):
+            await self.present(key, state)
+            return
+        if state["version"] != VERSION:
+            raise RetryDelivery("Settlement requires its original policy executor")
+
+        generation = state["generation"]
+        if decision.action == "credit":
+            await self.act(
+                "payments_issue_credit",
+                {"customer_id": decision.customer_id, "amount": decision.amount_cents,
+                 "reason": decision.reason},
+                *rules.credit_identity(decision),
+            )
+        elif decision.action == "skip":
+            await self.act(
+                "subscription_skip",
+                {"subscription_id": decision.subscription_id, "week": decision.week},
+                "skip", decision.subscription_id, decision.week,
+            )
+        elif decision.action in ("request_approval", "refund"):
+            payment_lock = self.claim(
+                f"payment_settlement:{intent.payment_id}",
+                {"entity": key, "version": state["version"], "ticket_id": ticket_id},
+            )
+            if payment_lock["entity"] != key:
+                await self.handoff(ticket_id, order_id=order_id)
+                return
+            if event is not None and event["decision"] == "rejected":
+                decision = rules.decide_approval(event, pending)
+                if decision.action != "close_approval":
+                    raise RetryDelivery("Approval could not be closed")
+            else:
+                refund_parts = rules.refund_identity(intent, f"{key}:{generation}")
+                approval_parts = ("approval-request", key, str(generation))
+                authorized = event is not None
+                submitting = decision.action == "request_approval" and not authorized
+                parts = approval_parts if submitting else refund_parts
+                checkpoint = self.store.get_pending(self.action_key(*parts))
+                marker = self.store.get_pending(f"payment_settled:{intent.payment_id}")
+                if marker and checkpoint is None:
+                    raise RetryDelivery("Payment is already settled under a different intent")
+                if checkpoint is None:
+                    order = await self.order(order_id)
+                    payment = await self.payment(order_id)
+                    guard = rules.guard_refund(
+                        intent, order=order, payment=payment,
+                        handed_off=self.handed_off(ticket_id, order_id),
+                        pending=pending, event=event,
+                    )
+                    if guard.action == "reevaluate":
+                        replacement = rules.decide_ticket(
+                            customer_id=intent.customer_id, issue=state["issue"], confirmed=True,
+                            order=order, payment=payment, virtual_now=self.req.virtual_now,
+                        )
+                        if replacement.action not in ("no_action", "refund", "request_approval"):
+                            raise RetryDelivery("Changed balance cannot be verified")
+                        state = {**state, "plan": asdict(replacement), "phase": "active",
+                                 "generation": generation + 1,
+                                 "trigger_event": event["event_id"] if event else
+                                 state.get("trigger_event")}
+                        self.store.put_pending(key, state)
+                        raise RetryDelivery("Balance changed; saved a new refund proposal")
+                    if guard.action == "defer":
+                        raise RetryDelivery(guard.reason)
+                    if guard.action != "refund" and not (
+                        submitting and guard.reason == "matching_approval_required"
+                    ):
+                        await self.handoff(ticket_id, order_id=order_id)
+                        return
+                if submitting:
+                    result = record(await self.act(
+                        "teamchat_request_approval",
+                        {"channel": POLICY_CONFIG["refund_approval_channel"],
+                         "text": order_id, "amount": intent.amount_cents},
+                        *approval_parts,
+                    ), "approval")
+                    approval_id = identifier(field(result, "approval_id", "id"))
+                    subject = identifier(result.get("subject")) or order_id
+                    if not approval_id:
+                        raise RetryDelivery("Approval request did not return an ID")
+                    mapping = {"entity": key, "generation": generation, "subject": subject,
+                               "refund": asdict(intent), "version": state["version"]}
+                    if self.claim(f"approval:{approval_id}", mapping) != mapping:
+                        raise RuntimeError("Conflicting approval correlation")
+                    state = {**state, "phase": "pending", "approval_id": approval_id}
+                    self.store.put_pending(key, state)
+                    await self.present(key, state)
+                    return
+                await self.act(
+                    "payments_refund",
+                    {"payment_id": intent.payment_id, "amount": intent.amount_cents,
+                     "reason": decision.reason},
+                    *refund_parts, approved=authorized,
+                )
+                self.claim(f"payment_settled:{intent.payment_id}",
+                           {"entity": key, "generation": generation})
+                decision = rules.Decision("refund", decision.reason, refund=intent,
+                                          amount_cents=intent.amount_cents)
+        elif decision.action != "no_action":
+            raise RetryDelivery("Unknown saved settlement action")
+        await self.present(key, self.finish(key, state, decision))
+
+    async def ticket_created(self, payload):
+        ticket_id = identifier(payload.get("ticket_id"))
+        if not ticket_id or ("order_id" in payload and payload["order_id"] is not None
+                             and not identifier(payload["order_id"])):
+            return "invalid", "Invalid ticket delivery"
+        version = getattr(self.req, "accepted_version", None) or VERSION
+        opened = self.claim(f"ticket_opened_version:{ticket_id}",
+                            {"version": version, "opened_at": serialize(self.req.virtual_now)})
+        version = opened["version"]
+        launch = self.claim("metrics:launch", {"at": serialize(self.req.virtual_now)})
+        self.claim(f"metrics:ticket:{ticket_id}",
+                   {"opened_at": opened["opened_at"],
+                    "first_week": rules.in_first_week(opened["opened_at"], launch["at"]),
+                    "routine": False, "human": False, "automated_solved": False})
+
+        ticket = await self.ticket(ticket_id)
+        facts = await extract_ticket(ticket, self.extractor)
+        customer = identifier(ticket.get("customer_id"))
+        linked_order = identifier(ticket.get("order_id"))
+        delivered_order = identifier(payload.get("order_id"))
+        trusted_order = linked_order or delivered_order
+        trusted_sub = identifier(ticket.get("subscription_id"))
+        first_key = f"ticket_decision:{ticket_id}"
+        saved = self.store.get_pending(first_key)
+        prior_order = saved.get("order_id") if saved else None
+        prior_sub = saved.get("subscription_id") if saved else None
+        if rules.should_escalate(facts["signals"], handed_off=(
+            ticket.get("status") == "with_person"
+            or self.handed_off(ticket_id, prior_order or trusted_order, prior_sub or trusted_sub)
+        )):
+            if not saved:
+                self.claim(first_key, {"version": version, "entity": None,
+                                      "decision": asdict(rules.Decision(
+                                          "handoff", "health_safety_or_legal"))})
+            await self.handoff(ticket_id, order_id=prior_order or trusted_order,
+                               subscription_id=prior_sub or trusted_sub)
+            return "handled", "Handed off to Care"
+
+        complete_key = f"ticket_opening_complete:{ticket_id}"
+        if self.store.get_pending(complete_key):
+            return "handled", "Ticket opening already processed"
+        if version != VERSION:
+            raise RetryDelivery("Ticket requires its opening policy executor")
+
+        if saved is None:
+            issue = facts["issue"]
+            order = subscription = payment = None
+            week = facts["requested_week"]
+            cutoffs = ()
+            if issue == "week_skip":
+                subscription = await self.subscription(ticket, facts, customer)
+                if subscription and (not customer or subscription.customer_id != customer):
+                    subscription = None
+                if subscription and week and subscription.status == POLICY_CONFIG["active_subscription_status"]:
+                    result = await self.call("kitchen_get_cutoffs", {})
+                    cutoffs = rows(result, "cutoffs")
+            elif issue != "unknown":
+                refs = facts["order_refs"]
+                conflict = bool(linked_order and delivered_order and linked_order != delivered_order)
+                conflict |= bool(trusted_order and refs and refs != [trusted_order])
+                order_id = (trusted_order or (refs[0] if len(refs) == 1 else None))
+                if not conflict and customer and order_id:
+                    order = await self.order(order_id)
+                    if order and order.customer_id != customer:
+                        order = None
+            order_id = order.order_id if order else None
+            sub_id = subscription.subscription_id if subscription else None
+            if self.handed_off(ticket_id, order_id, sub_id):
+                handoff = rules.Decision("handoff", "health_safety_or_legal")
+                self.claim(first_key, {"version": version, "entity": None,
+                                      "order_id": order_id, "subscription_id": sub_id,
+                                      "decision": asdict(handoff)})
+                await self.handoff(ticket_id, order_id=order_id, subscription_id=sub_id)
+                return "handled", "Handed off to Care"
+            key = self.entity_key(issue, order, subscription, week)
+            state = self.store.get_pending(key) if key else None
+            self.metrics(ticket_id, routine=issue != "unknown")
+            if state and (facts["confirmed"] or issue == "week_skip"):
+                decision = decode_decision(state["first_decision"])
+            else:
+                if issue in QUALITY and order and facts["confirmed"]:
+                    payment = await self.payment(order_id)
+                decision = rules.decide_ticket(
+                    customer_id=customer, issue=issue, confirmed=facts["confirmed"],
+                    signals=facts["signals"], order=order, payment=payment,
+                    subscription=subscription, requested_week=week, cutoffs=cutoffs,
+                    virtual_now=self.req.virtual_now,
+                )
+                if decision.action == "defer":
+                    raise RetryDelivery(decision.reason)
+                if decision.action in ("credit", "skip", "refund", "request_approval"):
+                    state = self.claim(key, self.plan_state(ticket_id, version, issue, decision))
+                else:
+                    state = None
+            saved = self.claim(first_key, {
+                "version": version, "decision": asdict(decision),
+                "entity_policy_version": state["version"] if state else version,
+                "entity": key if state else None, "order_id": order_id,
+                "subscription_id": sub_id,
+            })
+
+        decision = decode_decision(saved["decision"])
+        key = saved["entity"]
+        if key is None:
+            await self.notify(ticket_id, "opening", decision)
+            if decision.action == "no_action":
+                self.metrics(ticket_id, automated_solved=True)
+        else:
+            state = self.store.get_pending(key)
+            if state is None:
+                raise RetryDelivery("Waiting for the saved entity settlement")
+            if state["ticket_id"] == ticket_id:
+                await self.drive(key, state)
+            else:
+                if state["phase"] == "active":
+                    raise RetryDelivery("Entity settlement currently in progress")
+                if state["phase"] == "pending":
+                    status = "open"
+                    message = "A refund request for this order is already waiting for approval."
+                else:
+                    outcome = decode_decision(state["outcome"])
+                    if outcome.action == "credit":
+                        message = "We already added store credit for this issue on that order."
+                    elif outcome.action == "skip":
+                        message = f"Your subscription is already set to skip {outcome.week}."
+                    elif outcome.action == "refund":
+                        message = "We already processed a refund for this order."
+                    else:
+                        _, signed = rules.customer_update(outcome)
+                        message = signed.rsplit("\n\n", 1)[0]
+                    status = "solved"
+                await self.notify(ticket_id, "duplicate-opening", update=(
+                    status, f"{message}\n\n{POLICY_CONFIG['reply_signature']}"
+                ))
+                if status == "solved":
+                    self.metrics(ticket_id, automated_solved=True)
+        self.claim(complete_key, {"version": version})
+        return "handled", "Ticket opening processed"
+
+    async def approval_decided(self, payload):
+        event_id = identifier(payload.get("event_id"))
+        if event_id and self.store.is_event_done(event_id):
+            return "handled", "Approval event already processed"
+        event = approval_event(payload)
+        if event is None:
+            return "invalid", "Invalid approval decision"
+        mapping = self.store.get_pending(f"approval:{event['approval_id']}")
+        if mapping is None:
+            raise RetryDelivery("No pending action found yet for this approval")
+        pending = rules.PendingApproval(event["approval_id"], mapping["subject"],
+                                        rules.RefundIntent(**mapping["refund"]))
+        if (event["subject"] != pending.subject
+                or event["amount"] != Decimal(pending.refund.amount_cents)
+                or not rules.approval_matches(event, pending)):
+            return "invalid", "Approval does not match the saved request"
+
+        key = mapping["entity"]
+        state = self.store.get_pending(key)
+        if state is None:
+            raise RetryDelivery("No pending entity settlement found yet")
+        current = state["generation"] == mapping["generation"]
+        if current and state.get("approval_id") != event["approval_id"]:
+            raise RetryDelivery("Approval correlation not yet committed")
+        if current or state.get("trigger_event") == event_id:
+            ticket_id = state["ticket_id"]
+            order_id = pending.refund.order_id
+            ticket = await self.ticket(ticket_id)
+            facts = await extract_ticket(ticket, self.extractor)
+            if rules.should_escalate(facts["signals"], handed_off=(
+                ticket.get("status") == "with_person" or self.handed_off(ticket_id, order_id)
+            )):
+                await self.handoff(ticket_id, order_id=order_id)
+            elif current:
+                await self.drive(key, state, pending=pending, event=event)
+            else:
+                # A changed balance is a different proposal. Never transfer
+                # the original approval or its override to that proposal.
+                await self.drive(key, state)
+        self.store.mark_event_done(event_id)
+        return "handled", "Approval decision processed"
+
+    async def packing_report(self, payload):
+        week = payload.get("week")
+        try:
+            arguments = rules.packing_search_arguments(payload.get("job"), week)
+        except ValueError:
+            return "invalid", "Invalid packing report job or ISO week"
+        key = f"schedule:packing_report:{week}"
+        pending = self.store.list_pending(prefix=key)
+        state = self.store.get_pending(key) if pending else None
+        if state is None:
+            subscriptions = rows(await self.call("orders_search", arguments),
+                                 "subscriptions", "results", "items")
+            state = self.claim(key, {"box_count": rules.count_active_subscriptions(subscriptions),
+                                     "filed": False, "posted": False})
+        while (step := rules.packing_report_step(
+            week, state["box_count"], filed=state["filed"], posted=state["posted"]
+        )) is not None:
+            name, args = step
+            stage = "posted" if state["filed"] else "filed"
+            await self.act(name, args, "packing_report", week, stage)
+            state = {**state, stage: True}
+            self.store.put_pending(key, state)
+        return "handled", f"Packing report processed for {week}"
+
+
+HANDLERS = {
+    "ticket.created": Delivery.ticket_created,
+    "approval.decided": Delivery.approval_decided,
+    "schedule.packing_report": Delivery.packing_report,
+}
+
+
+async def handle_delivery(req, world, store, extractor):
+    handler = HANDLERS.get(req.kind)
+    if handler is None:
+        return "handled", f"Acknowledged unsupported delivery kind: {req.kind}"
+    if not isinstance(req.payload, Mapping):
+        return "invalid", "Expected an object payload"
+
+    # All workers sharing StateStore must share this lock file as well.
+    # The OS releases the lock on process exit; durable state and tool keys
+    # carry recovery across that boundary, not the lock itself.
+    fd = os.open(LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        for attempt in range(5):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if attempt == 4:
+                    return "deferred", "Settlement currently in progress"
+                await asyncio.sleep(0.05 * (2 ** attempt))
+        delivery = Delivery(req, world, store, extractor)
+        snapshot = serialize(POLICY_CONFIG)
+        if delivery.claim("policy_config:v1", snapshot) != snapshot:
+            raise RuntimeError("The v1 policy snapshot is immutable")
+        try:
+            return await handler(delivery, req.payload)
+        except RetryDelivery as exc:
+            return "deferred", str(exc)
+    finally:
+        os.close(fd)
+
+
+app = create_product_app(version='v1', handler=handle_delivery)

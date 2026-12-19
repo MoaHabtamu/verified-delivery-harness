@@ -1,0 +1,2 @@
+de00f95 2026-12-18 21:48:43 +0300 implement: implement v1 (attempt 1)
+f52a77d 2026-12-18 21:44:40 +0300 analyse: add mold and implementation plan for v1

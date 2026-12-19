@@ -1,0 +1,246 @@
+"""Pure deterministic business rules for Bramble Box care automation."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Optional
+
+POLICY_CONFIG = {
+    "approval_limit_cents": 6000,          # R4: above $60 waits; $60 exactly does not
+    "approval_channel": "refunds",
+    "reply_signature": "Bramble Box Care",
+    "report_channel": "office-orders",
+    "credit_amount_cents": 1000,           # store credit for missing ingredient / late box
+    "escalation_keywords": [
+        "allergic", "allergy", "illness", "sick", "injury", "injured",
+        "hospital", "lawyer", "sue", "suing", "legal",
+    ],
+}
+
+TWO_DP = Decimal("0.01")
+
+
+def cents_to_dollars(cents: int) -> Decimal:
+    return (Decimal(cents) / Decimal(100)).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+
+def dollars_to_cents(amount) -> int:
+    return int((Decimal(str(amount)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def format_money(cents: int) -> str:
+    return f"${cents_to_dollars(cents)}"
+
+
+def needs_approval(amount_cents: int) -> bool:
+    """R4: strictly above $60 needs approval; exactly $60 does not."""
+    return amount_cents > POLICY_CONFIG["approval_limit_cents"]
+
+
+def refundable_cents(payment: dict) -> int:
+    """R3: full refund = paid - already refunded, from payments_get."""
+    paid = int(payment.get("paid", 0))
+    refunded = int(payment.get("refunded", 0))
+    return max(paid - refunded, 0)
+
+
+def verify_refund(payment: dict, amount_cents: int) -> bool:
+    """R3/R4 money-movement guard: amount must equal the rules-computed refundable
+    amount and must not exceed the approval limit unless separately approved
+    (approval itself is checked by the caller against approval.decided)."""
+    return 0 < amount_cents <= refundable_cents(payment)
+
+
+def _aware(dt) -> Optional[datetime]:
+    """Normalize to timezone-aware UTC so comparisons never mix naive/aware.
+
+    Accepts datetime objects (naive treated as UTC) and ISO-8601 strings
+    such as '2026-12-16T18:00:00Z'.
+    """
+    if dt is None:
+        return None
+    if isinstance(dt, str):
+        text = dt.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+# ---------------------------------------------------------------- escalation
+
+def is_escalation(text_facts: dict, text: str = "") -> bool:
+    """R6: health/safety or legal threat -> with_person, no money. Checked first."""
+    if text_facts.get("issue_kind") in ("health_safety", "legal_threat"):
+        return True
+    haystack = (text or "").lower()
+    return any(kw in haystack for kw in POLICY_CONFIG["escalation_keywords"])
+
+
+# ---------------------------------------------------------------- actions
+
+@dataclass(frozen=True)
+class IssueCredit:
+    order_id: str
+    customer_id: str
+    amount_cents: int
+
+
+@dataclass(frozen=True)
+class Refund:
+    order_id: str
+    payment_id: str
+    amount_cents: int
+
+
+@dataclass(frozen=True)
+class SkipWeek:
+    subscription_id: str
+    week: str
+
+
+@dataclass(frozen=True)
+class Escalate:
+    pass
+
+
+@dataclass(frozen=True)
+class AskCustomer:
+    pass
+
+
+@dataclass(frozen=True)
+class TooLate:
+    week: str
+
+
+Action = object  # union of the above
+
+
+def classify(
+    issue_kind: str,
+    *,
+    order_id: Optional[str],
+    customer_id: Optional[str],
+    subscription_id: Optional[str],
+    week: Optional[str],
+    payment: Optional[dict],
+    already_credited: bool,
+    virtual_now: datetime,
+    cutoff_at,
+) -> Action:
+    """Deterministic classification. Escalation is checked by the caller first (R6)."""
+    if issue_kind in ("missing_ingredient", "late_box"):
+        if not order_id or not customer_id:
+            return AskCustomer()  # R7
+        if already_credited:
+            return AskCustomer()  # one credit per order (R1); ambiguous -> ask
+        return IssueCredit(order_id, customer_id, POLICY_CONFIG["credit_amount_cents"])
+
+    if issue_kind == "spoiled_box":
+        if not order_id or payment is None:
+            return AskCustomer()  # R7
+        return Refund(order_id, payment["payment_id"], refundable_cents(payment))
+
+    if issue_kind == "skip_request":
+        if not subscription_id or not week:
+            return AskCustomer()  # R7
+        now = _aware(virtual_now)
+        cutoff = _aware(cutoff_at)
+        if cutoff is None or now > cutoff:
+            return TooLate(week)  # R5
+        return SkipWeek(subscription_id, week)
+
+    return AskCustomer()  # R7: unclear / ambiguous
+
+
+# ------------------------------------------------- approval.decided (R4, R9)
+
+def approval_event_key(approval_id: str) -> str:
+    """R9: stable dedup key per approval_id."""
+    return f"{approval_id}:refund"
+
+
+def approval_outcome(decision: str, amount_cents: int) -> str:
+    """R4/R9: deterministic outcome of an approval.decided delivery.
+
+    Returns 'refund' (execute the pending refund), 'reject' (close politely),
+    or 'ignore' (anything not approved/rejected).
+    """
+    if decision == "approved":
+        return "refund"
+    if decision == "rejected":
+        return "reject"
+    return "ignore"
+
+
+def approval_amount_matches(requested_cents: int, decided_amount) -> bool:
+    """Guard: the decided amount must match the pending refund request.
+
+    Both values are in the same unit the approval was requested in (US cents).
+    Accepts ints, floats, or numeric strings; compares exactly after
+    HALF_UP quantization to whole cents.
+    """
+    if isinstance(decided_amount, int):
+        return decided_amount == requested_cents
+    return dollars_to_cents(decided_amount) == requested_cents
+
+
+# ---------------------------------------------------------------- replies (R8)
+
+def compose_reply(action: Action) -> str:
+    sig = POLICY_CONFIG["reply_signature"]
+    if isinstance(action, IssueCredit):
+        return (
+            f"We're sorry about the problem with order {action.order_id}. "
+            f"We've added {format_money(action.amount_cents)} in store credit to your account. "
+            f"— {sig}"
+        )
+    if isinstance(action, Refund):
+        return (
+            f"We're sorry your box arrived spoiled. We've refunded "
+            f"{format_money(action.amount_cents)} for order {action.order_id}. — {sig}"
+        )
+    if isinstance(action, SkipWeek):
+        return f"Your box for week {action.week} has been skipped. — {sig}"
+    if isinstance(action, TooLate):
+        return (
+            f"Sorry, it is too late to skip week {action.week} — the cutoff has passed. "
+            f"— {sig}"
+        )
+    if isinstance(action, Escalate):
+        return (
+            "We're sorry to hear this. A member of our team will write back to you "
+            f"personally as soon as possible. — {sig}"
+        )
+    return (
+        "Sorry, we need a little more information. Could you tell us what went wrong "
+        f"and which order it concerns? — {sig}"
+    )
+
+
+def compose_approval_reply(approved: bool, amount_cents: int) -> str:
+    sig = POLICY_CONFIG["reply_signature"]
+    if approved:
+        return (
+            f"Good news — your refund of {format_money(amount_cents)} has been approved "
+            f"and processed. — {sig}"
+        )
+    return (
+        f"Unfortunately your refund request of {format_money(amount_cents)} was not "
+        f"approved. Please contact us if you have questions. — {sig}"
+    )
+
+
+# ---------------------------------------------------------------- helpers
+
+def idem_key(*parts: str) -> str:
+    return ":".join(str(p) for p in parts)
+
+
+def count_active(subscriptions: list) -> int:
+    """R11: number of subscriptions with status == 'active'."""
+    return sum(1 for s in subscriptions if s.get("status") == "active")

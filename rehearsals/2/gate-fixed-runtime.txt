@@ -1,0 +1,5 @@
+passed False 21 / 24 mut None uncovered ['R5']
+- Holdout check failed for rule(s): R1, R11, R5
+- Holdout check failed for rule(s): R11, R13, R6, R7, R8
+- Holdout check failed for rule(s): R7, R8
+- Uncovered mold rules (no passing holdout test): R5

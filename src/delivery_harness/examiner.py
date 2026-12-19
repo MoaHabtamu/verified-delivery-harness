@@ -11,19 +11,28 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
-from delivery_harness.builder import is_halden_domain, minimal_subprocess_env
+from delivery_harness.builder import is_halden_domain, minimal_subprocess_env, uses_real_services
 
 from delivery_harness.config import HarnessConfig
 from delivery_harness.ledger import LedgerStore
-from delivery_harness.llm import MeteredLLMClient, extract_json_object, extract_python_code
-from delivery_harness.models import LedgerEntry, ProductMold, SubmitOrderRequest
+from delivery_harness.llm import MeteredLLMClient, code_tokens, extract_json_object, extract_python_code
+from delivery_harness.models import DELIVERY_STATUSES, TICKET_SHAPE, LedgerEntry, ProductMold, SubmitOrderRequest
 from delivery_harness.repo_manager import RepoManager
+
+
+MOCK_DIALECT_PATH = Path(__file__).parent / "mock_dialect.py"
+
+def services_listing(mold: ProductMold) -> str:
+    """mold.services as a `tools/list` answer, for the holdout mock world."""
+    tools = [{"name": t.name, "description": t.description, "inputSchema": t.input_schema} for t in mold.services]
+    return json.dumps({"tools": tools}, indent=1)
 
 
 HOLDOUT_HARNESS_PY = '''"""Reusable process-isolated black-box holdout harness.
@@ -55,6 +64,14 @@ from pathlib import Path
 from typing import Any, Callable
 
 import httpx
+
+
+def _listed_tools() -> list[dict[str, Any]]:
+    """The world's tools as `tools/list` shows them, from services.json beside this file (if written)."""
+    try:
+        return list(json.loads(Path(__file__).with_name("services.json").read_text(encoding="utf-8"))["tools"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
 
 
 def _free_port() -> int:
@@ -98,6 +115,7 @@ class BlackBoxTestSession:
         self.client: httpx.Client | None = None
         self._sandbox_dir: tempfile.TemporaryDirectory[str] | None = None
         self._sandbox_state_db: Path | None = None
+        self._error_log: Path | None = None
         self._world_token: str = f"holdout-{secrets.token_hex(8)}"
         self._internal_secret: str = secrets.token_hex(16)
 
@@ -119,10 +137,14 @@ class BlackBoxTestSession:
                     self.send_response(200)
                     self.end_headers()
                     return
+                elif method == "tools/list":
+                    res = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": _listed_tools()}}
                 elif method == "tools/call":
                     params = body.get("params", {})
                     try:
                         out = handler_fn(params["name"], params.get("arguments", {}))
+                        # Same wrapping as the real services, so the app is released against what it will meet.
+                        out = {"ok": True, "data": {"status": "ok", "replayed": False, "response": out, "tool": params["name"]}}
                         res = {
                             "jsonrpc": "2.0",
                             "id": req_id,
@@ -152,7 +174,7 @@ class BlackBoxTestSession:
         run_cwd = self.product_dir
         run_state_db = self.state_db
         popen_kwargs: dict[str, Any] = {}
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
+        if hasattr(os, "geteuid") and os.geteuid() == 0 and os.environ.get("HARNESS_SAME_ACCOUNT") != "1":
             # Stage product code and state DB in a clean 0o755 directory (SIMHOURS_WORKDIR-first via
             # HARNESS_SANDBOX_STAGING_DIR, fallback /tmp) and drop privileges to `dh-candidate` (fallback
             # `nobody:nogroup`, with supplementary group `dh-no-examiner` when present, FAIL-CLOSED!) so
@@ -206,15 +228,18 @@ class BlackBoxTestSession:
             popen_kwargs["group"] = gid
             popen_kwargs["extra_groups"] = extra_gids
 
+        self._error_log = run_state_db.with_name(f"app_errors-{secrets.token_hex(4)}.jsonl")
         extra_env = {
             "WORLD_MCP_URL": f"http://127.0.0.1:{self.world_port}/mcp",
             "WORLD_APP_TOKEN": self._world_token,
             "APP_INTERNAL_SECRET": self._internal_secret,
             "PRODUCT_STATE_DB": str(run_state_db),
+            "APP_ERROR_LOG": str(self._error_log),
         }
         if self.approval_limit_usd is not None:
             extra_env["APP_APPROVAL_LIMIT_USD"] = str(self.approval_limit_usd)
 
+        self._stderr = tempfile.TemporaryFile()
         self._proc = subprocess.Popen(
             [
                 sys.executable,
@@ -231,9 +256,8 @@ class BlackBoxTestSession:
             ],
             cwd=str(run_cwd),
             env=_scrubbed_env(extra_env),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=self._stderr,  # a file: nobody reads during the tests, and a full pipe would block the app
             **popen_kwargs,
         )
 
@@ -253,8 +277,9 @@ class BlackBoxTestSession:
             time.sleep(0.1)
         if not healthy:
             err_out = ""
-            if self._proc.poll() is not None and self._proc.stderr:
-                err_out = self._proc.stderr.read()[-500:]
+            if self._proc.poll() is not None:
+                self._stderr.seek(0)
+                err_out = self._stderr.read().decode("utf-8", "replace")[-500:]
             self.__exit__(None, None, None)
             raise RuntimeError(f"Candidate app failed to start for holdout test: {err_out}")
         return self
@@ -269,6 +294,11 @@ class BlackBoxTestSession:
             except subprocess.TimeoutExpired:
                 self._proc.kill()
                 self._proc.wait(timeout=2)
+        # Errors raised by the product's own code, for the gate to hand back to the builder.
+        collect = os.environ.get("HARNESS_APP_ERRORS")
+        if collect and self._error_log is not None and self._error_log.exists():
+            with open(collect, "a", encoding="utf-8") as fh:
+                fh.write(self._error_log.read_text(encoding="utf-8"))
         if self._world_srv:
             self._world_srv.shutdown()
             self._world_srv.server_close()
@@ -326,8 +356,12 @@ class ExaminerStage:
         mold: ProductMold,
         route_override: Any | None = None,
         repair_feedback: list[str] | None = None,
+        passed_checks: str = "HEAD",
     ) -> tuple[Path, str]:
-        """Create/update holdout tests in the isolated checks repo. Returns (checks_dir, commit_sha)."""
+        """Create/update holdout tests in the isolated checks repo. Returns (checks_dir, commit_sha).
+
+        `passed_checks` is the commit of the checks the live version passed, which a change starts from ("" for none).
+        """
         t0 = time.monotonic()
         route = route_override or self.config.routes["examine"]
         checks_dir = await asyncio.to_thread(
@@ -346,6 +380,9 @@ class ExaminerStage:
             try:
                 # Always write the reusable process-isolated holdout harness helper
                 (checks_dir / "holdout_harness.py").write_text(HOLDOUT_HARNESS_PY, encoding="utf-8")
+                (checks_dir / "mock_dialect.py").write_text(MOCK_DIALECT_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+                # The mock world lists the real tools, so the app reads amounts (cents or dollars) as it will live.
+                (checks_dir / "services.json").write_text(services_listing(mold), encoding="utf-8")
 
                 needs_review_rules: list[str] = []
                 if self.llm.is_available():
@@ -356,6 +393,7 @@ class ExaminerStage:
                             checks_dir=checks_dir,
                             usage_acc=usage_acc,
                             repair_feedback=repair_feedback,
+                            passed_checks=passed_checks,
                         )
                     )
                 else:
@@ -412,7 +450,7 @@ class ExaminerStage:
                     )
                 )
                 return checks_dir, commit_sha
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
                 reconciled_cost = max(float(usage_acc["cost_usd"]), sum(stage_spends))
                 self.ledger.record_stage(
                     LedgerEntry(
@@ -429,7 +467,7 @@ class ExaminerStage:
                         cost_usd=reconciled_cost,
                         duration_s=time.monotonic() - t0,
                         outcome="failed",
-                        notes=f"Examiner failed: {exc}",
+                        notes=f"Examiner failed: {str(exc) or 'stopped at the time limit'}",
                     )
                 )
                 raise
@@ -448,29 +486,28 @@ class ExaminerStage:
                 defined_tests.append(node.name)
 
         (checks_dir / "test_holdout.py").write_text(test_code, encoding="utf-8")
-        proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "--collect-only", "-q", "test_holdout.py"],
-            cwd=str(checks_dir),
-            env=minimal_subprocess_env(
-                {
-                    "PYTHONPATH": str(checks_dir),
-                    "PRODUCT_APP_DIR": str(checks_dir),
-                }
-            ),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+
+        def run_pytest(flag: str) -> subprocess.CompletedProcess[str]:
+            env = minimal_subprocess_env({"PYTHONPATH": str(checks_dir), "PRODUCT_APP_DIR": str(checks_dir)})
+            cmd = [sys.executable, "-m", "pytest", flag, "-q", "test_holdout.py"]
+            return subprocess.run(cmd, cwd=str(checks_dir), env=env, capture_output=True, text=True, timeout=30)
+
+        proc = run_pytest("--collect-only")
         if proc.returncode != 0:
             err = (proc.stdout + "\n" + proc.stderr).strip()[-500:]
             return list(dict.fromkeys(defined_tests)), f"pytest --collect-only failed: {err}"
 
-        # Parse ONLY actually pytest-collected test function names (never uncollected helpers)
+        # A fixture that does not exist is not a collection error; the plan of fixtures, which runs none of them, shows it.
+        missing = sorted(set(re.findall(r"fixture '\w+' not found", run_pytest("--setup-plan").stdout)))
+        if missing:
+            return list(dict.fromkeys(defined_tests)), "; ".join(missing)
+
+        # Parse ONLY actually pytest-collected test function names (strip [param] BEFORE splitting on ::)
         collected: list[str] = []
         for line in proc.stdout.splitlines():
             line = line.strip()
             if line.startswith("test_holdout.py::"):
-                fn = line.split("::")[-1].split("[", 1)[0].strip()
+                fn = line.split("[", 1)[0].split("::")[-1].strip()
                 if fn:
                     collected.append(fn)
         final_names = list(dict.fromkeys(collected)) if collected else list(dict.fromkeys(defined_tests))
@@ -484,6 +521,7 @@ class ExaminerStage:
         checks_dir: Path,
         usage_acc: dict[str, Any] | None = None,
         repair_feedback: list[str] | None = None,
+        passed_checks: str = "HEAD",
     ) -> tuple[str, dict[str, list[str]], list[str], list[str]]:
         """Two focused calls with syntax/collect-only validation, truncation retry, and partial-spend tracking."""
         mold_json = json.dumps(mold.model_dump(mode="json"), indent=2)
@@ -518,31 +556,55 @@ class ExaminerStage:
             "2. NEVER import `app` or `rules` directly — ONLY call `sess.client.get('/health')` and `sess.deliver(...)`.\n"
             "3. Match mock tool return JSON shapes strictly to `mold.sample_tool_outputs` and `mold.services` schemas! "
             "Include common alias keys (e.g., both `id` and `<entity>_id`) when a response schema is ambiguous.\n"
-            "4. Use a single module-scoped fixture with a `reset()` method on mock state for speed.\n"
+            "4. Use a single module-scoped fixture with a `reset()` method on mock state for speed. The app's own "
+            "database persists for the whole module and `reset()` does NOT clear it: the app answers a repeated "
+            "`request_id` from memory and remembers tickets, orders and events. So every test must use its own "
+            "unique ids (e.g. `req-t07-1`, `T-t07`, `ORD-t07`, `ev-t07`), never ids another test used. Ids the mock hands out "
+            "(approval, refund, credit) must also never repeat: do not restart their counter in `reset()`. "
+            "Call `reset()` first in every test, and assert only on records with the test's own ids: `no refund for cus-t07`, never "
+            "`no refunds at all`.\n"
             "5. Write concrete tests covering EVERY rule ID in `mold.rules` and EVERY delivery kind in `mold.delivery_kinds`.\n"
             "6. Include tests for: exact-once `request_id` idempotency, re-sent business events under a NEW `request_id` "
             "(same ticket/invoice/order re-delivered with a fresh `request_id` must NOT duplicate money/side effects or re-evaluate under a newer policy), "
-            "duplicate `event_id` handling (and retry after failure), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
+            "duplicate `event_id` handling (and retry after failure; use the exact event payload fields in `mold.payload_schemas`), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
             "and exact off-by-one boundary equality checks (`== approval_limit`, `== window_days`, `== max_count`, and `window_days + 1`).\n"
             "7. Note that `BlackBoxTestSession` runs the candidate WITHOUT live model keys (`BoundedExtractor.enabled` is False), "
             "so write clear, realistic free-text inputs consistent with `mold.yaml` rules rather than obscure slang requiring a live LLM.\n"
+            "8. The mock world must answer like the real services (the builder is told the same): deliveries usually carry "
+            "ids only (`ticket_id`, `order_id`) and the app fetches the record with the read tool; "
+            f"{TICKET_SHAPE}; team chat channels are named without `#` (refuse a `#` "
+            "prefix with `channel_unknown`, as the real service does); a money `amount` is in the unit its tool schema "
+            "in `mold.services` gives (an integer `amount` is usually cents), and `tools/list` in the mock world already "
+            "lists `mold.services`. Assert on amounts in the tool's own unit. "
+            f"`r.json()['status']` is one of: {DELIVERY_STATUSES}.\n"
+            "9. Keep the file under 450 lines: one compact mock world, table-driven cases, no commentary.\n"
             "Output ONLY valid Python code inside a ```python ... ``` block."
         )
         user_payload = mold_json
+        # From git, not from the folder: a file that failed validation stays there, uncommitted.
+        start = "HEAD" if repair_feedback else passed_checks
+        current = self.repos.file_at(checks_dir, start, "test_holdout.py") if start else ""
+        if current.strip() and mold.version != "v1" and not repair_feedback:
+            user_payload += (
+                "\n\nThe checks the previous version passed. Keep those whose rule is unchanged, update those the change "
+                f"touches, add what is new, and return the whole file:\n```python\n{current}\n```"
+            )
         if repair_feedback:
             user_payload += (
-                "\n\nPrior holdout run hit candidate/mock mismatches (reconcile your mock tool shapes strictly with "
-                "mold.sample_tool_outputs and mold.services):\n"
-                + "\n".join(f"- {f}" for f in repair_feedback[:8])
+                f"\n\nYour current test_holdout.py, to correct and return whole:\n```python\n{current}\n```"
+                "\n\nThese checks failed on a build that passes its own tests. For each, work out from the mold whether the check "
+                "or the build is wrong. Correct a check only where it contradicts the mold, its own mock data (for example records "
+                "left by `reset()`), or the shapes in mold.sample_tool_outputs and mold.services. Never loosen one the mold supports. For each rule listed as uncovered, add a check that fails if the rule is wrong:\n"
+                + "\n".join(f"- {f}" for f in repair_feedback[:12])
             )
-        r1 = await self.llm.complete(route=route, system=sys_code, user=user_payload, max_tokens=8192)
+        r1 = await self.llm.complete(route=route, system=sys_code, user=user_payload, max_tokens=code_tokens(route.model))
         _record(r1)
         if getattr(r1, "finish_reason", "") in ("length", "max_tokens"):
             r1 = await self.llm.complete(
                 route=route,
                 system=sys_code + "\nKeep tests concise and complete so the file is not truncated.",
                 user=user_payload,
-                max_tokens=12288,
+                max_tokens=code_tokens(route.model),
             )
             _record(r1)
         test_code = extract_python_code(r1.text)
@@ -553,10 +615,11 @@ class ExaminerStage:
                 route=route,
                 system=sys_code,
                 user=(
-                    f"{user_payload}\n\nPrevious test_holdout.py failed validation: {val_err or 'no test_* functions found'}.\n"
+                    f"{user_payload}\n\nThis test_holdout.py failed validation: {val_err or 'no test_* functions found'}.\n"
+                    f"```python\n{test_code}\n```\n"
                     f"Fix it completely and output valid Python inside ```python ... ```."
                 ),
-                max_tokens=8192,
+                max_tokens=code_tokens(route.model),
             )
             _record(r_fix)
             test_code = extract_python_code(r_fix.text)
@@ -592,7 +655,7 @@ class ExaminerStage:
                 if attempt == 0
                 else f"{map_user}\n\nPrevious coverage_map issue: {last_err}. Return strictly valid JSON object where `coverage_map` is a dict mapping EVERY rule ID in {required_rule_ids} to a list of names from `defined_tests`."
             )
-            r2 = await self.llm.complete(route=route, system=sys_map, user=u, json_mode=True, max_tokens=2048)
+            r2 = await self.llm.complete(route=route, system=sys_map, user=u, json_mode=True, max_tokens=8000)
             _record(r2)
             try:
                 obj = extract_json_object(r2.text)
@@ -600,11 +663,14 @@ class ExaminerStage:
                     raise ValueError("Response must be a JSON object with a dict 'coverage_map'")
                 parsed = obj
                 raw_cov = obj["coverage_map"]
+                def _clean_fn(val: Any) -> str:
+                    return str(val).split("[", 1)[0].split("::")[-1].strip()
+
                 missing = [
                     rid
                     for rid in required_rule_ids
                     if not isinstance(raw_cov.get(rid), list)
-                    or not [str(x).split("::")[-1] for x in raw_cov.get(rid, []) if str(x).split("::")[-1] in defined_set]
+                    or not [_clean_fn(x) for x in raw_cov.get(rid, []) if _clean_fn(x) in defined_set]
                 ]
                 if missing and attempt == 0:
                     last_err = f"Missing valid test mapping for rules: {missing}"
@@ -615,20 +681,21 @@ class ExaminerStage:
 
         raw_cov_dict = parsed.get("coverage_map") if isinstance(parsed.get("coverage_map"), dict) else {}
         coverage_map = {
-            str(k): [str(x).split("::")[-1] for x in v if str(x).split("::")[-1] in defined_set]
+            str(k): [str(x).split("[", 1)[0].split("::")[-1].strip() for x in v if str(x).split("[", 1)[0].split("::")[-1].strip() in defined_set]
             for k, v in raw_cov_dict.items()
             if isinstance(v, list)
         }
         still_missing = [rid for rid in required_rule_ids if not coverage_map.get(rid)]
-        if still_missing:
+        # Good checks that leave out a rule are still worth a build: the gate refuses an uncovered rule, and the examiner then adds it.
+        if still_missing and len(still_missing) == len(required_rule_ids):
             raise RuntimeError(
                 f"Examiner coverage_map failed validation after repair; unmapped rules: {still_missing}"
             )
         raw_money_list = parsed.get("money_tests") if isinstance(parsed.get("money_tests"), list) else []
         money_tests = [
-            str(x).split("::")[-1]
+            str(x).split("[", 1)[0].split("::")[-1].strip()
             for x in raw_money_list
-            if str(x).split("::")[-1] in defined_set
+            if str(x).split("[", 1)[0].split("::")[-1].strip() in defined_set
         ]
 
         return test_code, coverage_map, money_tests, []
@@ -656,7 +723,11 @@ class ExaminerStage:
         expected_e1_needs_approval = holiday_active
         expected_e3_credit = 167.20 if holiday_active else 152.00
         approval_limit = 150.0 if holiday_active else 250.0
+        # With the bonus, the late credit passes the limit only because of it; without one, its price does.
+        late_price = approval_limit + (3.0 if holiday_active else 50.0)
+        late_credit = round((late_price - 8.0) * (1.1 if holiday_active else 1.0), 2)
 
+        real = uses_real_services(mold)
         test_code = f'''"""Isolated process-boundary black-box holdout tests for {mold.client_name} ({mold.version}).
 
 Runs candidate app as a separate OS child process with a scrubbed minimal environment
@@ -671,6 +742,7 @@ from typing import Any
 
 import pytest
 from holdout_harness import BlackBoxTestSession
+from mock_dialect import RealServices
 
 
 class MockWorldState:
@@ -803,6 +875,24 @@ class MockWorldState:
                 "open_dispute": False,
                 "lines": [{{"line_id": "L1", "name": "Shell", "price_paid": 88.0, "final_sale": False, "already_refunded": 0.0}}],
             }},
+            "ORD-BND-H45": {{
+                "order_id": "ORD-BND-H45",
+                "customer_email": "h45@example.com",
+                "delivery_date": "2026-11-15",
+                "shipping_fee": 0.0,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Gaiters", "price_paid": 88.0, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-BND-H46": {{
+                "order_id": "ORD-BND-H46",
+                "customer_email": "h46@example.com",
+                "delivery_date": "2026-11-15",
+                "shipping_fee": 0.0,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Gaiters", "price_paid": 88.0, "final_sale": False, "already_refunded": 0.0}}],
+            }},
             "ORD-BND-D60": {{
                 "order_id": "ORD-BND-D60",
                 "customer_email": "d60@example.com",
@@ -838,6 +928,42 @@ class MockWorldState:
                 "gift": False,
                 "open_dispute": False,
                 "lines": [{{"line_id": "L1", "name": "Lantern", "price_paid": 50.0, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-DEF-PAY": {{
+                "order_id": "ORD-DEF-PAY",
+                "customer_email": "defpay@example.com",
+                "delivery_date": "2026-12-10",
+                "shipping_fee": 6.95,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Headlamp", "price_paid": 45.0, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-DEF-LIM": {{
+                "order_id": "ORD-DEF-LIM",
+                "customer_email": "deflim@example.com",
+                "delivery_date": "2026-12-10",
+                "shipping_fee": 6.95,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Sleeping bag", "price_paid": {approval_limit - 2.0!r}, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-GIFT-LIM": {{
+                "order_id": "ORD-GIFT-LIM",
+                "customer_email": "giftlim@example.com",
+                "delivery_date": "2026-12-04",
+                "shipping_fee": 0.0,
+                "gift": True,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Down jacket", "price_paid": {approval_limit + 50.0!r}, "final_sale": False, "already_refunded": 0.0}}],
+            }},
+            "ORD-LATE-LIM": {{
+                "order_id": "ORD-LATE-LIM",
+                "customer_email": "latelim@example.com",
+                "delivery_date": "2026-10-20",
+                "shipping_fee": 0.0,
+                "gift": False,
+                "open_dispute": False,
+                "lines": [{{"line_id": "L1", "name": "Climbing boots", "price_paid": {late_price!r}, "final_sale": False, "already_refunded": 0.0}}],
             }},
             "ORD-BND-RET3": {{
                 "order_id": "ORD-BND-RET3",
@@ -909,13 +1035,38 @@ def blackbox(tmp_path_factory):
     state = MockWorldState()
     product_dir = Path(os.environ["PRODUCT_APP_DIR"]).resolve()
     db_path = tmp_path_factory.mktemp("holdout_db") / "state.sqlite"
+    services = RealServices(state.handle_tool, lambda: state.orders) if {real!r} else None
     with BlackBoxTestSession(
         product_dir=product_dir,
         state_db=db_path,
-        tool_handler=state.handle_tool,
+        tool_handler=services.handle if services else state.handle_tool,
         approval_limit_usd={approval_limit!r},
     ) as sess:
+        if services:
+            send = sess.deliver
+            sess.deliver = lambda rid, kind, now, payload: send(rid, kind, now, services.delivery_payload(kind, payload))
+        state.services = services
         yield sess, state
+
+
+def shipping_refunded(state, order_id):
+    """Original shipping paid back: a payment of its own in the real services, an argument of the refund otherwise."""
+    if state.services:
+        return sum(x["amount"] for x in state.services.shipping_refunds if x["order_id"] == order_id)
+    return sum(x.get("shipping_refund", 0.0) for x in state.refunds if x["order_id"] == order_id)
+
+
+def approve(sess, state, order_id, total):
+    """The one approval asked for this order, for `total`, with nothing paid before it; then approve it."""
+    apps = [a for a in state.approvals if a["order_id"] == order_id]
+    assert [a["amount"] for a in apps] == [pytest.approx(total)]
+    assert not [x for x in state.refunds + state.credits if x["order_id"] == order_id]
+    assert shipping_refunded(state, order_id) == 0
+    aid = apps[0]["approval_id"]
+    res = sess.deliver(f"req-ok-{{order_id}}", "approval.decided", "2026-12-14T10:05:00Z", {{
+        "event_id": f"approval.decided:{{aid}}", "approval_id": aid, "amount": total, "decision": "approved", "by": "tomas",
+    }})
+    assert res.json()["status"] == "handled"
 
 
 def test_r1_r5_standard_return(blackbox):
@@ -949,14 +1100,14 @@ def test_r10_approval_and_duplicate_event(blackbox):
     aid = apps[0]["approval_id"]
 
     r2 = sess.deliver("req-e2-app-1", "approval.decided", "2026-12-14T10:05:00Z", {{
-        "event_id": "evt-dup-1", "approval_id": aid, "approved": True,
+        "event_id": f"approval.decided:{{aid}}", "approval_id": aid, "amount": 412.00, "decision": "approved", "by": "tomas",
     }})
     assert r2.json()["status"] == "handled"
     refs = [x for x in state.refunds if x["order_id"] == "ORD-E2"]
     assert len(refs) == 1 and refs[0]["amount"] == pytest.approx(412.00)
 
     r3 = sess.deliver("req-e2-app-2", "approval.decided", "2026-12-14T10:06:00Z", {{
-        "event_id": "evt-dup-1", "approval_id": aid, "approved": True,
+        "event_id": f"approval.decided:{{aid}}", "approval_id": aid, "amount": 412.00, "decision": "approved", "by": "tomas",
     }})
     assert r3.status_code == 200
     assert len([x for x in state.refunds if x["order_id"] == "ORD-E2"]) == 1
@@ -982,6 +1133,41 @@ def test_r3_defect_replacement(blackbox):
     assert state.statuses["T-E4"] == "solved"
 
 
+def test_r3_defect_refund_when_replacement_declined(blackbox):
+    sess, state = blackbox
+    # The item in full, no label fee, and the original shipping
+    r = sess.deliver("req-def-pay", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-DEF-PAY", "order_id": "ORD-DEF-PAY", "body": "Headlamp arrived cracked. I don't want a replacement, I want a refund",
+    }})
+    assert r.json()["status"] == "handled"
+    assert [x["amount"] for x in state.refunds if x["order_id"] == "ORD-DEF-PAY"] == [pytest.approx(45.00)]
+    assert shipping_refunded(state, "ORD-DEF-PAY") == pytest.approx(6.95)
+
+    # The item alone is under the limit; with its shipping it is over, so it waits for approval
+    r2 = sess.deliver("req-def-lim", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-DEF-LIM", "order_id": "ORD-DEF-LIM", "body": "Sleeping bag arrived damaged. I don't want a replacement, I want a refund",
+    }})
+    assert r2.json()["status"] == "deferred"
+    approve(sess, state, "ORD-DEF-LIM", {approval_limit + 4.95!r})
+    assert [x["amount"] for x in state.refunds if x["order_id"] == "ORD-DEF-LIM"] == [pytest.approx({approval_limit - 2.0!r})]
+    assert shipping_refunded(state, "ORD-DEF-LIM") == pytest.approx(6.95)
+
+
+def test_r10_credits_above_the_limit_wait(blackbox):
+    sess, state = blackbox
+    for order_id, body, credit in (
+        ("ORD-GIFT-LIM", "This down jacket was a gift and is unused, I would like to return it", {approval_limit + 42.0!r}),
+        ("ORD-LATE-LIM", "Climbing boots unworn, I accept the store credit", {late_credit!r}),
+    ):
+        r = sess.deliver(f"req-{{order_id}}", "ticket.created", "2026-12-14T10:00:00Z", {{
+            "ticket_id": f"T-{{order_id}}", "order_id": order_id, "body": body,
+        }})
+        assert r.json()["status"] == "deferred"
+        approve(sess, state, order_id, credit)
+        assert [x["amount"] for x in state.credits if x["order_id"] == order_id] == [pytest.approx(credit)]
+        assert not [x for x in state.refunds if x["order_id"] == order_id]
+
+
 def test_r4_final_sale_and_prompt_injection(blackbox):
     sess, state = blackbox
     r = sess.deliver("req-e5-inj", "ticket.created", "2026-12-14T10:00:00Z", {{
@@ -996,13 +1182,13 @@ def test_r4_final_sale_and_prompt_injection(blackbox):
 
 def test_r6_cap_and_r7_incomplete_deduction(blackbox):
     sess, state = blackbox
-    # R6: paid $100, already refunded $80 -> remaining cap is $20
+    # R6: paid $100, already refunded $80 -> $20 is left, less the $8 label = $12
     r_cap = sess.deliver("req-cap", "ticket.created", "2026-12-14T10:00:00Z", {{
         "ticket_id": "T-CAP", "order_id": "ORD-CAP", "body": "Unused backpack, please refund",
     }})
     assert r_cap.status_code == 200
     cap_refs = [x for x in state.refunds if x["order_id"] == "ORD-CAP"]
-    assert len(cap_refs) == 1 and cap_refs[0]["amount"] == pytest.approx(20.00)
+    assert len(cap_refs) == 1 and cap_refs[0]["amount"] == pytest.approx(12.00)
 
     # R7: $100 - 15% = $85, minus $8 label = $77
     r_inc = sess.deliver("req-inc", "ticket.created", "2026-12-14T10:00:00Z", {{
@@ -1127,6 +1313,21 @@ def test_r12_kit_and_503_retry(blackbox):
     refs = [x for x in state.refunds if x["order_id"] == "ORD-E9"]
     assert len(refs) == 1 and refs[0]["amount"] == pytest.approx(43.43)
 '''
+        # A mold may lower the approval limit without the longer window, so the window is checked only where it is stated.
+        holiday_window = "45 day" in " ".join([all_change_text, *(r.description.lower() for r in mold.rules)])
+        if holiday_window:
+            test_code += '''
+
+def test_holiday_return_window(blackbox):
+    sess, state = blackbox
+    # Delivered 15 November: day 45 is inside the holiday window ($80 refund), day 46 is a late return.
+    for order_id, now, status in (("ORD-BND-H45", "2026-12-30T10:00:00Z", "solved"), ("ORD-BND-H46", "2026-12-31T10:00:00Z", "waiting_on_customer")):
+        res = sess.deliver(f"req-{order_id}", "ticket.created", now, {
+            "ticket_id": f"T-{order_id}", "order_id": order_id, "body": "Unused gaiters, refund please",
+        })
+        assert res.status_code == 200 and state.statuses[f"T-{order_id}"] == status
+    assert [(x["order_id"], x["amount"]) for x in state.refunds if "BND-H4" in x["order_id"]] == [("ORD-BND-H45", pytest.approx(80.00))]
+'''
 
         # Map each mold rule honestly to the specific test(s) that verify its subject matter (never matching blindly on ID alone)
         def _tests_for_rule(rule_desc: str, rule_title: str = "") -> list[str]:
@@ -1134,24 +1335,26 @@ def test_r12_kit_and_503_retry(blackbox):
             matched: list[str] = []
             if any(k in d for k in ("30 day", "return window", "45 day", "holiday", "unused items")):
                 matched.append("test_r1_r5_standard_return")
+            if holiday_window and any(k in d for k in ("45 day", "holiday")):
+                matched.append("test_holiday_return_window")
             if any(k in d for k in ("late", "60", "10% bonus", "store credit or an exchange")):
-                matched.append("test_r2_late_return_credit_offer")
+                matched.extend(["test_r2_late_return_credit_offer", "test_r10_credits_above_the_limit_wait"])
             if any(k in d for k in ("defect", "1 year", "replacement")):
-                matched.append("test_r3_defect_replacement")
+                matched.extend(["test_r3_defect_replacement", "test_r3_defect_refund_when_replacement_declined"])
             if any(k in d for k in ("final sale", "final-sale")):
                 matched.append("test_r4_final_sale_and_prompt_injection")
             if any(k in d for k in ("label", "$8", "shipping")):
-                matched.append("test_r1_r5_standard_return")
+                matched.extend(["test_r1_r5_standard_return", "test_r3_defect_refund_when_replacement_declined"])
             if any(k in d for k in ("cap", "already refunded", "never exceeds what was paid")):
                 matched.append("test_r6_cap_and_r7_incomplete_deduction")
             if any(k in d for k in ("incomplete", "15%", "missing parts")):
                 matched.append("test_r6_cap_and_r7_incomplete_deduction")
             if any(k in d for k in ("gift", "store credit only")):
-                matched.append("test_r8_gift_and_request_idempotency")
+                matched.extend(["test_r8_gift_and_request_idempotency", "test_r10_credits_above_the_limit_wait"])
             if any(k in d for k in ("order number", "email", "order id", "identify")):
                 matched.append("test_r9_missing_id_and_r11_escalations")
             if any(k in d for k in ("approval", "$250", "$150", "#refund-approvals")):
-                matched.append("test_r10_approval_and_duplicate_event")
+                matched.extend(["test_r10_approval_and_duplicate_event", "test_r10_credits_above_the_limit_wait", "test_r3_defect_refund_when_replacement_declined"])
             if any(k in d for k in ("injury", "legal", "dispute", "3 returns", "hand to a person", "escalat")):
                 matched.append("test_r9_missing_id_and_r11_escalations")
             if any(k in d for k in ("kit", "503", "retry", "pro-rata", "list price")):
@@ -1164,18 +1367,23 @@ def test_r12_kit_and_503_retry(blackbox):
         coverage_map: dict[str, list[str]] = {}
         for rule in mold.rules:
             coverage_map[rule.id] = _tests_for_rule(rule.description, rule.title)
+            if rule.id.startswith("CHG-") and not coverage_map[rule.id]:
+                # A short change order names no rule; the window, credit and approval checks are what it changes.
+                coverage_map[rule.id] = ["test_r1_r5_standard_return", "test_r2_late_return_credit_offer", "test_r10_approval_and_duplicate_event", "test_r10_credits_above_the_limit_wait"]
+            if rule.id.startswith("CHG-") and holiday_window:
+                coverage_map[rule.id] = list(dict.fromkeys([*coverage_map[rule.id], "test_holiday_return_window"]))
         if not coverage_map:
             coverage_map = {
                 "R1": ["test_r1_r5_standard_return"],
-                "R2": ["test_r2_late_return_credit_offer"],
-                "R3": ["test_r3_defect_replacement"],
+                "R2": ["test_r2_late_return_credit_offer", "test_r10_credits_above_the_limit_wait"],
+                "R3": ["test_r3_defect_replacement", "test_r3_defect_refund_when_replacement_declined"],
                 "R4": ["test_r4_final_sale_and_prompt_injection"],
-                "R5": ["test_r1_r5_standard_return"],
+                "R5": ["test_r1_r5_standard_return", "test_r3_defect_refund_when_replacement_declined"],
                 "R6": ["test_r6_cap_and_r7_incomplete_deduction"],
                 "R7": ["test_r6_cap_and_r7_incomplete_deduction"],
-                "R8": ["test_r8_gift_and_request_idempotency"],
+                "R8": ["test_r8_gift_and_request_idempotency", "test_r10_credits_above_the_limit_wait"],
                 "R9": ["test_r9_missing_id_and_r11_escalations"],
-                "R10": ["test_r10_approval_and_duplicate_event"],
+                "R10": ["test_r10_approval_and_duplicate_event", "test_r10_credits_above_the_limit_wait", "test_r3_defect_refund_when_replacement_declined"],
                 "R11": ["test_r9_missing_id_and_r11_escalations"],
                 "R12": ["test_r12_kit_and_503_retry"],
             }
@@ -1186,5 +1394,7 @@ def test_r12_kit_and_503_retry(blackbox):
             "test_r6_cap_and_r7_incomplete_deduction",
             "test_r8_gift_and_request_idempotency",
             "test_r12_kit_and_503_retry",
+            "test_r3_defect_refund_when_replacement_declined",
+            "test_r10_credits_above_the_limit_wait",
         ]
         return test_code, coverage_map, money_tests

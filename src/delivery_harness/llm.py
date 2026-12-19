@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 from contextlib import closing, contextmanager
 import json
+import math
 import os
 import re
 import sqlite3
@@ -262,15 +263,64 @@ MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "o3-mini": (1.10, 4.40),
     "o3": (2.00, 8.00),
     "o1": (15.00, 60.00),
+    "claude-sonnet-5": (2.00, 10.00),
     "claude-sonnet-4-6": (3.00, 15.00),
     "claude-sonnet-4-5": (3.00, 15.00),
+    "claude-sonnet-4": (3.00, 15.00),
+    "claude-3-7-sonnet": (3.00, 15.00),
+    "claude-haiku-5-5": (0.10, 0.50),
     "claude-haiku-4-5": (1.00, 5.00),
-    "claude-3-5-sonnet-latest": (3.00, 15.00),
-    "claude-3-5-haiku-latest": (0.80, 4.00),
+    "claude-3-5-sonnet": (3.00, 15.00),
+    "claude-3-5-haiku": (0.80, 4.00),
     "claude-opus-4-6": (5.00, 25.00),
     "claude-opus-4-5": (5.00, 25.00),
-    "claude-opus-5-5": (5.00, 25.00),
+    "claude-opus-4-7": (5.00, 25.00),
+    "claude-opus-4-8": (5.00, 25.00),
+    "claude-opus-5-5": (4.00, 20.00),
+    "claude-opus-5": (5.00, 25.00),
+    "gpt-5.6-sol": (5.00, 30.00),
+    "gpt-6-sol": (2.00, 10.00),
+    "gpt-6.1-sol": (2.00, 10.00),
+    "gpt-6.2-sol": (2.00, 10.00),
+    "glm-5.3-flash": (0.05, 0.20),
+    "glm-5.3": (0.07, 1.40),
+    "deepseek-v4.1-flash": (0.04, 0.55),
 }
+
+
+def code_tokens(model: str) -> int:
+    """Output allowance for one generated file. Current models spend part of it on hidden reasoning.
+
+    Others may refuse to be asked for more than they can write (gpt-4o: 16384).
+    """
+    return 24000 if re.match(r"(claude-(opus|sonnet)-[4-9]|gpt-[5-9])", model.rsplit("/", 1)[-1]) else 16000
+
+
+def reasoning_effort(setting: str, model: str) -> str:
+    """`low`, or per model: `low,deepseek=none` (some models refuse `none`, others spend the whole answer thinking)."""
+    default, chosen = "", ""
+    for part in filter(None, (p.strip() for p in setting.split(","))):
+        name, sep, effort = part.partition("=")
+        if not sep:
+            default = name
+        elif name.strip().lower() in model.lower():
+            chosen = effort.strip()
+    return chosen or default
+
+
+async def _within(seconds: float, call: Any) -> httpx.Response:
+    """A limit on the whole call. httpx limits only the wait for the next byte, and some gateways send filler while they work."""
+    try:
+        async with asyncio.timeout(seconds):
+            return await call
+    except TimeoutError as exc:
+        raise httpx.ReadTimeout(f"no answer within {seconds:.0f} s") from exc
+
+
+def _raise_for_status(r: httpx.Response) -> None:
+    """As httpx does, but with the gateway's own words, which say what was wrong with the request."""
+    if r.status_code >= 400:
+        raise httpx.HTTPStatusError(f"HTTP {r.status_code} from the model gateway: {r.text[:300]}", request=r.request, response=r)
 
 
 class BudgetExceededError(RuntimeError):
@@ -293,14 +343,52 @@ class LLMResponse:
     finish_reason: str = ""
 
 
+# Only a message that says the model itself is missing or unknown (not e.g. "max_tokens too large for model").
+MODEL_MISSING = re.compile(
+    r"\bmodel\b[^.]{0,80}\b(not found|does not exist|doesn't exist|unknown|not supported|unsupported|invalid model)"
+    r"|\b(unknown|invalid|unsupported) model\b"
+    r"|not (allowed|authorized|permitted) to (access|use) (this |the )?model|(no|not have) access to (this |the )?model",
+    re.IGNORECASE,
+)
+
+
+def _billed_cost(usage: dict[str, Any], data: dict[str, Any]) -> float | None:
+    """What the gateway says it charged: `cost_usd` (sandbox) or `usage.cost` (OpenRouter)."""
+    for value in (usage.get("cost_usd"), data.get("cost_usd"), usage.get("cost")):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+    return None
+
+
+def _listed(model: str) -> bool:
+    """Whether the price table names this model."""
+    name = model.rsplit("/", 1)[-1].replace(".", "-")
+    return any(name.startswith(prefix.replace(".", "-")) for prefix in MODEL_PRICING_PER_1M)
+
+
 def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
     """Match longest model prefix first so gpt-4o-mini never matches gpt-4o. Conservative default for unknown models."""
+    if model.endswith(":free"):
+        return 0.0
+    # A gateway may name it "openai/gpt-4o-mini", or "anthropic/claude-opus-5.5" with a dot.
+    model = model.rsplit("/", 1)[-1].replace(".", "-")
     for prefix in sorted(MODEL_PRICING_PER_1M, key=len, reverse=True):
-        if model.startswith(prefix):
+        if model.startswith(prefix.replace(".", "-")):
             pin, pout = MODEL_PRICING_PER_1M[prefix]
             return (input_tokens * pin + output_tokens * pout) / 1_000_000.0
     # Conservative unknown-model default ($15/$60 per 1M) so unknown gateway models never under-reserve
     return (input_tokens * 15.0 + output_tokens * 60.0) / 1_000_000.0
+
+
+def _price_gap(model: str, default: str) -> float:
+    """How far a model's price is from the default's. One with no known price comes last: it would spend the budget on paper."""
+    return abs(math.log(max(estimate_cost(model, 1000, 1000), 1e-9) / estimate_cost(default, 1000, 1000))) if _listed(model) else math.inf
+
+
+def _fast_order(model: str, default: str) -> tuple[bool, bool, float]:
+    """For the live app's extractor, which has 6 s: a known price first, then no hidden reasoning, then a price near the default's."""
+    gap = _price_gap(model, default)
+    return gap == math.inf, bool(re.match(r"^(o[1-9]|gpt-[5-9])", model.rsplit("/", 1)[-1])), gap
 
 
 def build_openai_chat_url(base_url: str) -> str:
@@ -395,6 +483,8 @@ class MeteredLLMClient:
         self._discovered_anthropic_model: str | None = None
         self._discovered_anthropic_fast_model: str | None = None
         self._model_overrides: dict[tuple[str, str], str] = {}
+        self._answered: set[str] = set()  # providers that have answered a call
+        self._refused: set[str] = set()  # providers that only ever refused: the other one is used instead
         self.http_timeout_seconds: float = float(os.getenv("HARNESS_LLM_TIMEOUT_SECONDS", "300.0") or "300.0")
 
     def _compute_budget(self, explicit_budget: float | None = None) -> float:
@@ -440,6 +530,10 @@ class MeteredLLMClient:
         if bucket is not None and amount_usd > 0.0:
             bucket.append(float(amount_usd))
 
+    def run_spend_usd(self) -> float:
+        """Spent so far in this run by the build stages and the running app together."""
+        return self._budget_ledger.state_details()[1]
+
     def remaining_budget_usd(self) -> float:
         cap, spent, reserved = self._budget_ledger.snapshot()
         self.spent_usd = spent
@@ -459,6 +553,19 @@ class MeteredLLMClient:
                 clean = clean[: -len(suffix)].rstrip("/")
         return f"{clean}/models" if clean.endswith("/v1") or "/v1/" in clean else f"{clean}/v1/models"
 
+    async def _listed(self, provider: str, base_url: str, api_key: str) -> list[str]:
+        """The models the provider says it has; none if it does not say."""
+        headers = {"Authorization": f"Bearer {api_key}"}
+        if provider == "anthropic":
+            headers |= {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                r = await client.get(self._models_url(base_url), headers=headers)
+                r.raise_for_status()
+                return [i for item in r.json().get("data") or [] if (i := str(item.get("id", "")).strip())]
+        except Exception:
+            return []
+
     async def _discover_openai_model(self, base_url: str, api_key: str, *, prefer_fast: bool = False) -> str | None:
         if prefer_fast and self._discovered_openai_fast_model:
             return self._discovered_openai_fast_model
@@ -474,16 +581,19 @@ class MeteredLLMClient:
                     str(item.get("id", "")).strip()
                     for item in items
                     if str(item.get("id", "")).strip()
-                    and not any(k in str(item.get("id", "")).lower() for k in ("embed", "whisper", "tts", "dall-e", "moderation"))
+                    and not any(k in str(item.get("id", "")).lower() for k in ("embed", "whisper", "tts", "dall-e", "moderation", "realtime", "audio", "image", "transcribe"))
                 ]
                 fast_ids = [m for m in non_embed if any(k in m.lower() for k in ("mini", "nano", "haiku", "flash"))]
+                fast_ids.sort(key=lambda m: _fast_order(m, self.config.default_openai_fast_model))
                 if prefer_fast:
                     chosen = fast_ids[0] if fast_ids else (non_embed[0] if non_embed else "")
                     if chosen:
                         self._discovered_openai_fast_model = chosen
                         return chosen
                 else:
-                    chosen = non_embed[0] if non_embed else (str(items[0].get("id", "")).strip() if items else "")
+                    full = [m for m in non_embed if m not in fast_ids]  # a build stage wants a full-size model
+                    full.sort(key=lambda m: _price_gap(m, self.config.default_openai_model))
+                    chosen = (full or non_embed or [str(items[0].get("id", "")).strip() if items else ""])[0]
                     if chosen:
                         self._discovered_openai_model = chosen
                         if fast_ids:
@@ -514,14 +624,15 @@ class MeteredLLMClient:
                 ids = [str(item.get("id", "")).strip() for item in items if str(item.get("id", "")).strip()]
                 claude_ids = [i for i in ids if "claude" in i.lower()]
                 pool = claude_ids or ids
-                fast_ids = [i for i in pool if "haiku" in i.lower()]
+                fast_ids = sorted((i for i in pool if "haiku" in i.lower()), key=lambda i: _fast_order(i, self.config.default_anthropic_fast_model))
                 if prefer_fast:
                     chosen = fast_ids[0] if fast_ids else (pool[0] if pool else "")
                     if chosen:
                         self._discovered_anthropic_fast_model = chosen
                         return chosen
                 else:
-                    chosen = pool[0] if pool else ""
+                    full = sorted((i for i in pool if i not in fast_ids), key=lambda i: _price_gap(i, self.config.default_anthropic_model))
+                    chosen = (full or pool or [""])[0]
                     if chosen:
                         self._discovered_anthropic_model = chosen
                         if fast_ids:
@@ -539,6 +650,10 @@ class MeteredLLMClient:
         self.spent_usd = spent
 
     def _resolve_endpoint(self, provider: str) -> tuple[str, str]:
+        """The provider's address and key, or two empty strings if it has none or refuses this key or its models."""
+        return ("", "") if provider in self._refused else self._endpoint(provider)
+
+    def _endpoint(self, provider: str) -> tuple[str, str]:
         gw_key = str(self.gateway.get("api_key") or self.gateway.get("token") or self.gateway.get("key") or "").strip()
         gw_oai_key = str(self.gateway.get("openai_api_key") or "").strip()
         gw_ant_key = str(self.gateway.get("anthropic_api_key") or "").strip()
@@ -614,6 +729,8 @@ class MeteredLLMClient:
             "APP_BUDGET_USD": f"{self.remaining_budget_usd():.4f}",
             "APP_BUDGET_DB": str(self.budget_db_path),
         }
+        if effort := reasoning_effort(self.config.reasoning_effort, model):
+            env["APP_LLM_REASONING_EFFORT"] = effort
         if provider == "anthropic" and base and key:
             env["APP_ANTHROPIC_BASE_URL"] = base
             env["APP_ANTHROPIC_API_KEY"] = key
@@ -651,18 +768,28 @@ class MeteredLLMClient:
         requested_model = model
         model = self._model_overrides.get((provider, requested_model), requested_model)
 
-        return await self._complete_impl(
-            provider=provider,
-            model=model,
-            requested_model=requested_model,
-            base_url=base_url,
-            api_key=api_key,
-            system=system,
-            user=user,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            json_mode=json_mode,
-        )
+        call = {"system": system, "user": user, "temperature": temperature, "max_tokens": max_tokens, "json_mode": json_mode}
+        try:
+            done = await self._complete_impl(
+                provider=provider, model=model, requested_model=requested_model, base_url=base_url, api_key=api_key, **call
+            )
+        except (httpx.HTTPStatusError, httpx.ConnectError) as exc:
+            # This provider will not answer, even after retries and a look for another model: ask the other one, if there is one.
+            alt = "openai" if provider == "anthropic" else "anthropic"
+            alt_base, alt_key = self._resolve_endpoint(alt)
+            if not (alt_base and alt_key):
+                raise
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
+            if status in (400, 401, 403, 404, 422) and provider not in self._answered:
+                self._refused.add(provider)  # the key or the models, not a passing fault; the live app goes to the other one too
+            requested = self._fallback_model_for(alt, model)
+            done = await self._complete_impl(
+                provider=alt, model=self._model_overrides.get((alt, requested), requested), requested_model=requested,
+                base_url=alt_base, api_key=alt_key, **call,
+            )
+            provider = alt
+        self._answered.add(provider)
+        return done
 
     async def _complete_impl(
         self,
@@ -684,7 +811,8 @@ class MeteredLLMClient:
         effective_max_tokens = max_tokens
         raw_est = self._raw_estimate(model, system, user, effective_max_tokens)
         lease_id = f"build_{uuid.uuid4().hex}"
-        wait_deadline = time.monotonic() + 30.0
+        # A parallel examine+implement waits for the other call to finish, which can take minutes.
+        wait_deadline = time.monotonic() + self.http_timeout_seconds + 30.0
         effective_res = 0.0
 
         while True:
@@ -705,10 +833,9 @@ class MeteredLLMClient:
                 raise BudgetExceededError(
                     f"Timed out waiting for tight-budget lease: spent+reserved ${spent + reserved:.4f}, cap ${cap:.4f}"
                 )
-            # status == "exceeded": only attempt max_tokens trim when budget headroom is non-trivial (> $0.05)
-            # and gateway billing has not exceeded local table rates.
+            # status == "exceeded": ask for a shorter answer if what is left (> $0.05) still pays for one at the rate seen so far.
             remaining = cap - spent - reserved
-            if reserved == 0.0 and remaining > 0.05 and mult <= 1.5001:
+            if reserved == 0.0 and remaining > 0.05:
                 est_in = max(100, (len(system) + len(user)) // 4)
                 in_cost = estimate_cost(model, est_in, 0) * mult
                 out_unit = max(1e-9, (estimate_cost(model, 0, 1000) * mult) / 1000.0)
@@ -781,13 +908,21 @@ class MeteredLLMClient:
                 except httpx.HTTPStatusError as exc:
                     last_exc = exc
                     status_code = exc.response.status_code
-                    is_model_err = False
+                    if status_code in (400, 422) and json_mode and re.search(r"response_format|json_object|json[ _]mode", exc.response.text, re.IGNORECASE):
+                        json_mode = False  # the prompts ask for JSON as well
+                        continue
+                    is_model_err, listed = False, list[str]()
                     if status_code == 404:
                         is_model_err = True
-                    elif status_code == 400:
+                    elif status_code in (400, 401, 403, 422):
                         try:
-                            err_obj = exc.response.json().get("error") or {}
-                            if isinstance(err_obj, dict):
+                            body_json = exc.response.json()
+                            err_obj = body_json.get("error") or {}
+                            # Gateways (LiteLLM, FastAPI) often answer {"detail": "..."} or a bare message.
+                            said = str(body_json.get("detail") or (err_obj.get("message") if isinstance(err_obj, dict) else err_obj) or "")
+                            if MODEL_MISSING.search(said):
+                                is_model_err = True
+                            if isinstance(err_obj, dict) and not is_model_err:
                                 err_code = str(err_obj.get("code") or "").lower()
                                 err_param = str(err_obj.get("param") or "").lower()
                                 err_type = str(err_obj.get("type") or "").lower()
@@ -799,10 +934,15 @@ class MeteredLLMClient:
                                 )
                         except Exception:
                             is_model_err = False
+                    if status_code in (400, 403) and not is_model_err and not discovered_retry:
+                        listed = await self._listed(provider, base_url, api_key)
+                        is_model_err = bool(listed) and model not in listed  # it may refuse such a model in any words
                     if is_model_err and not discovered_retry:
                         discovered_retry = True
                         is_fast_req = any(k in model.lower() for k in ("mini", "haiku", "nano", "flash"))
-                        alt_model = (
+                        listed = listed or await self._listed(provider, base_url, api_key)
+                        same = next((i for i in listed if i.endswith(f"/{model}")), None)  # a gateway's name for it, `openai/gpt-4o`
+                        alt_model = same or (
                             await self._discover_anthropic_model(base_url, api_key, prefer_fast=is_fast_req)
                             if provider == "anthropic"
                             else await self._discover_openai_model(base_url, api_key, prefer_fast=is_fast_req)
@@ -820,14 +960,25 @@ class MeteredLLMClient:
                             model = alt_model
                             self._model_overrides[(provider, orig_requested)] = alt_model
                             continue
+                    if status_code == 400 and effective_max_tokens > 8192 and re.search(r"max_(completion_|output_)?tokens", exc.response.text):
+                        effective_max_tokens = 8192  # an older model that cannot write as much as was asked for
+                        continue
                     if status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
-                        await asyncio.sleep(min(0.6 * (2**attempt), 8.0))
+                        # A rate limit is counted per minute, so a quick retry only uses up the attempts.
+                        await asyncio.sleep(min((3.0 if status_code == 429 else 0.6) * (2**attempt), 12.0))
+                        spare = self._fallback_model_for(provider, model)
+                        if status_code == 429 and attempt == self.max_retries - 1 and spare != model:
+                            # Still rate limited: make the last try with the default model, for this call only.
+                            spare_raw = self._raw_estimate(spare, system, user, effective_max_tokens)
+                            spare_est = max(0.001, spare_raw * self._budget_ledger.state_details()[3])
+                            if self._budget_ledger.adjust_lease(lease_id, spare_est):
+                                raw_est, effective_res, model = spare_raw, spare_est, spare
                         continue
                     raise
                 except httpx.TimeoutException as exc:
                     last_exc = exc
                     timeout_count += 1
-                    est_billed = max(0.001, raw_est * 0.5)
+                    est_billed = max(0.001, raw_est * 0.5) if raw_est else 0.0  # a free model costs nothing
                     # Debit the timed-out attempt's conservative estimate IMMEDIATELY and acquire a fresh
                     # budget lease before sending attempt #2 so timeout retries can never breach the run cap!
                     async with self._budget_lock:
@@ -876,7 +1027,13 @@ class MeteredLLMClient:
                 self.total_output_tokens += resp["output_tokens"]
             self._record_stage_debit(attempt_cost)
             cost = attempt_cost + prior_timeout_cost
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, asyncio.CancelledError) and lease_active:
+                # Cut off by a time limit: the gateway still bills the call, so count it as a timed-out one.
+                est_billed = max(0.001, raw_est * 0.5) if raw_est else 0.0  # a free model costs nothing
+                self._budget_ledger.settle_lease(lease_id, est_billed, raw_est_usd=raw_est)
+                self._record_stage_debit(est_billed)
+                lease_active = False
             async with self._budget_lock:
                 if lease_active:
                     self._budget_ledger.release_lease(lease_id)
@@ -908,7 +1065,7 @@ class MeteredLLMClient:
         json_mode: bool,
     ) -> dict[str, Any]:
         url = build_openai_chat_url(base_url)
-        is_reasoning = bool(re.match(r"^(o[1-9]|gpt-[5-9])", model))
+        is_reasoning = bool(re.match(r"^(o[1-9]|gpt-[5-9])", model.rsplit("/", 1)[-1]))
         payload: dict[str, Any] = {
             "model": model,
             "messages": [
@@ -921,6 +1078,8 @@ class MeteredLLMClient:
         else:
             payload["temperature"] = temperature
             payload["max_tokens"] = max_tokens
+        if effort := reasoning_effort(self.config.reasoning_effort, model):
+            payload["reasoning"] = {"effort": effort}
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         headers = {
@@ -928,13 +1087,16 @@ class MeteredLLMClient:
             "Content-Type": "application/json",
         }
         async with httpx.AsyncClient(timeout=httpx.Timeout(self.http_timeout_seconds, connect=30.0)) as client:
-            r = await client.post(url, json=payload, headers=headers)
-            r.raise_for_status()
+            r = await _within(self.http_timeout_seconds, client.post(url, json=payload, headers=headers))
+            _raise_for_status(r)
             data = r.json()
+        if not data.get("choices") and data.get("error"):
+            # OpenRouter reports a failed upstream model this way, with HTTP 200.
+            raise httpx.RemoteProtocolError(f"gateway error: {str(data['error'])[:200]}")
         choice = (data.get("choices") or [{}])[0]
         text = choice.get("message", {}).get("content") or ""
         usage = data.get("usage") or {}
-        raw_cost = usage.get("cost_usd") if usage.get("cost_usd") is not None else data.get("cost_usd")
+        raw_cost = _billed_cost(usage, data)
         return {
             "text": text,
             "input_tokens": int(usage.get("prompt_tokens", 0)),
@@ -969,13 +1131,13 @@ class MeteredLLMClient:
             "Content-Type": "application/json",
         }
         async with httpx.AsyncClient(timeout=httpx.Timeout(self.http_timeout_seconds, connect=30.0)) as client:
-            r = await client.post(url, json=payload, headers=headers)
-            r.raise_for_status()
+            r = await _within(self.http_timeout_seconds, client.post(url, json=payload, headers=headers))
+            _raise_for_status(r)
             data = r.json()
         blocks = data.get("content") or []
         text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
         usage = data.get("usage") or {}
-        raw_cost = usage.get("cost_usd") if usage.get("cost_usd") is not None else data.get("cost_usd")
+        raw_cost = _billed_cost(usage, data)
         return {
             "text": text,
             "input_tokens": int(usage.get("input_tokens", 0)),

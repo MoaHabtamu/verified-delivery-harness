@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
@@ -63,6 +64,30 @@ WORLD_TOOLS = [
 ]
 
 
+RELEASE_FIELDS = {
+    "version": r".{1,64}",
+    "product_id": r".{1,100}",
+    "repo_url": r"https://\S{1,492}",
+    "webhook_url": r"https://\S{1,492}",
+    "commit_sha": r"[0-9a-f]{7,64}",
+    "image_digest": r"sha256:[0-9a-f]{64}",
+    "notes": r"(?s).{0,1800}",
+}
+
+
+def check_release(release: dict[str, Any]) -> None:
+    """Refuse what the live `mark_build_complete` schema refuses (copied from its published input schema)."""
+    release = dict(release)
+    for name, url in release.pop("endpoints", {}).items():
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,40}", name) or not re.fullmatch(r"https://\S{1,492}", url):
+            raise RuntimeError(f"invalid_args: endpoints.{name}")
+    if "version" not in release:
+        raise RuntimeError("invalid_args: version")
+    for key, value in release.items():
+        if key not in RELEASE_FIELDS or not re.fullmatch(RELEASE_FIELDS[key], value):
+            raise RuntimeError(f"invalid_args: {key}")
+
+
 class HaldenWorldSimulator:
     """In-process HTTP MCP server simulating Sim Hours Halden Trail world."""
 
@@ -79,6 +104,7 @@ class HaldenWorldSimulator:
         self.replies: list[dict[str, Any]] = []
         self.notes: list[dict[str, Any]] = []
         self.statuses: dict[str, str] = {}
+        self.caller = ""  # the token of the call being answered
         self.seen_idempotency_keys: dict[str, Any] = {}
         self.inject_503_once: bool = False
 
@@ -224,11 +250,12 @@ class HaldenWorldSimulator:
                     self.end_headers()
                     return
                 elif method == "tools/list":
-                    res = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": WORLD_TOOLS}}
+                    res = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": getattr(sim, "tools", None) or WORLD_TOOLS}}
                 elif method == "tools/call":
                     params = body.get("params", {})
                     name = params["name"]
                     args = params.get("arguments", {})
+                    sim.caller = auth.removeprefix("Bearer ")
                     try:
                         out = sim._dispatch_tool(name, args)
                         res = {
@@ -258,6 +285,9 @@ class HaldenWorldSimulator:
         self._thread.start()
         return self
 
+    def refunds_for(self, order_id: str) -> list[dict[str, Any]]:
+        return [r for r in self.refunds if r["order_id"] == order_id]
+
     def stop(self) -> None:
         if self._server:
             self._server.shutdown()
@@ -280,6 +310,7 @@ class HaldenWorldSimulator:
             self.questions_asked.append((pid, q))
             return {"persona_id": pid, "answer": PERSONA_ANSWERS.get(pid, "No additional details.")}
         if name == "mark_build_complete":
+            check_release(args["release"])
             self.build_complete_calls.append(args)
             return {"ok": True}
         if name == "report_change_live":

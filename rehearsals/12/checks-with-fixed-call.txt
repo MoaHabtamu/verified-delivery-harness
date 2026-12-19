@@ -1,0 +1,16 @@
+........F......F........                                                 [100%]
+=================================== FAILURES ===================================
+__________________________ test_r5_skip_before_cutoff __________________________
+test_holdout.py:290: in test_r5_skip_before_cutoff
+    assert [s for s in state.skips if s["subscription_id"] == "sub-t07" and s["week"] == "2026-W52"]
+E   assert []
+_______________________ test_r11_approval_decided_dedup ________________________
+test_holdout.py:382: in test_r11_approval_decided_dedup
+    assert len(refunds_for_order(state, "ORD-t14")) == 1
+E   AssertionError: assert 0 == 1
+E    +  where 0 = len([])
+E    +    where [] = refunds_for_order(<test_holdout.World object at 0x7e5a3fd5ae40>, 'ORD-t14')
+=========================== short test summary info ============================
+FAILED test_holdout.py::test_r5_skip_before_cutoff - assert []
+FAILED test_holdout.py::test_r11_approval_decided_dedup - AssertionError: ass...
+2 failed, 22 passed in 2.36s

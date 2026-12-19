@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -47,6 +49,10 @@ class IssueRecord:
     created_at: str
     closed_at: str | None = None
     commit_sha: str | None = None
+
+
+PUSH_CALL_S = 45.0  # one git call to the remote
+PUSH_LIMIT_S = 120.0  # all tries of one release, so a slow remote cannot use up the shift
 
 
 class RepoManager:
@@ -203,10 +209,6 @@ class RepoManager:
         for cache_dir in list(repo_dir.rglob("__pycache__")) + list(repo_dir.rglob(".pytest_cache")):
             if cache_dir.is_dir():
                 shutil.rmtree(cache_dir, ignore_errors=True)
-        self._git(repo_dir, "add", "-A")
-        status = self._git(repo_dir, "status", "--porcelain").stdout.strip()
-        if not status:
-            return self.head_sha(repo_dir)
         msg = (
             f"{stage}: {summary}\n\n"
             f"Issue: #{issue_id}\n"
@@ -215,8 +217,21 @@ class RepoManager:
             f"Product: {product_id}\n"
             f"Version: {version}\n"
         )
-        self._git(repo_dir, "commit", "-m", msg)
+        # A git command of a stage that the time limit cut off may still be running here: give it a moment.
+        for pause in (0.3, 1.0, 2.0, None):
+            added = self._git(repo_dir, "add", "-A", check=pause is None)
+            if added.returncode == 0:
+                if not self._git(repo_dir, "status", "--porcelain").stdout.strip():
+                    return self.head_sha(repo_dir)
+                if self._git(repo_dir, "commit", "-m", msg, check=pause is None).returncode == 0:
+                    break
+            time.sleep(pause or 0)
         return self.head_sha(repo_dir)
+
+    def file_at(self, repo_dir: Path, commit: str, name: str) -> str:
+        """A file as it was committed; empty if that commit, the file or the repository is not there."""
+        res = self._git(repo_dir, "show", f"{commit}:./{name}", check=False)
+        return res.stdout if res.returncode == 0 else ""
 
     def head_sha(self, repo_dir: Path) -> str:
         res = self._git(repo_dir, "rev-parse", "HEAD", check=False)
@@ -339,6 +354,57 @@ class RepoManager:
                 tar.extractall(path=dest_dir, filter="data")
         return dest_dir
 
+    EVIDENCE_BRANCH = "harness-evidence"
+
+    def push_evidence(self) -> str:
+        """Push a snapshot of the run's records to SIMHOURS_GIT_REMOTE on its own branch.
+
+        In the sandbox nothing else leaves the container, so without this the ledger, deliveries,
+        conversations, gate reports, RELEASES.md and RESULTS.md of that run would be lost. Each push is
+        the whole snapshot, so the branch is replaced. Returns the branch pushed, or "" if there is no remote.
+        """
+        remote_url = self.config.git_remote.strip()
+        if not remote_url:
+            return ""
+        cfg = self.config
+        sources = [cfg.ledger_dir, cfg.deliveries_dir, cfg.conversations_dir, cfg.gate_reports_dir,
+                   cfg.base_dir / "RELEASES.md", cfg.base_dir / "RESULTS.md"]
+        cfg.tmp_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="evidence-", dir=str(cfg.tmp_dir)) as tmp:
+            snap = Path(tmp)
+            for src in sources:
+                if src.is_dir():
+                    shutil.copytree(src, snap / src.name, dirs_exist_ok=True)
+                elif src.is_file():
+                    shutil.copy2(src, snap / src.name)
+            self._git(snap, "init", "-q")
+            self._git(snap, "add", "-A")
+            self._git(
+                snap, "-c", "user.name=delivery-harness", "-c", "user.email=harness@localhost",
+                "commit", "-q", "--allow-empty", "-m", "Harness run records (ledger, deliveries, conversations, gate reports)",
+            )
+            # A remote may refuse to have a branch replaced; a branch of its own then keeps this snapshot.
+            for branch in (self.EVIDENCE_BRANCH, f"{self.EVIDENCE_BRANCH}-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"):
+                pushed = self._git(snap, "push", "-f", remote_url, f"HEAD:refs/heads/{branch}", check=False)
+                if pushed.returncode == 0:
+                    return branch
+        raise RuntimeError(f"Evidence push failed: {redact_secrets_in_text(pushed.stderr.strip())}")
+
+    def push_checks(self) -> list[str]:
+        """Push each checks repository, history included, to `checks/<product_id>` on the same remote.
+
+        Called only at shutdown, when no build can still run, so no builder can meet the checks there.
+        """
+        remote_url = self.config.git_remote.strip()
+        pushed: list[str] = []
+        for repo in sorted(self.config.checks_dir.glob("*/.git")) if remote_url else []:
+            branch = f"checks/{repo.parent.name}"
+            res = self._git(repo.parent, "push", "-f", remote_url, f"HEAD:refs/heads/{branch}", check=False)
+            if res.returncode != 0:
+                raise RuntimeError(f"Checks push failed: {redact_secrets_in_text(res.stderr.strip())}")
+            pushed.append(branch)
+        return pushed
+
     def push_to_remote(self, repo_dir: Path, product_id: str, version: str, commit_sha: str) -> str:
         """Push product repo to SIMHOURS_GIT_REMOTE and verify commit_sha is present on the remote.
 
@@ -369,18 +435,25 @@ class RepoManager:
             self._last_pushed_ref: dict[str, str] = {}
 
         last_err = ""
+        stop_at = time.monotonic() + PUSH_LIMIT_S
+
+        def git(*args: str) -> subprocess.CompletedProcess[str]:
+            left = stop_at - time.monotonic()
+            if left <= 1.0:
+                raise subprocess.TimeoutExpired("git", PUSH_LIMIT_S)
+            return self._git(repo_dir, *args, check=False, timeout=min(PUSH_CALL_S, left))
+
         for push_attempt in range(3):
             if push_attempt > 0:
-                import time
+                if time.monotonic() > stop_at - 5.0:
+                    break
                 time.sleep(min(1.0 * (2 ** (push_attempt - 1)), 4.0))
             try:
-                push_main = self._git(repo_dir, "push", remote_url, "HEAD:refs/heads/main", check=False)
+                push_main = git("push", remote_url, "HEAD:refs/heads/main")
                 if push_main.returncode == 0:
                     self._last_pushed_ref[commit_sha] = "refs/heads/main"
                 else:
-                    push_branch = self._git(
-                        repo_dir, "push", remote_url, f"HEAD:refs/heads/{product_id}", check=False
-                    )
+                    push_branch = git("push", remote_url, f"HEAD:refs/heads/{product_id}")
                     if push_branch.returncode != 0:
                         last_err = (
                             f"Failed to push {product_id}@{version} ({commit_sha}) to {safe_url}: "
@@ -390,15 +463,17 @@ class RepoManager:
                         continue
                     self._last_pushed_ref[commit_sha] = f"refs/heads/{product_id}"
 
-                push_tag = self._git(repo_dir, "push", "-f", remote_url, f"refs/tags/{tag}", check=False)
+                push_tag = git("push", "-f", remote_url, f"refs/tags/{tag}")
                 if push_tag.returncode != 0:
                     last_err = (
                         f"Failed to push release tag '{tag}' to {safe_url}: {redact_secrets_in_text(push_tag.stderr.strip())}"
                     )
-                    continue
+                    if push_attempt == 0:
+                        continue
+                    logging.getLogger(__name__).warning("%s; the commit itself is what a release needs", last_err)
 
                 # Verify commit_sha actually landed on the remote!
-                ls_res = self._git(repo_dir, "ls-remote", remote_url, check=False)
+                ls_res = git("ls-remote", remote_url)
                 if ls_res.returncode != 0 or commit_sha not in ls_res.stdout:
                     last_err = (
                         f"Git remote {safe_url} verification failed: commit {commit_sha} not found in ls-remote output"

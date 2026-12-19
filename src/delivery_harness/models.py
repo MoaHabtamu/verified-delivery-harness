@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -22,15 +23,20 @@ class DescribeResponse(BaseModel):
     contract_version: Literal["1"] = "1"
     name: str
     version: str
-    repo_url: str
-    harnesses: list[str]
-    models: list[str]
+    repo_url: str | None = None
+    harnesses: list[str] = Field(default_factory=list)
+    models: list[str] = Field(default_factory=list)
 
 
 class WorldConfig(BaseModel):
     mcp_url: str
-    factory_token: str
-    app_token: str
+    factory_token: str = Field(repr=False)
+    app_token: str = Field(repr=False)
+    # Signs webhooks Sim Hours sends to the product (`release.webhook_url`).
+    webhook_secret: str | None = Field(default=None, repr=False)
+    # Where the product may send events back, and the secret that signs them.
+    inbound_url: str | None = None
+    inbound_secret: str | None = Field(default=None, repr=False)
     expires_at: str | int | float | None = None
 
     @field_validator("expires_at", mode="before")
@@ -55,8 +61,8 @@ class SubmitOrderRequest(BaseModel):
 
 class SubmitOrderResponse(BaseModel):
     accepted: bool
-    product_id: str
-    message: str
+    product_id: str | None = None
+    message: str = ""
 
 
 class ReleaseRecord(BaseModel):
@@ -80,7 +86,7 @@ class OrderStatusResponse(BaseModel):
     state: OrderState
     stage: str
     note: str = ""
-    release: ReleaseRecord | None = None
+    release: str | None = None  # the live version as a string, such as "v1"
 
 
 class DeliverRequest(BaseModel):
@@ -92,13 +98,60 @@ class DeliverRequest(BaseModel):
 
 
 DeliveryStatus = Literal["handled", "deferred", "rejected"]
+MAX_SUMMARY_CHARS = 2000
 
 
 class DeliverResponse(BaseModel):
     request_id: str
     status: DeliveryStatus
-    served_by_version: str
+    served_by_version: str | None = None  # optional in the contract
     summary: str
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _cap_summary(cls, v: Any) -> str:
+        return str(v or "")[:MAX_SUMMARY_CHARS]
+
+
+# What Sim Hours sends through `deliver` (Factory contract guide, "Deliveries and webhooks").
+CONTRACT_DELIVERY_SCHEMAS: dict[str, dict[str, Any]] = {
+    "ticket.created": {"ticket_id": "str", "order_id": "str, may be absent"},
+    "schedule.packing_report": {"job": "packing_report", "week": "YYYY-Www"},
+    "schedule.weekly_report": {"job": "weekly_report"},
+    "schedule.daily_summary": {"job": "daily_summary"},
+}
+# From the guide's "Tools the world exposes"; told to both the builder and the examiner, so they agree with the service.
+TICKET_SHAPE = (
+    "`helpdesk_get_ticket` returns {ticket_id, ticket: {...}, text, replies, merged_into}: the customer's message is the "
+    "top-level `text`, and `ticket.text` is usually empty. Follow `mold.sample_tool_outputs` where it shows the record"
+)
+
+DELIVERY_STATUSES = (
+    "`handled`: the work is done (a refusal or a question to the customer included). `deferred`: accepted and still waiting, "
+    "for example a ticket whose refund waits for an approval. `rejected`: the delivery itself is not valid"
+)
+
+# Events Sim Hours sends to the product as webhooks (never through `deliver`). The front door verifies and
+# forwards them to the live version as a delivery of that kind. `event_id` is added by the front door and is
+# the same for every copy of one event; money amounts use the unit the product sent to the services.
+CONTRACT_EVENT_SCHEMAS: dict[str, dict[str, str]] = {
+    "approval.decided": {
+        "event_id": "str (stable per approval_id; deduplicate on it)",
+        "approval_id": "str",
+        "subject": "str",
+        "amount": "number (same unit as the approval request)",
+        "decision": "'approved' | 'rejected'",
+        "approved": "bool (decision == 'approved')",
+        "by": "str",
+    },
+    "refund.settled": {
+        "event_id": "str (stable per refund_id and status; deduplicate on it)",
+        "refund_id": "str",
+        "order_id": "str",
+        "amount": "number",
+        "status": "str",
+    },
+}
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +256,8 @@ class ProductMold(BaseModel):
         if isinstance(v, bool):
             return None
         if isinstance(v, (int, float)):
-            return float(v)
+            fval = float(v)
+            return fval if math.isfinite(fval) else None
         matches = re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", str(v))
         if not matches:
             return None
@@ -214,7 +268,8 @@ class ProductMold(BaseModel):
         # Reject ambiguous ranges like "between $150 and $250" instead of silently picking one!
         if len(distinct_vals) != 1:
             return None
-        return next(iter(distinct_vals))
+        out = next(iter(distinct_vals))
+        return out if math.isfinite(out) else None
 
 
 # ---------------------------------------------------------------------------
@@ -295,3 +350,6 @@ class GateReport(BaseModel):
     unapplied_mutants: int = 0
     mutation_kill_rate: float | None = None
     failure_summary: list[str] = Field(default_factory=list)
+    # "separate accounts" when built code ran under its own user, which cannot read the checks; else "same account".
+    isolation: str = ""
+    practice_check: str = ""

@@ -1,6 +1,6 @@
 # Verified Delivery Harness
 
-An automated delivery harness implementing **Sim Hours Factory contract v1**: it accepts client orders over an authenticated MCP Streamable-HTTP front door, interviews client personas to synthesize a traceable **mold**, builds a deterministic+bounded-LLM app inside a jailed product repository, gates releases using a process-isolated holdout harness + verified rule coverage + `pass^3` repeats + mechanical Python AST mutation testing, deploys exact `git archive` commit snapshots with non-blocking blue-green switching, and logs every stage run and delivery.
+An automated delivery harness implementing **Sim Hours Factory contract v1**: it accepts client orders over a signed MCP Streamable-HTTP front door or the Sim Hours relay, interviews client personas to synthesize a traceable **mold**, builds a deterministic+bounded-LLM app inside a jailed product repository, gates releases using a process-isolated holdout harness + verified rule coverage + `pass^3` repeats + mechanical Python AST mutation testing, deploys exact `git archive` commit snapshots with non-blocking blue-green switching, and logs every stage run and delivery.
 
 ## Quick Start
 
@@ -8,17 +8,41 @@ An automated delivery harness implementing **Sim Hours Factory contract v1**: it
 uv venv
 uv pip install -e ".[dev]"
 
-# Set Sim Hours registration secret and model credentials
-export SIMHOURS_REGISTRATION_SECRET="your-secret-from-simhours"
 export OPENAI_API_KEY="sk-..."        # and/or ANTHROPIC_API_KEY / SIMHOURS_MODEL_API_KEY
 export HARNESS_REPO_URL="https://github.com/<you>/<repo>"
-export PORT=8080
-
-# Start the Factory contract v1 front door
-.venv/bin/delivery-harness serve --port "$PORT"
 ```
 
-Expose `http://127.0.0.1:$PORT/mcp` over HTTPS (e.g., via Cloudflare Tunnel, ngrok, or a reverse proxy) and register the URL in Sim Hours under **My agents -> Harness (Factory contract v1)**.
+Sim Hours sends no `model_gateway` in Week 2, so model calls use your own keys. Register the harness under **My agents → Endpoints** with the contract `factory` and one of two transports.
+
+**Relay** (no public address; the harness connects out):
+
+```bash
+export SIMHOURS_RELAY_URL="https://<sim-hours-host>"   # optional; /api/mcp/relay is added if missing
+export SIMHOURS_RELAY_KEY="swrelay.v1..."
+.venv/bin/delivery-harness relay
+```
+
+**HTTPS** (Sim Hours calls you):
+
+```bash
+export SIMHOURS_SIGNING_SECRET="whsec_..."            # or SIMHOURS_REGISTRATION_SECRET
+export HARNESS_PUBLIC_URL="https://<your-host>"        # used for webhook_url; port 443 or 8443
+.venv/bin/delivery-harness serve --port 8080
+```
+
+Set `HARNESS_DELIVERY_TIMEOUT` (seconds, default 50) below the scenario's delivery deadline if it is shorter than 60 s; over the relay each delivery's own deadline is used as well.
+
+Set `HARNESS_REVIEW_BEFORE_LIVE=1` to make the first release wait for a go-ahead file (its path is in `order_status.note`) before the shift starts. Read the rest of that note first: it gives the gate's result, and says `DEGRADED SAFE FALLBACK` if the build failed and only an app that moves no money is waiting.
+
+Expose port 8080 at that address (Cloudflare Tunnel, ngrok or a reverse proxy) and register `https://<your-host>/mcp`. Without `HARNESS_PUBLIC_URL`, the harness uses the host of the last verified call, if the proxy sets `X-Forwarded-Proto: https`.
+
+Before a run that counts, run the health check and the contract check on the endpoint's page in Sim Hours, with `serve` running. The contract check calls every tool, signed as in a run, and shows a pass or a failure for each rule. Both count towards a daily limit.
+
+| Path | Use | Authentication |
+| :--- | :--- | :--- |
+| `POST /mcp` | `describe`, `submit_order`, `order_status`, `deliver` | Standard Webhooks, `SIMHOURS_REGISTRATION_SECRET` |
+| `POST /webhooks/{product_id}` | `approval.decided`, `refund.settled` and other events for a product | Standard Webhooks, the order's `world.webhook_secret` |
+| `GET /health`, `/healthz`, `/health/{product_id}` | Liveness of the harness, or of a product's live version | none |
 
 ## Running the Sandbox Container (`linux/amd64`)
 
@@ -38,6 +62,33 @@ docker run --rm -p 8080:8080 \
   verified-delivery-harness:latest
 ```
 
+To run the relay transport in the container, which graded runs of model-built products should do so that built code cannot read the checks (CLAIMS gap 7):
+
+```bash
+docker run --rm --env-file ../harness.env -v "$PWD/simhours-evidence:/simhours-work" -e SIMHOURS_WORKDIR=/simhours-work \
+  verified-delivery-harness:latest delivery-harness relay
+```
+
+Keep `SIMHOURS_RELAY_KEY`, the model key and the `HARNESS_*` settings in `harness.env`, outside the repository, one `NAME=value` a line with no `export` and no quotes: docker would take the quotes as part of the value. Add `SIMHOURS_GIT_REMOTE` with a new, empty repository for that client: without it the product's commits exist only in the mounted folder.
+
+The container writes as root, so take the records over once the run has ended and add them to the ones here:
+
+```bash
+sudo chown -R "$USER" simhours-evidence
+for f in stages releases issues routing_changes relay_traffic; do
+  [ -f simhours-evidence/ledger/$f.jsonl ] && cat simhours-evidence/ledger/$f.jsonl >> ledger/$f.jsonl
+done
+cp simhours-evidence/ledger/factory_calls-*.jsonl ledger/
+cp -r simhours-evidence/{deliveries,conversations,gate_reports} .
+delivery-harness report   # writes RELEASES.md and RESULTS.md again from the records
+```
+
+The client's product repository is in `simhours-evidence/products/` and its checks repository in `simhours-evidence/checks/`. Publish both: every commit in `RELEASES.md` has to be found in a product repository a reader can open.
+
+In the sandbox (any `SIMHOURS_MODEL_*` or `SIMHOURS_WORKDIR` set) with no signing secret, the front door accepts unsigned calls and says so in the log. The run's records are force-pushed to `SIMHOURS_GIT_REMOTE` on the branch `harness-evidence` after each release and at shutdown. Without a public https address, approvals are polled with `teamchat_get_approval` (CLAIMS gap 10).
+
+Outside the container, or in one started with `--user` or `--cap-drop ALL`, the harness warns at start-up that built code shares its account, and the gate reports say `same account`.
+
 ## Registered Harnesses and Models
 
 Configured in `src/delivery_harness/config.py` (overridable via `HARNESS_*` env vars):
@@ -49,8 +100,43 @@ Configured in `src/delivery_harness/config.py` (overridable via `HARNESS_*` env 
 | `implement` | `builtin-coder` | Anthropic `claude-sonnet-4-6` (or OpenAI `gpt-4o`) | Jailed per-file code generation (`rules.py`, `extractor.py`, `app.py`, `test_unit.py`) |
 | `examine` | `isolated-examiner` | Independent second provider (`gpt-4o` vs `claude-sonnet-4-6`) | Process-isolated black-box holdout tests and honest `coverage_map.json` from `mold.yaml` only |
 | `evaluate` | `deterministic-gate` | `deterministic:pytest+ast-mutation` | Runs holdout suite on exact `git archive` snapshot, `pass^3` repeats, and AST mutation tests |
+| `practice` | `practice-copy-check` | The app's own `runtime_extract` model | Runs a new product that passed the gate against the client's practice services |
 | `deploy` | `blue-green-deployer` | `deterministic:uvicorn-blue-green` | Immutable snapshot deployment, health gate, atomic switchover, graceful drain, rollback |
 | `runtime_extract` | `app-extractor` | `gpt-4o-mini` (or `claude-haiku-4-5`) | Low-cost, tool-less structured fact extraction for customer text only |
+
+### OpenRouter
+
+It speaks the OpenAI format, so it needs only the OpenAI variables. Name every model, because the defaults carry no provider prefix:
+
+```bash
+export OPENAI_BASE_URL="https://openrouter.ai/api/v1" OPENAI_API_KEY="sk-or-..."
+export HARNESS_BUILDER_PROVIDER=openai HARNESS_EXAMINER_PROVIDER=openai
+export HARNESS_OPENAI_MODEL="openai/gpt-6.2-sol" HARNESS_OPENAI_FAST_MODEL="openai/gpt-6.2-sol"
+export HARNESS_BUILDER_MODEL="openai/gpt-6.2-sol" HARNESS_EXTRACTOR_MODEL="openai/gpt-6.2-sol"
+export HARNESS_EXAMINER_MODEL="anthropic/claude-opus-5.5"
+```
+
+The live app gives each model call 6 s, then reads the ticket with its own patterns. Before a run that counts, time about ten extraction calls
+with the model in `HARNESS_EXTRACTOR_MODEL`; this one has not been timed. If several come near 6 s, choose a faster model.
+
+This cheaper set is for trying the harness out, not for a run that counts: rehearsals 9 and 10 in `REHEARSALS.md` used it and were stopped
+without a release. The only set that has released a product is rehearsal 5's, with `z-ai/glm-5.3-flash` as the builder, and that product passed
+11 of 18 shift checks. `:floor` asks OpenRouter for the cheapest host:
+
+```bash
+export HARNESS_BUILDER_MODEL="z-ai/glm-5.3:free" HARNESS_OPENAI_MODEL="z-ai/glm-5.3-flash:floor"
+export HARNESS_EXAMINER_MODEL="deepseek/deepseek-v4.1-flash-1214:floor"
+export HARNESS_EXTRACTOR_MODEL="z-ai/glm-5.3-flash:floor" HARNESS_OPENAI_FAST_MODEL="z-ai/glm-5.3-flash:floor"
+export HARNESS_REASONING_EFFORT="low,deepseek=none"
+```
+
+`HARNESS_REASONING_EFFORT` is sent as `reasoning.effort`: one word for every model, or `name=effort` for those that differ. GLM
+refuses `none`; DeepSeek with `low` spent its whole answer on hidden reasoning. Leave it unset for gateways that do not know the field.
+A call that stays rate limited makes its last try with `HARNESS_OPENAI_MODEL`, so free models need a paid one there.
+
+With no credit for DeepSeek, `HARNESS_EXAMINER_MODEL="z-ai/glm-5.3:free"` costs nothing (rehearsals 11 and 12), but rate limits stopped the repairs and
+rehearsal 12 ended in the safe fallback. The same model then writes
+the product and its checks, so they can share a misreading (CLAIMS.md gap 12).
 
 ## Running Tests
 
@@ -58,7 +144,9 @@ Configured in `src/delivery_harness/config.py` (overridable via `HARNESS_*` env 
 .venv/bin/pytest -v
 ```
 
+`tests/rehearse_unseen_client.py` builds an invented client with a real model and runs a small shift and a change order against a mock world. It costs money, so pytest does not collect it; `REHEARSALS.md` records each time it was run.
+
 ## Attribution & Reused Work
 
-- **Own work:** All code under `src/delivery_harness/` and `tests/` was written specifically for this harness (front-door HMAC auth middleware, world MCP client, discovery/mold synthesizer, jailed builder, process-isolated holdout harness & examiner, AST mutation release gate, blue-green deployer, shared SQLite commit-after-act runtime with approval guard, and local Sim Hours simulator).
+- **Own work:** All code under `src/delivery_harness/` and `tests/` was written specifically for this harness (Standard Webhooks signing and verification, relay client, world MCP client, discovery/mold synthesizer, jailed builder, process-isolated holdout harness & examiner, AST mutation release gate, blue-green deployer, shared SQLite commit-after-act runtime with approval guard, and local Sim Hours simulator).
 - **Open-source libraries:** `fastapi`, `starlette`, `uvicorn`, `mcp` (`>=2.3,<3`, official Model Context Protocol Python SDK), `httpx`, `pydantic`, `pyyaml`, `pytest`.

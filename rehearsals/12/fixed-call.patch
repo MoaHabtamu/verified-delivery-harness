@@ -1,0 +1,13 @@
+diff --git a/app.py b/app.py
+index 5cfcd49..8fd1b84 100644
+--- a/app.py
++++ b/app.py
+@@ -112,7 +112,7 @@ async def _handle_ticket(req, world, store, extractor):
+         return ("handled", f"Ticket {ticket_id} opened under {opened.get('version')}; not re-evaluated")
+ 
+     text = rec.get("text") or ""
+-    facts = await extractor.extract(text)
++    facts = await __import__("extractor").Extractor(extractor).extract(text)
+     issue = facts.get("issue", "ambiguous")
+ 
+     # R6: safety/legal always escalates, regardless of policy version.

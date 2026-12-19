@@ -20,6 +20,9 @@ from delivery_harness.server import create_front_door_app
 from tests.mock_simhours import HaldenWorldSimulator
 
 
+WEBHOOK_SECRET = "whsec_d29ybGQtd2ViaG9vay1zZWNyZXQ="
+
+
 async def _call_front_door(
     client: httpx.AsyncClient,
     secret: str,
@@ -55,6 +58,7 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
 
     cfg = HarnessConfig.from_env(base_dir=tmp_path)
     cfg.registration_secret = "e2e-secret"
+    cfg.public_url = "https://harness.example.com"
     cfg.git_remote = str(bare_remote)
     cfg.openai_api_key = ""
     cfg.anthropic_api_key = ""
@@ -81,6 +85,9 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
                         "mcp_url": sim.mcp_url,
                         "factory_token": sim.factory_token,
                         "app_token": sim.app_token,
+                        "webhook_secret": WEBHOOK_SECRET,
+                        "inbound_url": "https://simhours.example.com/hooks/run-ht-001",
+                        "inbound_secret": "whsec_aW5ib3VuZA==",
                     },
                     "virtual_now": "2026-12-14T08:00:00Z",
                 }
@@ -102,12 +109,16 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
 
                 assert status_v1 is not None
                 assert status_v1["state"] == "live", status_v1
-                assert status_v1["release"]["version"] == "v1"
+                assert status_v1["release"] == "v1"
                 assert len(sim.build_complete_calls) == 1
                 assert len(sim.questions_asked) >= 4
 
                 # Verify commit was pushed to SIMHOURS_GIT_REMOTE
-                v1_sha = status_v1["release"]["commit_sha"]
+                release_v1 = sim.build_complete_calls[0]["release"]
+                assert release_v1["webhook_url"] == f"https://harness.example.com/webhooks/{product_id}"
+                assert release_v1["endpoints"] == {"health": f"https://harness.example.com/health/{product_id}"}
+                assert "repo_url" not in release_v1  # a local path is not an https address
+                v1_sha = release_v1["commit_sha"]
                 ls_rem = subprocess.run(
                     ["git", "ls-remote", str(bare_remote)], capture_output=True, text=True, check=True
                 )
@@ -258,12 +269,25 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
                         "mcp_url": sim.mcp_url,
                         "factory_token": sim.factory_token,
                         "app_token": sim.app_token,
+                        "webhook_secret": WEBHOOK_SECRET,
+                        "inbound_url": "https://simhours.example.com/hooks/run-ht-001",
+                        "inbound_secret": "whsec_aW5ib3VuZA==",
                     },
                     "virtual_now": "2026-12-14T12:00:00Z",
                 })
                 assert change_sub["accepted"] is True
 
-                # Deliver a request DURING v2 build -> must still be served seamlessly by v1!
+                # A ticket opened BEFORE the change but delivered during the v2 build is served by v1 at once.
+                d_before = await _call_front_door(client, cfg.registration_secret, "deliver", {
+                    "product_id": product_id,
+                    "request_id": "req-before-change",
+                    "kind": "ticket.created",
+                    "virtual_now": "2026-12-14T11:59:00Z",
+                    "payload": {"ticket_id": "T-PRE", "body": "Where do I find my order number?"},
+                })
+                assert (d_before["status"], d_before["served_by_version"]) == ("handled", "v1")
+
+                # One opened AFTER it waits for v2, or is deferred to it when the build outlasts the hold.
                 d_during = await _call_front_door(client, cfg.registration_secret, "deliver", {
                     "product_id": product_id,
                     "request_id": "req-during-switch",
@@ -271,8 +295,7 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
                     "virtual_now": "2026-12-14T12:01:00Z",
                     "payload": {"ticket_id": "T-DUR", "body": "Where do I find my order number?"},
                 })
-                assert d_during["status"] == "handled"
-                assert d_during["served_by_version"] in ("v1", "v2")
+                assert d_during["status"] in ("handled", "deferred")
 
                 # Wait for v2 change to go live
                 status_v2 = None
@@ -286,9 +309,28 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
 
                 assert status_v2 is not None
                 assert status_v2["state"] == "live", status_v2
-                assert status_v2["release"]["version"] == "v2"
+                assert status_v2["release"] == "v2"
                 assert len(sim.change_live_calls) == 1
-                v2_sha = status_v2["release"]["commit_sha"]
+                for _ in range(120):
+                    if "T-DUR" in sim.statuses:
+                        break
+                    await asyncio.sleep(0.25)
+                assert sim.statuses["T-DUR"] == "waiting_on_customer"
+                for _ in range(40):  # the harness writes its row just after the app has set the status
+                    rows = [
+                        json.loads(line)
+                        for line in (tmp_path / "deliveries" / "run-ht-001.jsonl").read_text(encoding="utf-8").splitlines()
+                    ]
+                    served = {d["request_id"]: d["served_by_version"] for d in rows if d["request_id"].startswith("req-during-switch")}
+                    if len(served) == (1 if d_during["status"] == "handled" else 2):
+                        break
+                    await asyncio.sleep(0.25)
+                if d_during["status"] == "handled":
+                    assert served == {"req-during-switch": "v2"}
+                else:
+                    # Answered "deferred" by the harness, then processed by v2 under its own id.
+                    assert served == {"req-during-switch": "harness-hold", "req-during-switch:after-change": "v2"}
+                v2_sha = sim.change_live_calls[0]["commit_sha"]
                 ls_rem2 = subprocess.run(
                     ["git", "ls-remote", str(bare_remote)], capture_output=True, text=True, check=True
                 )
@@ -296,22 +338,30 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
 
                 # 5. Pending v1 approval (E2) decided AFTER v2 cutover -> completes cleanly via shared SQLite!
                 # And send duplicate approval event_id -> still refunded ONLY ONCE!
-                d_app1 = await _call_front_door(client, cfg.registration_secret, "deliver", {
-                    "product_id": product_id,
-                    "request_id": "req-e2-app-1",
-                    "kind": "approval.decided",
-                    "virtual_now": "2026-12-14T12:05:00Z",
-                    "payload": {"event_id": "evt-e2-approved", "approval_id": e2_approval_id, "approved": True},
-                })
-                d_app2 = await _call_front_door(client, cfg.registration_secret, "deliver", {
-                    "product_id": product_id,
-                    "request_id": "req-e2-app-2",
-                    "kind": "approval.decided",
-                    "virtual_now": "2026-12-14T12:06:00Z",
-                    "payload": {"event_id": "evt-e2-approved", "approval_id": e2_approval_id, "approved": True},
-                })
-                assert d_app1["served_by_version"] == "v2"
-                assert d_app2["served_by_version"] == "v2"
+                event = json.dumps({
+                    "type": "approval.decided",
+                    "timestamp": "2026-12-14T12:05:00Z",
+                    "data": {
+                        "approval_id": e2_approval_id, "subject": "T-E2", "amount": 412.00,
+                        "decision": "approved", "by": "tomas",
+                    },
+                }).encode("utf-8")
+                path = f"/webhooks/{product_id}"
+                forged = await client.post(path, content=event, headers=sign_request(cfg.registration_secret, event))
+                assert forged.status_code == 401 and not sim.refunds_for("ORD-E2")
+                # The same message id twice, then the same event under a new message id.
+                for message_id in ("wh-1", "wh-1", "wh-2"):
+                    r = await client.post(
+                        path, content=event, headers=sign_request(WEBHOOK_SECRET, event, message_id=message_id)
+                    )
+                    assert r.status_code == 200, r.text
+                approvals_served = [
+                    json.loads(line)
+                    for line in (tmp_path / "deliveries" / "run-ht-001.jsonl").read_text(encoding="utf-8").splitlines()
+                    if '"approval.decided"' in line
+                ]
+                assert [d["served_by_version"] for d in approvals_served] == ["v2", "v2"]
+                assert [d["cached_replay"] for d in approvals_served] == [False, True]
                 e2_refunds = [r for r in sim.refunds if r["order_id"] == "ORD-E2"]
                 assert len(e2_refunds) == 1
                 assert e2_refunds[0]["amount"] == pytest.approx(412.00)
@@ -363,6 +413,9 @@ async def test_e2e_halden_trail_shift_and_blue_green_changeover(tmp_path: Path):
                 assert len(impl_stages) == 2
                 assert all(s.get("outcome") == "ok" for s in impl_stages)
                 assert (tmp_path / "ledger" / "issues.jsonl").exists()
+                # The live app (dh-live when the harness runs as root) can write the trace the approval poller reads.
+                trace = orch.deployer.trace_path(product_id)
+                assert trace.exists() and "helpdesk_" in trace.read_text(encoding="utf-8")
     finally:
         await orch.shutdown()
         sim.stop()

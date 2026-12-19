@@ -385,7 +385,7 @@ async def test_post_commit_and_post_push_change_rollback_preserves_failed_branch
                         break
                     await asyncio.sleep(0.25)
                 assert st1["state"] == "live", st1
-                v1_sha = st1["release"]["commit_sha"]
+                v1_sha = sim.build_complete_calls[0]["release"]["commit_sha"]
 
                 # Fail `report_change_live` AFTER v2 commits, passes gate, and pushes to remote!
                 orig_dispatch = sim._dispatch_tool
@@ -442,16 +442,18 @@ async def test_post_commit_and_post_push_change_rollback_preserves_failed_branch
                 assert f"refs/tags/{pid}-v2" not in ls_rem.stdout
                 assert f"refs/heads/{pid}" not in ls_rem.stdout
 
-                # 4. Live traffic rolled back cleanly to v1!
-                d = await call_fd(client, "deliver", {
-                    "product_id": pid,
-                    "request_id": "req-after-rb",
-                    "kind": "ticket.created",
-                    "virtual_now": "2026-12-14T12:10:00Z",
-                    "payload": {"ticket_id": "T-RB", "order_id": "ORD-E1", "body": "Rain jacket tags on, too big, refund"},
-                })
-                assert d["served_by_version"] == "v1"
-                assert d["status"] == "handled"
+                # 4. Live traffic rolled back cleanly to v1, held to the lower approval limit ($150) the failed change asked for!
+                sim.orders["ORD-E1-POST"]["lines"][0]["price_paid"] = 100.0
+                for rid, oid, status in (("req-over", "ORD-E1", "deferred"), ("req-under", "ORD-E1-POST", "handled")):
+                    d = await call_fd(client, "deliver", {
+                        "product_id": pid,
+                        "request_id": rid,
+                        "kind": "ticket.created",
+                        "virtual_now": "2026-12-14T12:10:00Z",
+                        "payload": {"ticket_id": f"T-{rid}", "order_id": oid, "body": "Rain jacket tags on, too big, refund"},
+                    })
+                    assert (d["served_by_version"], d["status"]) == ("v1", status), d
+                    assert ("approval limit $150.00" in d["summary"]) is (status == "deferred"), d
     finally:
         await orch.shutdown()
         sim.stop()

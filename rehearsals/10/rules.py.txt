@@ -1,0 +1,154 @@
+"""Pure deterministic rules for Bramble Box Care. No I/O, no LLM, no wall clock."""
+import hashlib
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+
+POLICY_CONFIG = {
+    "missing_ingredient_credit_cents": 600,
+    "late_box_credit_cents": 1000,
+    "approval_threshold_cents": 6000,   # refunds ABOVE this need approval; exactly 6000 does not
+    "approval_channel": "refunds",
+    "packing_channel": "office-orders",
+    "reply_signature": "Bramble Box Care",
+}
+
+# Actions
+MISSING_INGREDIENT = "MISSING_INGREDIENT"
+LATE_BOX = "LATE_BOX"
+SPOILED_WARM = "SPOILED_WARM"
+SKIP_REQUEST = "SKIP_REQUEST"
+ESCALATE = "ESCALATE"
+AMBIGUOUS = "AMBIGUOUS"
+
+
+def to_cents(value) -> int:
+    """Convert an amount to integer cents, HALF_UP to 2dp.
+
+    Integer inputs are already US cents (tool amounts are cent ints).
+    Non-integer inputs (e.g. "60.00", 60.5) are dollar amounts.
+    """
+    if isinstance(value, int):
+        return value
+    d = Decimal(str(value))
+    return int((d * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def format_usd(cents: int) -> str:
+    return f"${(Decimal(cents) / 100).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}"
+
+
+def escalate(facts: dict) -> bool:
+    """Safety escalation from extractor output only (category or safety_flag)."""
+    if facts.get("safety_flag"):
+        return True
+    cat = str(facts.get("category", "")).lower()
+    if cat in ("allergy", "illness", "injury", "legal", "safety"):
+        return True
+    return False
+
+
+def classify(facts: dict) -> str:
+    """Map validated extractor facts to an action. Free text is data only.
+
+    Never guesses: an unknown category is AMBIGUOUS; a skip without a week
+    is AMBIGUOUS. The order/subscription is resolved at orchestration time
+    from the ticket's order_id, not guessed here.
+    """
+    if escalate(facts):
+        return ESCALATE
+    cat = str(facts.get("category", "")).lower()
+    mapping = {
+        "missing_ingredient": MISSING_INGREDIENT,
+        "missing_ingredients": MISSING_INGREDIENT,
+        "late_box": LATE_BOX,
+        "late": LATE_BOX,
+        "spoiled_warm": SPOILED_WARM,
+        "spoiled": SPOILED_WARM,
+        "warm": SPOILED_WARM,
+        "skip_request": SKIP_REQUEST,
+        "skip": SKIP_REQUEST,
+    }
+    action = mapping.get(cat)
+    if action is None:
+        return AMBIGUOUS
+    if action == SKIP_REQUEST and not facts.get("week"):
+        # A skip is only actionable when we know which week; the subscription
+        # is resolved from the ticket's order downstream, not guessed here.
+        return AMBIGUOUS
+    return action
+
+
+def credit_amount_cents(action: str) -> int:
+    if action == MISSING_INGREDIENT:
+        return POLICY_CONFIG["missing_ingredient_credit_cents"]  # one per order regardless of count
+    if action == LATE_BOX:
+        return POLICY_CONFIG["late_box_credit_cents"]
+    return 0
+
+
+def needs_approval(refund_cents: int) -> bool:
+    """Refunds strictly above $60 need approval; exactly $60 does not."""
+    return refund_cents > POLICY_CONFIG["approval_threshold_cents"]
+
+
+def _parse_ts(ts: str) -> datetime:
+    ts = str(ts).strip()
+    if ts.endswith("Z"):
+        ts = ts[:-1] + "+00:00"
+    dt = datetime.fromisoformat(ts)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def skip_allowed(cutoffs, week: str, virtual_now: str) -> bool:
+    """True iff virtual_now is at or before the week's cutoff timestamp.
+
+    `cutoffs` may be a list of {"week", "cutoff_at"} entries (tool output)
+    or a dict keyed by week. Unknown weeks are not skippable.
+    """
+    now = _parse_ts(virtual_now)
+    if isinstance(cutoffs, dict):
+        entries = [{"week": w, "cutoff_at": c} for w, c in cutoffs.items()]
+    else:
+        entries = cutoffs or []
+    for entry in entries:
+        if entry.get("week") == week:
+            return now <= _parse_ts(entry["cutoff_at"])
+    return False
+
+
+def active_count(subscriptions: list) -> int:
+    return sum(1 for s in (subscriptions or []) if s.get("status") == "active")
+
+
+def idempotency_key(*parts) -> str:
+    raw = ":".join(str(p) for p in parts)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def reply_text(action: str, amount_cents: int = 0) -> str:
+    sig = POLICY_CONFIG["reply_signature"]
+    if action == MISSING_INGREDIENT:
+        return f"We're sorry an ingredient was missing. We've added {format_usd(amount_cents)} in store credit to your account. {sig}"
+    if action == LATE_BOX:
+        return f"We're sorry your box arrived late. We've added {format_usd(amount_cents)} in store credit to your account. {sig}"
+    if action == SPOILED_WARM:
+        return f"We're sorry your box arrived spoiled or warm. We've refunded {format_usd(amount_cents)} to your original payment. {sig}"
+    if action == SKIP_REQUEST:
+        return f"Your box for that week has been skipped. {sig}"
+    if action == "SKIP_TOO_LATE":
+        return f"It's too late to skip that week — the box is already being packed. {sig}"
+    if action == ESCALATE:
+        return f"We're sorry — this needs extra care, and a person will write back to you shortly. {sig}"
+    if action == AMBIGUOUS:
+        return (f"Thanks for reaching out. Could you tell us a bit more about what went wrong "
+                f"and which order or week this is about? {sig}")
+    if action == "REFUND_SETTLED":
+        return f"Your refund of {format_usd(amount_cents)} has been completed. {sig}"
+    if action == "REFUND_PENDING":
+        return (f"We're sorry your box arrived spoiled or warm. Your refund of {format_usd(amount_cents)} "
+                f"needs a quick approval, and we'll process it as soon as it's confirmed. {sig}")
+    if action == "REFUND_REJECTED":
+        return f"Your refund request needs a bit more review, and a person will follow up with you. {sig}"
+    return f"Thanks for reaching out. {sig}"

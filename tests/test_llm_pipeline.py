@@ -472,8 +472,10 @@ async def test_live_llm_pipeline_non_halden_domain(tmp_path: Path, monkeypatch):
                     await asyncio.sleep(0.25)
 
                 assert st is not None and st["state"] == "live", st
-                assert "DEGRADED" not in st["release"]["notes"], st["release"]
+                assert st["release"] == "v1"
+                assert "DEGRADED" not in json.dumps(world_srv.build_complete), world_srv.build_complete
                 assert len(world_srv.build_complete) == 1
+                assert "DEGRADED" not in world_srv.build_complete[0]["release"]["notes"], world_srv.build_complete
                 # Verify real LLM calls happened, auto-failed-over from gpt-4o -> sandbox-llm-v1,
                 # AND ledger/stages.jsonl logged the ACTUAL executed model (`sandbox-llm-v1`), not `gpt-4o`!
                 assert any(c["model"] == "sandbox-llm-v1" for c in llm_srv.calls)

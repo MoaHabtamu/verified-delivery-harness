@@ -1,0 +1,9 @@
+........F...............                                                 [100%]
+=================================== FAILURES ===================================
+__________________________ test_r5_skip_before_cutoff __________________________
+test_holdout.py:290: in test_r5_skip_before_cutoff
+    assert [s for s in state.skips if s["subscription_id"] == "sub-t07" and s["week"] == "2026-W52"]
+E   assert []
+=========================== short test summary info ============================
+FAILED test_holdout.py::test_r5_skip_before_cutoff - assert []
+1 failed, 23 passed in 2.11s

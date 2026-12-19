@@ -6,3 +6,5 @@ workspace/
 tests/
 *.sqlite*
 .git/
+*.env
+simhours-evidence/

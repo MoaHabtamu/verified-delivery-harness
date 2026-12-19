@@ -256,7 +256,8 @@ async def test_nonblocking_changeover_and_approval_retry_after_failure(tmp_path:
                             "product_id": pid,
                             "request_id": f"req-burst-{i}",
                             "kind": "ticket.created",
-                            "virtual_now": "2026-12-14T12:01:00Z",
+                            # Opened before the change, so the live version answers at once
+                            "virtual_now": "2026-12-14T11:59:00Z",
                             "payload": {"ticket_id": f"T-B-{i}", "body": "Forgot my order id"},
                         })
                         lat = time.monotonic() - t_del
@@ -309,8 +310,8 @@ def test_r6_cap_and_holiday_bonus_and_url_redaction():
             "lines": [{"line_id": "L1", "name": "Boots", "price_paid": 100.0, "final_sale": False, "already_refunded": 80.0}],
         }
         dec1 = ns1["evaluate_return"](facts={"unused": True}, order=order, virtual_now="2026-12-14")
-        # Under v1: remaining paid is $20.00 -> R6 strictly caps at $20.00
-        assert float(dec1.amount) == pytest.approx(20.00)
+        # Under v1: $20.00 is left on the line (R6), less the $8 label fee (R5)
+        assert float(dec1.amount) == pytest.approx(12.00)
         assert "R6" in dec1.rules_cited
 
         mold_v2 = ProductMold(
@@ -322,8 +323,8 @@ def test_r6_cap_and_holiday_bonus_and_url_redaction():
         ns2: dict = {}
         exec(files_v2["rules.py"], ns2)
         dec2 = ns2["evaluate_return"](facts={"unused": True}, order=order, virtual_now="2026-12-14")
-        # Under v2 holiday policy: R6 caps base at $20.00, then +10% holiday bonus = $22.00
-        assert float(dec2.amount) == pytest.approx(22.00)
+        # Under v2 holiday policy: $12.00 after the fee, then +10% holiday bonus = $13.20
+        assert float(dec2.amount) == pytest.approx(13.20)
         assert "R6" in dec2.rules_cited
 
     # Git remote URL credential redaction

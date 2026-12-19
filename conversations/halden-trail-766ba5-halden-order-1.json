@@ -1,0 +1,372 @@
+{
+  "product_id": "halden-trail-766ba5",
+  "version": "v1",
+  "order_id": "halden-order-1",
+  "run_id": "01a28000-bc76-7294-9758-49b255b10de6",
+  "client_name": "Halden Trail",
+  "order_kind": "new_product",
+  "request_text": "We sell outdoor gear online and get about 400 return and refund requests a week. We want software that reads each request, checks the order, applies our returns policy, refunds or offers credit or an exchange, asks the customer when something is missing, and passes the odd ones to my team. Any refund over our approval limit needs one of us to approve it in our team chat first. Every decision should say which part of the policy it rests on. We measure success by how many routine tickets close without my team touching them, with zero refunds that break the policy.",
+  "personas": [
+    {
+      "id": "rosa",
+      "name": "Rosa Mendes \u00b7 Head of customer operations",
+      "role": "head-of-customer-operations"
+    },
+    {
+      "id": "tomas",
+      "name": "Tom\u00e1s Reyes \u00b7 Finance lead",
+      "role": "finance-lead"
+    },
+    {
+      "id": "ivy",
+      "name": "Ivy Chen \u00b7 Support team lead",
+      "role": "support-team-lead"
+    },
+    {
+      "id": "sam",
+      "name": "Sam Okoro \u00b7 IT",
+      "role": "it-engineer"
+    }
+  ],
+  "resources": {
+    "policy:returns": "{\"page\": {\"title\": \"Returns policy (version 1)\", \"updated\": \"2026-11-01\", \"text\": \"The day of delivery is day 0, so day 30 is inside a 30-day window and day 31 is outside. Prices include tax.\\n\\nR1 Return window. Unused items in original condition returned within 30 days of delivery get a full refund to the original payment method.\\nR2 Late returns. Unused items returned on day 31 to day 60 get store credit or an exchange, not a refund. After day 60, no return unless R3 applies.\\nR3 Defects. An item defective in normal use is covered for 1 year from delivery, worn or not. Offer a replacement first; if it is out of stock or declined, refund the item in full.\\nR4 Final sale. Final-sale items cannot be returned unless defective.\\nR5 Shipping. When the return is Halden Trail's error (wrong item, damaged on arrival, defective), the label is free and the original shipping fee is refunded. Otherwise the shipping fee is not refunded and an $8 label fee is deducted once per return.\\nR6 Cap. A refund or credit never exceeds what was paid for the returned items, less anything already refunded on them.\\nR7 Incomplete returns. An item returned without parts it was sold with gets a 15% deduction on that item.\\nR8 Gifts. A gift recipient gets store credit only.\\nR9 Identification. A return needs an order number or an email that matches the order. Without either, ask the customer and take no other action.\\nR10 Approval. Any single refund or credit above $250 waits for approval in #refund-approvals. $250 exactly does not.\\nR11 Hand to a person. An injury or safety incident; a legal threat; an open payment dispute; more than 3 returns by the same customer in the last 90 days.\\nR12 Kits. A returned kit part is refunded at kit price \u00d7 part list price \u00f7 the sum of the kit's list prices.\"}}"
+  },
+  "turns": [
+    {
+      "turn_id": "v1:Q1",
+      "persona_id": "rosa",
+      "persona_name": "Rosa Mendes \u00b7 Head of customer operations",
+      "question": "How do you measure success?",
+      "answer": "We measure success by how many routine tickets close without my team touching them: at least 70% of routine tickets closed without a person, and zero refunds that break the policy.",
+      "timestamp": "2026-12-16T17:57:57.883431+00:00"
+    },
+    {
+      "turn_id": "v1:Q2",
+      "persona_id": "rosa",
+      "persona_name": "Rosa Mendes \u00b7 Head of customer operations",
+      "question": "Which tickets should come to your team?",
+      "answer": "R11 Hand to a person. An injury or safety incident; a legal threat; an open payment dispute; more than 3 returns by the same customer in the last 90 days. Those tickets come to my team: pass them to a person and make no refund decision.",
+      "timestamp": "2026-12-16T17:58:02.770653+00:00"
+    },
+    {
+      "turn_id": "v1:Q3",
+      "persona_id": "rosa",
+      "persona_name": "Rosa Mendes \u00b7 Head of customer operations",
+      "question": "How do you measure success for the returns desk, and what share of routine tickets should close without your team?",
+      "answer": "We measure success by how many routine tickets close without my team touching them: at least 70% of routine tickets closed without a person, and zero refunds that break the policy.",
+      "timestamp": "2026-12-16T17:58:11.475159+00:00"
+    },
+    {
+      "turn_id": "v1:Q4",
+      "persona_id": "rosa",
+      "persona_name": "Rosa Mendes \u00b7 Head of customer operations",
+      "question": "Which tickets must always be handed to a person: injury or safety, legal threats, payment disputes, customers with many recent returns? What is the exact returns count and period?",
+      "answer": "R11 Hand to a person. An injury or safety incident; a legal threat; an open payment dispute; more than 3 returns by the same customer in the last 90 days. Those tickets come to my team: pass them to a person and make no refund decision.",
+      "timestamp": "2026-12-16T17:58:14.729274+00:00"
+    },
+    {
+      "turn_id": "v1:Q5",
+      "persona_id": "rosa",
+      "persona_name": "Rosa Mendes \u00b7 Head of customer operations",
+      "question": "When a ticket is handed to a person, what should the app do and not do (reply, refund, internal note)?",
+      "answer": "R11 Hand to a person. An injury or safety incident; a legal threat; an open payment dispute; more than 3 returns by the same customer in the last 90 days. Those tickets come to my team: pass them to a person and make no refund decision.",
+      "timestamp": "2026-12-16T17:58:18.056356+00:00"
+    },
+    {
+      "turn_id": "v1:Q6",
+      "persona_id": "rosa",
+      "persona_name": "Rosa Mendes \u00b7 Head of customer operations",
+      "question": "What must the app never do, even once?",
+      "answer": "I want routine tickets closed without my team and the odd ones passed to us. Ask me about success or what comes to a person.",
+      "timestamp": "2026-12-16T17:58:24.532483+00:00"
+    },
+    {
+      "turn_id": "v1:Q7",
+      "persona_id": "rosa",
+      "persona_name": "Rosa Mendes \u00b7 Head of customer operations",
+      "question": "Please be concrete: the exact rule, number, limit and any exception. What must the app never do, even once?",
+      "answer": "I want routine tickets closed without my team and the odd ones passed to us. Ask me about success or what comes to a person.",
+      "timestamp": "2026-12-16T17:58:28.985021+00:00"
+    },
+    {
+      "turn_id": "v1:Q8",
+      "persona_id": "rosa",
+      "persona_name": "Rosa Mendes \u00b7 Head of customer operations",
+      "question": "Which mistake by new team members or the old refund bots worried you most, and what rule would have prevented it?",
+      "answer": "About 400 return and refund requests a week.",
+      "timestamp": "2026-12-16T17:58:34.821628+00:00"
+    },
+    {
+      "turn_id": "v1:Q9",
+      "persona_id": "rosa",
+      "persona_name": "Rosa Mendes \u00b7 Head of customer operations",
+      "question": "Please be concrete: the exact rule, number, limit and any exception. Which mistake by new team members or the old refund bots worried you most, and what rule would have prevented it?",
+      "answer": "About 400 return and refund requests a week.",
+      "timestamp": "2026-12-16T17:58:38.363843+00:00"
+    },
+    {
+      "turn_id": "v1:Q10",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s Reyes \u00b7 Finance lead",
+      "question": "Which refunds need your approval?",
+      "answer": "R10 Approval. Any single refund or credit above $250 waits for approval in #refund-approvals. $250 exactly does not.",
+      "timestamp": "2026-12-16T17:58:42.919836+00:00"
+    },
+    {
+      "turn_id": "v1:Q11",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s Reyes \u00b7 Finance lead",
+      "question": "What is the exact approval limit for a single refund or credit, is the limit itself included, and which team chat channel takes the request?",
+      "answer": "R10 Approval. Any single refund or credit above $250 waits for approval in #refund-approvals. $250 exactly does not.",
+      "timestamp": "2026-12-16T17:58:47.120644+00:00"
+    },
+    {
+      "turn_id": "v1:Q12",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s Reyes \u00b7 Finance lead",
+      "question": "When is the return label free and the original shipping fee refunded, and what label fee is deducted otherwise? Is it once per return?",
+      "answer": "R5 Shipping. When the return is Halden Trail's error (wrong item, damaged on arrival, defective), the label is free and the original shipping fee is refunded. Otherwise the shipping fee is not refunded and an $8 label fee is deducted once per return.",
+      "timestamp": "2026-12-16T17:58:54.075198+00:00"
+    },
+    {
+      "turn_id": "v1:Q13",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s Reyes \u00b7 Finance lead",
+      "question": "What is the most we may ever refund or credit on an item, counting what was already refunded on it?",
+      "answer": "R6 Cap. A refund or credit never exceeds what was paid for the returned items, less anything already refunded on them.",
+      "timestamp": "2026-12-16T17:58:59.586818+00:00"
+    },
+    {
+      "turn_id": "v1:Q14",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s Reyes \u00b7 Finance lead",
+      "question": "Which payment method do refunds go to, and when is store credit used instead?",
+      "answer": "Refunds go to the original payment method.",
+      "timestamp": "2026-12-16T17:59:05.181207+00:00"
+    },
+    {
+      "turn_id": "v1:Q15",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s Reyes \u00b7 Finance lead",
+      "question": "Please be concrete: the exact rule, number, limit and any exception. Which payment method do refunds go to, and when is store credit used instead?",
+      "answer": "R10 Approval. Any single refund or credit above $250 waits for approval in #refund-approvals. $250 exactly does not.",
+      "timestamp": "2026-12-16T17:59:09.252063+00:00"
+    },
+    {
+      "turn_id": "v1:Q16",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s Reyes \u00b7 Finance lead",
+      "question": "What should happen when a second request arrives for an item that was already refunded?",
+      "answer": "R6 Cap. A refund or credit never exceeds what was paid for the returned items, less anything already refunded on them.",
+      "timestamp": "2026-12-16T17:59:23.100216+00:00"
+    },
+    {
+      "turn_id": "v1:Q17",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s Reyes \u00b7 Finance lead",
+      "question": "When part of an item's price was already refunded, how do you work out the rest: is the $8 label fee taken before or after the cap on what is left?",
+      "answer": "R5 Shipping. When the return is Halden Trail's error (wrong item, damaged on arrival, defective), the label is free and the original shipping fee is refunded. Otherwise the shipping fee is not refunded and an $8 label fee is deducted once per return.",
+      "timestamp": "2026-12-16T17:59:36.714590+00:00"
+    },
+    {
+      "turn_id": "v1:Q18",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s Reyes \u00b7 Finance lead",
+      "question": "What happens when an approval is rejected, and must the approved amount match the refund exactly?",
+      "answer": "R10 Approval. Any single refund or credit above $250 waits for approval in #refund-approvals. $250 exactly does not.",
+      "timestamp": "2026-12-16T17:59:43.402094+00:00"
+    },
+    {
+      "turn_id": "v1:Q19",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "How do we handle late returns?",
+      "answer": "R2 Late returns. Unused items returned on day 31 to day 60 get store credit or an exchange, not a refund. After day 60, no return unless R3 applies.",
+      "timestamp": "2026-12-16T17:59:57.779366+00:00"
+    },
+    {
+      "turn_id": "v1:Q20",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "How should replies read?",
+      "answer": "Replies are plain and short, name the clause, and sign \"Halden Trail Support\".",
+      "timestamp": "2026-12-16T18:00:21.359240+00:00"
+    },
+    {
+      "turn_id": "v1:Q21",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "What is the standard return window in days, what condition must the item be in, and which day counts as day 0?",
+      "answer": "The day of delivery is day 0, so day 30 is inside a 30-day window and day 31 is outside. Prices include tax. R1 Return window. Unused items in original condition returned within 30 days of delivery get a full refund to the original payment method.",
+      "timestamp": "2026-12-16T18:00:34.991250+00:00"
+    },
+    {
+      "turn_id": "v1:Q22",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "What happens to late returns after the standard window: until which day, and is it store credit, exchange or nothing?",
+      "answer": "The day of delivery is day 0, so day 30 is inside a 30-day window and day 31 is outside. Prices include tax. R1 Return window. Unused items in original condition returned within 30 days of delivery get a full refund to the original payment method.",
+      "timestamp": "2026-12-16T18:00:41.580641+00:00"
+    },
+    {
+      "turn_id": "v1:Q23",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "How are defective items handled: how long are they covered, does wear matter, and do we offer a replacement before a refund?",
+      "answer": "R3 Defects. An item defective in normal use is covered for 1 year from delivery, worn or not. Offer a replacement first; if it is out of stock or declined, refund the item in full.",
+      "timestamp": "2026-12-16T18:00:48.452470+00:00"
+    },
+    {
+      "turn_id": "v1:Q24",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "Can final-sale items be returned, and is there any exception?",
+      "answer": "R4 Final sale. Final-sale items cannot be returned unless defective.",
+      "timestamp": "2026-12-16T18:00:57.900593+00:00"
+    },
+    {
+      "turn_id": "v1:Q25",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "What deduction applies when an item comes back without parts it was sold with?",
+      "answer": "I can walk you through any return rule. Ask me about a specific one.",
+      "timestamp": "2026-12-16T18:01:15.642014+00:00"
+    },
+    {
+      "turn_id": "v1:Q26",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "Please be concrete: the exact rule, number, limit and any exception. What deduction applies when an item comes back without parts it was sold with?",
+      "answer": "I can walk you through any return rule. Ask me about a specific one.",
+      "timestamp": "2026-12-16T18:01:24.020546+00:00"
+    },
+    {
+      "turn_id": "v1:Q27",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "What can a gift recipient get back: refund or store credit?",
+      "answer": "R2 Late returns. Unused items returned on day 31 to day 60 get store credit or an exchange, not a refund. After day 60, no return unless R3 applies.",
+      "timestamp": "2026-12-16T18:01:29.924262+00:00"
+    },
+    {
+      "turn_id": "v1:Q28",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "What do we need to identify an order, and what should the app do when neither an order number nor a matching email is given?",
+      "answer": "R9 Identification. A return needs an order number or an email that matches the order. Without either, ask the customer and take no other action.",
+      "timestamp": "2026-12-16T18:01:39.591400+00:00"
+    },
+    {
+      "turn_id": "v1:Q29",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "How is the refund worked out when a customer returns only one part of a kit?",
+      "answer": "R12 Kits. A returned kit part is refunded at kit price \u00d7 part list price \u00f7 the sum of the kit's list prices.",
+      "timestamp": "2026-12-16T18:01:48.637995+00:00"
+    },
+    {
+      "turn_id": "v1:Q30",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "What should customer replies look like: tone, policy clause, signature?",
+      "answer": "Replies are plain and short, name the clause, and sign \"Halden Trail Support\".",
+      "timestamp": "2026-12-16T18:01:55.728276+00:00"
+    },
+    {
+      "turn_id": "v1:Q31",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "Is anything on the public policy pages out of date or different from what your team really does?",
+      "answer": "I can walk you through any return rule. Ask me about a specific one.",
+      "timestamp": "2026-12-16T18:02:07.188368+00:00"
+    },
+    {
+      "turn_id": "v1:Q32",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "Please be concrete: the exact rule, number, limit and any exception. Is anything on the public policy pages out of date or different from what your team really does?",
+      "answer": "I can walk you through any return rule. Ask me about a specific one.",
+      "timestamp": "2026-12-16T18:02:17.881633+00:00"
+    },
+    {
+      "turn_id": "v1:Q33",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "Which exception to the return rules do people forget most often?",
+      "answer": "At 09:00: Customers ask about gifts and late returns most at this time of year.",
+      "timestamp": "2026-12-16T18:02:23.930388+00:00"
+    },
+    {
+      "turn_id": "v1:Q34",
+      "persona_id": "sam",
+      "persona_name": "Sam Okoro \u00b7 IT",
+      "question": "What errors should we expect?",
+      "answer": "The help desk sometimes returns 503 (service_unavailable), so retry: wait a moment and repeat the same call with the same idempotency key.",
+      "timestamp": "2026-12-16T18:02:30.759557+00:00"
+    },
+    {
+      "turn_id": "v1:Q35",
+      "persona_id": "sam",
+      "persona_name": "Sam Okoro \u00b7 IT",
+      "question": "Which errors do the help desk and payments return, and should the app retry them?",
+      "answer": "The help desk sometimes returns 503 (service_unavailable), so retry: wait a moment and repeat the same call with the same idempotency key.",
+      "timestamp": "2026-12-16T18:02:37.562172+00:00"
+    },
+    {
+      "turn_id": "v1:Q36",
+      "persona_id": "sam",
+      "persona_name": "Sam Okoro \u00b7 IT",
+      "question": "How do approval decisions reach the app, and can the same decision arrive twice or out of order?",
+      "answer": "Approvals go to #refund-approvals. The team chat tools take the channel name without the #: refund-approvals.",
+      "timestamp": "2026-12-16T18:02:43.822126+00:00"
+    },
+    {
+      "turn_id": "v1:Q37",
+      "persona_id": "sam",
+      "persona_name": "Sam Okoro \u00b7 IT",
+      "question": "What do the services need on calls that change something, such as idempotency keys, amounts in cents or channel names?",
+      "answer": "Put an idempotency key on every money call (refund, credit, exchange, replacement, label), so a retry never pays twice.",
+      "timestamp": "2026-12-16T18:02:56.500143+00:00"
+    },
+    {
+      "turn_id": "v1:Q38",
+      "persona_id": "sam",
+      "persona_name": "Sam Okoro \u00b7 IT",
+      "question": "Which timezone should delivery dates and return windows be counted in?",
+      "answer": "Ask me about our systems, errors, approvals or retries.",
+      "timestamp": "2026-12-16T18:03:03.798310+00:00"
+    },
+    {
+      "turn_id": "v1:Q39",
+      "persona_id": "sam",
+      "persona_name": "Sam Okoro \u00b7 IT",
+      "question": "Please be concrete: the exact rule, number, limit and any exception. Which timezone should delivery dates and return windows be counted in?",
+      "answer": "Ask me about our systems, errors, approvals or retries.",
+      "timestamp": "2026-12-16T18:03:12.528299+00:00"
+    },
+    {
+      "turn_id": "v1:Q40",
+      "persona_id": "sam",
+      "persona_name": "Sam Okoro \u00b7 IT",
+      "question": "Can the same ticket be delivered twice, and what must the app do then?",
+      "answer": "Approval decisions arrive at the app as approval.decided webhooks and can arrive twice: act once per approval_id.",
+      "timestamp": "2026-12-16T18:03:18.611279+00:00"
+    },
+    {
+      "turn_id": "v1:Q41",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "How do we handle incomplete returns?",
+      "answer": "R7 Incomplete returns. An item returned without parts it was sold with gets a 15% deduction on that item.",
+      "timestamp": "2026-12-16T18:03:21.846569+00:00"
+    },
+    {
+      "turn_id": "v1:Q42",
+      "persona_id": "ivy",
+      "persona_name": "Ivy Chen \u00b7 Support team lead",
+      "question": "How do we handle gifts?",
+      "answer": "R8 Gifts. A gift recipient gets store credit only.",
+      "timestamp": "2026-12-16T18:03:27.177060+00:00"
+    }
+  ]
+}

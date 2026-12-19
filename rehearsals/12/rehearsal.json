@@ -1,0 +1,118 @@
+{
+  "new_product": {
+    "seconds": 709.9,
+    "state": "live",
+    "note": "bramble-box-cdb7f5@v1 is live (247e22114d)"
+  },
+  "checks": [
+    {
+      "check": "first build is live and not the fallback",
+      "passed": false,
+      "seen": "{'state': 'live', 'stage': 'live', 'note': 'bramble-box-cdb7f5@v1 is live (247e22114d)', 'release': 'v1'}"
+    }
+  ],
+  "cost_usd": 0.0039,
+  "questions_asked": 47,
+  "refused_calls": [],
+  "stages": [
+    {
+      "order_id": "ord-1",
+      "stage": "discover",
+      "model": "z-ai/glm-5.3:free",
+      "duration_s": 78.20834325600117,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "Asked 47 questions across 4 personas; extracted 17 rules"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "analyse",
+      "model": "z-ai/glm-5.3:free",
+      "duration_s": 26.603329097000824,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "Created Issue #0001 and PLAN.md"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "examine",
+      "model": "z-ai/glm-5.3:free",
+      "duration_s": 116.03440700300052,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "Generated process-isolated holdouts covering 17 rules"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "implement",
+      "model": "z-ai/glm-5.3:free",
+      "duration_s": 273.06023136099975,
+      "cost_usd": 0.0,
+      "outcome": "retried",
+      "notes": "Attempt 1; Builder unit tests failed:\n....................................F.....                               [100%]\n=================================== FAILURES ===================================\n______________________ TestExtractor.test_week_validation ______________________\ntest_unit.py:200: in test_week_validation\n    assert extract_facts_sync(\"skip week 2026-W99\")[\"week\"] == \"2026-W99\"\nE   AssertionEr"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 2.1794792370001232,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=5/24, uncovered=12, pass^0=False, mutations=N/A (0 valid)"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "implement",
+      "model": "z-ai/glm-5.3-flash:floor",
+      "duration_s": 110.23549106700011,
+      "cost_usd": 0.00316003875,
+      "outcome": "failed",
+      "notes": "Implement failed (attempt 2): HTTP 429 from the model gateway: {\"error\":{\"message\":\"Provider returned error\",\"code\":429,\"metadata\":{\"raw\":\"z-ai/glm-5.3:free is temporarily rate-limited upstream. Please retry shortly, or add your own provider key to use your own limits: https://openrouter.ai/workspaces/default/byok\",\"provider_name\":\"Decart\",\"is_byok\":false,\"prov"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "implement",
+      "model": "z-ai/glm-5.3-flash:floor",
+      "duration_s": 57.10148550299891,
+      "cost_usd": 0.00078820125,
+      "outcome": "failed",
+      "notes": "Implement failed (attempt 3): HTTP 429 from the model gateway: {\"error\":{\"message\":\"Provider returned error\",\"code\":429,\"metadata\":{\"raw\":\"z-ai/glm-5.3:free is temporarily rate-limited upstream. Please retry shortly, or add your own provider key to use your own limits: https://openrouter.ai/workspaces/default/byok\",\"provider_name\":\"Decart\",\"is_byok\":false,\"prov"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "implement",
+      "model": "z-ai/glm-5.3:free",
+      "duration_s": 43.49896637400161,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "Implement failed (attempt 4): HTTP 429 from the model gateway: {\"error\":{\"message\":\"Provider returned error\",\"code\":429,\"metadata\":{\"raw\":\"z-ai/glm-5.3:free is temporarily rate-limited upstream. Please retry shortly, or add your own provider key to use your own limits: https://openrouter.ai/workspaces/default/byok\",\"provider_name\":\"Decart\",\"is_byok\":false,\"prov"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "implement",
+      "model": "safe-degraded-fallback",
+      "duration_s": 0.0,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "DEGRADED SAFE FALLBACK: zero-money human-handoff app generated after build/gate failure"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "evaluate",
+      "model": "safety-fallback-gate",
+      "duration_s": 1.8662231229991448,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "DEGRADED SAFE FALLBACK safety gate (gate exhausted retries): passed=1/1, $0 money moved"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "deploy",
+      "model": "uvicorn-blue-green",
+      "duration_s": 2.524855323999873,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "DEGRADED SAFE FALLBACK (gate exhausted retries): zero-money human-handoff app"
+    }
+  ]
+}

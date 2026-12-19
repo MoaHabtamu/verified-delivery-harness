@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && git config --global --add safe.directory '*' \
+    && git config --system --add safe.directory '*' \
     && groupadd --system --gid 65510 dh-no-examiner \
     && useradd --system --uid 65501 --no-create-home --shell /usr/sbin/nologin -G dh-no-examiner dh-candidate \
     && useradd --system --uid 65502 --no-create-home --shell /usr/sbin/nologin -G dh-no-examiner dh-live

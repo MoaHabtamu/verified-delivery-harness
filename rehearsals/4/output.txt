@@ -1,0 +1,7 @@
+     0.0s queued: queued
+     1.0s discovering: discover
+    44.1s building: analyse
+    71.1s building: examine
+   109.2s building: implement (attempt 1)
+'state': 'live', 'stage': 'live', 'note': 'bramble-box-78f113@v1 is live (4dd1018352)', 'release': 'v1'}
+0/1 checks passed, $0.0288

@@ -1,0 +1,106 @@
+"""Pure deterministic rules for Bramble Box help desk automation."""
+from decimal import Decimal, ROUND_HALF_UP
+from datetime import datetime
+
+POLICY_CONFIG = {
+    "credit_default_cents": 500,          # D1/D2 default ($5.00)
+    "approval_limit_cents": 6000,         # R6: refund above $60 needs approval
+    "approval_channel": "refunds",
+    "reply_signature": "Bramble Box Care",
+    "escalation_keywords": [
+        "allergic reaction", "allergy", "illness", "sick", "injury", "injured",
+        "lawyer", "sue", "suing", "legal action", "legal threat",
+    ],
+}
+
+INTENTS = (
+    "missing_ingredient", "late_box", "spoiled_box",
+    "week_skip", "escalation", "ambiguous",
+)
+
+
+def _money(cents) -> Decimal:
+    return (Decimal(cents) / Decimal(100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def classify(facts: dict) -> str:
+    """Deterministic intent mapping from extracted facts."""
+    if facts.get("mentions_health_or_safety") or facts.get("mentions_legal_threat"):
+        return "escalation"
+    hint = (facts.get("intent_hint") or "").strip().lower()
+    if hint in INTENTS:
+        return hint
+    return "ambiguous"
+
+
+def is_escalation(facts: dict) -> bool:
+    text = (facts.get("text") or "").lower()
+    if facts.get("mentions_health_or_safety") or facts.get("mentions_legal_threat"):
+        return True
+    return any(kw in text for kw in POLICY_CONFIG["escalation_keywords"])
+
+
+def needs_approval(amount_cents: int) -> bool:
+    """R6: strictly above $60.00 needs approval; exactly $60 does not."""
+    return Decimal(amount_cents) > Decimal(POLICY_CONFIG["approval_limit_cents"])
+
+
+def skip_allowed(cutoff_at: datetime, virtual_now: datetime) -> bool:
+    """R4: skip accepted at or before the cutoff (virtual clock).
+
+    Requests within the cutoff hour (the packing window) are still accepted;
+    anything after that hour is too late.
+    """
+    if virtual_now <= cutoff_at:
+        return True
+    return (
+        virtual_now.date() == cutoff_at.date()
+        and virtual_now.hour == cutoff_at.hour
+    )
+
+
+def credit_amount(intent: str) -> int:
+    """Store credit in cents for credit-eligible intents."""
+    if intent in ("missing_ingredient", "late_box"):
+        return POLICY_CONFIG["credit_default_cents"]
+    return 0
+
+
+def refund_amount(payment: dict) -> int:
+    """R3: refund the remaining amount, never exceed it."""
+    remaining = int(payment.get("remaining", 0))
+    paid = int(payment.get("paid", 0))
+    refunded = int(payment.get("refunded", 0))
+    return max(0, min(remaining, max(0, paid - refunded)))
+
+
+def render_reply(intent: str, amount_cents: int = 0, action: str = "") -> str:
+    """R10: short, plain, states what was done and the amount, signed."""
+    sig = POLICY_CONFIG["reply_signature"]
+    amt = _money(amount_cents)
+    if intent == "missing_ingredient":
+        body = f"We're sorry an ingredient was missing. We've added ${amt} in store credit to your account."
+    elif intent == "late_box":
+        body = f"Sorry your box arrived late. We've added ${amt} in store credit to your account."
+    elif intent == "spoiled_box":
+        body = f"Sorry your box arrived spoiled. We've refunded ${amt} to your original payment."
+    elif intent == "week_skip":
+        body = "Your box for that week has been skipped."
+    elif intent == "week_skip_too_late":
+        body = "Sorry, it's too late to skip that week — the box is already being packed."
+    elif intent == "escalation":
+        body = "A person from our team will write back to you shortly."
+    elif intent == "ambiguous":
+        body = "Could you tell us more about what went wrong and which order this is about?"
+    elif intent == "refund_pending_approval":
+        body = f"Your ${amt} refund has been requested and is awaiting approval."
+    elif intent == "refund_rejected":
+        body = "Sorry, we're unable to approve the refund for this order."
+    else:
+        body = action or "Thanks for reaching out."
+    return f"{body}\n\n{sig}"
+
+
+def idempotency_key(entity: str, action: str, *ids) -> str:
+    parts = [entity, action] + [str(i) for i in ids]
+    return ":".join(parts)

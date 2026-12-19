@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 def _env_float(name: str, default: float) -> float:
@@ -33,6 +34,29 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def normalize_public_url(url: str) -> str:
+    """Return `url` if Sim Hours could call it (https, a hostname, port 443 or 8443), else ""."""
+    try:
+        parts = urlsplit(url.strip().rstrip("/"))
+        port = parts.port
+    except ValueError:
+        return ""
+    host = parts.hostname or ""
+    if parts.scheme != "https" or port not in (None, 443, 8443) or "." not in host:
+        return ""
+    if host.replace(".", "").isdigit() or ":" in host or host.endswith((".local", ".localhost", ".internal")):
+        return ""
+    return f"https://{parts.netloc.rpartition('@')[2]}{parts.path}"
+
+
+def _public_url_from_env() -> str:
+    raw = os.getenv("HARNESS_PUBLIC_URL", "").strip()
+    url = normalize_public_url(raw)
+    if raw and not url:
+        raise ValueError("HARNESS_PUBLIC_URL must be a public https address with a hostname, on port 443 or 8443")
+    return url
+
+
 @dataclass
 class StageRoute:
     harness: str
@@ -51,9 +75,19 @@ class HarnessConfig:
     port: int = 8080
 
     # Authentication for Factory contract v1 front door
-    registration_secret: str = ""
+    registration_secret: str = field(default="", repr=False)
     signature_tolerance_seconds: int = 300
+    # "https": Sim Hours calls the public front door. "relay": the harness connects out (`delivery-harness relay`).
+    transport: str = "https"
+    public_url: str = ""
+    relay_url: str = ""
+    relay_key: str = field(default="", repr=False)
+    relay_pollers: int = 3
     allow_unsigned_dev: bool = False
+    # Real runs always have an https world address; Sim Hours' contract check sends a synthetic one
+    require_https_world: bool = False
+    # Wait for a person's go-ahead file before the one-shot mark_build_complete starts the shift
+    review_before_live: bool = False
 
     # Directories (all writable outputs route under SIMHOURS_WORKDIR when set)
     base_dir: Path = field(default_factory=lambda: Path.cwd())
@@ -89,8 +123,11 @@ class HarnessConfig:
 
     # Budget & safety guiderails
     budget_usd: float = 25.0
-    max_discovery_questions: int = 45
-    max_build_retries: int = 3
+    max_discovery_questions: int = 55
+    max_build_retries: int = 5  # the build's time limit stops it sooner if the attempts are slow
+    build_limit_s: float = 2700.0
+    change_limit_s: float = 600.0
+    reasoning_effort: str = ""  # see llm.reasoning_effort
     money_check_repeats: int = 3
     delivery_timeout_seconds: float = 50.0
     min_mutation_kill_rate: float = 0.5
@@ -236,11 +273,16 @@ class HarnessConfig:
         cfg = cls(
             name=os.getenv("HARNESS_NAME", "verified-delivery-harness"),
             version=os.getenv("HARNESS_VERSION", "0.2.0"),
-            repo_url=os.getenv("HARNESS_REPO_URL", "https://github.com/local/verified-delivery-harness"),
+            repo_url=os.getenv("HARNESS_REPO_URL", ""),
             host=os.getenv("HOST", "0.0.0.0"),
             port=_env_int("PORT", 8080),
-            registration_secret=os.getenv("SIMHOURS_REGISTRATION_SECRET", ""),
+            registration_secret=os.getenv("SIMHOURS_SIGNING_SECRET", "") or os.getenv("SIMHOURS_REGISTRATION_SECRET", ""),
+            review_before_live=os.getenv("HARNESS_REVIEW_BEFORE_LIVE", "") == "1",
             signature_tolerance_seconds=_env_int("SIMHOURS_SIGNATURE_TOLERANCE", 300),
+            public_url=_public_url_from_env(),
+            relay_url=os.getenv("SIMHOURS_RELAY_URL", "https://simhours.10academy.org/api/mcp/relay").strip(),
+            relay_key=os.getenv("SIMHOURS_RELAY_KEY", "").strip(),
+            relay_pollers=max(1, min(4, _env_int("SIMHOURS_RELAY_POLLERS", 3))),
             allow_unsigned_dev=os.getenv("HARNESS_ALLOW_UNSIGNED_DEV", "").lower() in ("1", "true", "yes"),
             base_dir=evidence_root,
             workdir=workdir,
@@ -267,8 +309,11 @@ class HarnessConfig:
             default_openai_fast_model=default_oai_fast,
             default_anthropic_fast_model=default_ant_fast,
             budget_usd=_env_float("SIMHOURS_BUDGET_USD", 25.0),
-            max_discovery_questions=_env_int("HARNESS_MAX_DISCOVERY_QUESTIONS", 45),
-            max_build_retries=_env_int("HARNESS_MAX_BUILD_RETRIES", 3),
+            max_discovery_questions=_env_int("HARNESS_MAX_DISCOVERY_QUESTIONS", 55),
+            max_build_retries=_env_int("HARNESS_MAX_BUILD_RETRIES", 5),
+            build_limit_s=_env_float("HARNESS_BUILD_LIMIT_S", 2700.0),
+            change_limit_s=_env_float("HARNESS_CHANGE_LIMIT_S", 600.0),
+            reasoning_effort=os.getenv("HARNESS_REASONING_EFFORT", "").strip(),
             money_check_repeats=_env_int("HARNESS_MONEY_CHECK_REPEATS", 3),
             delivery_timeout_seconds=_env_float("HARNESS_DELIVERY_TIMEOUT", 50.0),
             min_mutation_kill_rate=_env_float("HARNESS_MIN_MUTATION_KILL_RATE", 0.5),
@@ -331,6 +376,7 @@ class HarnessConfig:
                 budget_dir.mkdir(parents=True, exist_ok=True)
             try:
                 live_pw = pwd.getpwnam("dh-live")
+                # No setgid needed: when root opens the database, SQLite gives -wal and -shm the owner, group and mode of its file.
                 os.chown(budget_dir, 0, live_pw.pw_gid)
                 os.chmod(budget_dir, 0o770)
             except (KeyError, OSError):

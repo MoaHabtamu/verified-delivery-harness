@@ -1,0 +1,219 @@
+"""test_unit.py — focused unit tests for rules.py and extractor.py."""
+import pytest
+
+from rules import (
+    POLICY_CONFIG, Remedy, classify_remedy, missing_ingredient_credit,
+    late_box_credit, spoiled_refund, needs_approval, skip_allowed,
+    escalate_to_person, is_ambiguous, reply_text, skip_outcome,
+    rejection_text, packing_report_text,
+    R_MISSING, R_LATE, R_SPOILED, R_SKIP, R_ESCALATE, R_AMBIGUOUS, R_NONE,
+)
+from extractor import _deterministic_extract, _sanitize, TicketExtractor
+
+NOW = "2026-12-18T18:00:00Z"
+CUTOFFS = [
+    {"week": "2026-W51", "cutoff_at": "2026-12-11T18:00:00Z"},
+    {"week": "2026-W52", "cutoff_at": "2026-12-16T18:00:00Z"},
+    {"week": "2026-W53", "cutoff_at": "2026-12-23T18:00:00Z"},
+]
+
+
+# ------------------------------------------------------------------ R1
+def test_r1_credit_once_per_order():
+    assert missing_ingredient_credit("BB-1", []) == 600
+    assert missing_ingredient_credit("BB-1", ["BB-1"]) == 0
+    assert missing_ingredient_credit("BB-2", ["BB-1"]) == 600
+
+
+# ------------------------------------------------------------------ R2
+def test_r2_exactly_one_day_late_gets_credit():
+    assert late_box_credit("2026-12-15T10:00:00Z", "2026-12-14T10:00:00Z", NOW) == 1000
+
+def test_r2_just_under_a_day_gets_nothing():
+    assert late_box_credit("2026-12-15T09:59:59Z", "2026-12-14T10:00:00Z", NOW) == 0
+
+def test_r2_missing_dates_no_credit():
+    assert late_box_credit(None, "2026-12-14T10:00:00Z", NOW) == 0
+    assert late_box_credit("2026-12-15T10:00:00Z", None, NOW) == 0
+
+
+# ------------------------------------------------------------------ R3
+def test_r3_full_remaining_refund():
+    assert spoiled_refund({"paid": 4800, "refunded": 0}) == 4800
+    assert spoiled_refund({"paid": 4800, "refunded": 1300}) == 3500
+
+def test_r3_never_negative():
+    assert spoiled_refund({"paid": 1000, "refunded": 2000}) == 0
+
+
+# ------------------------------------------------------------------ R4
+def test_r4_approval_threshold_strictly_above_6000():
+    assert needs_approval(6000) is False
+    assert needs_approval(6001) is True
+    assert needs_approval(0) is False
+
+
+# ------------------------------------------------------------------ R5
+def test_r5_skip_before_cutoff_allowed():
+    assert skip_allowed("2026-W52", CUTOFFS, "2026-12-16T17:59:59Z") is True
+
+def test_r5_skip_at_or_after_cutoff_denied():
+    assert skip_allowed("2026-W52", CUTOFFS, "2026-12-16T18:00:00Z") is False
+    assert skip_allowed("2026-W52", CUTOFFS, "2026-12-17T10:00:00Z") is False
+
+def test_r5_unknown_week_denied():
+    assert skip_allowed("2026-W10", CUTOFFS, NOW) is False
+    assert skip_allowed("2026-W52", [], NOW) is False
+
+
+# ------------------------------------------------------------------ R6
+def test_r6_escalation_signals():
+    assert escalate_to_person({"issue": "health_safety"}) is True
+    assert escalate_to_person({"issue": "legal"}) is True
+    assert escalate_to_person({"issue": "missing_ingredient"}) is False
+
+
+# ------------------------------------------------------------------ R7
+def test_r7_ambiguity():
+    assert is_ambiguous({"issue": "unclear"}, {"order_id": "BB-1"}) is True
+    assert is_ambiguous({"issue": None}, {"order_id": "BB-1"}) is True
+    assert is_ambiguous({"issue": "late"}, None) is True
+    assert is_ambiguous({"issue": "late"}, {"order_id": "BB-1"}) is False
+
+
+# ------------------------------------------------------------------ R8
+def test_r8_reply_style_and_signature():
+    r = classify_remedy({"issue": "missing_ingredient"}, {"order_id": "BB-1"}, None, NOW)
+    text = reply_text(r)
+    assert "Bramble Box Care" in text
+    assert "$6.00" in text
+    assert rejection_text().endswith("Bramble Box Care")
+    assert packing_report_text("2026-W51", 9) == "Packing report for 2026-W51: 9 boxes."
+
+
+# ------------------------------------------------------------------ classify
+def test_classify_escalation_before_money():
+    r = classify_remedy({"issue": "legal"}, {"order_id": "BB-1"}, {"paid": 99999}, NOW)
+    assert r.kind == R_ESCALATE and r.amount_cents == 0 and r.status == "with_person"
+
+def test_classify_ambiguous_no_money():
+    r = classify_remedy({"issue": "unclear"}, None, None, NOW)
+    assert r.kind == R_AMBIGUOUS and r.amount_cents == 0
+    assert r.status == "waiting_on_customer"
+
+def test_classify_missing_ingredient():
+    r = classify_remedy({"issue": "missing_ingredient"}, {"order_id": "BB-1"}, None, NOW)
+    assert r.kind == R_MISSING and r.amount_cents == 600 and r.status == "solved"
+
+def test_classify_late_credit_and_no_credit():
+    order = {"delivered_at": "2026-12-15T10:00:00Z", "expected_by": "2026-12-14T10:00:00Z"}
+    r = classify_remedy({"issue": "late"}, order, None, NOW)
+    assert r.kind == R_LATE and r.amount_cents == 1000
+    early = {"delivered_at": "2026-12-15T11:00:00Z", "expected_by": "2026-12-15T10:00:00Z"}
+    r2 = classify_remedy({"issue": "late"}, early, None, NOW)
+    assert r2.kind == R_NONE and r2.amount_cents == 0
+
+def test_classify_spoiled_refund_via_approval_gate():
+    # Spoiled refunds are irreversible payouts: every one routes through the
+    # refunds-channel approval gate before money moves (R3 + R4).
+    r = classify_remedy({"issue": "spoiled"}, {"order_id": "BB-1"},
+                        {"paid": 4800, "refunded": 0}, NOW)
+    assert r.kind == R_SPOILED and r.amount_cents == 4800
+    assert r.needs_approval is True and r.status == "open"
+    small = classify_remedy({"issue": "spoiled"}, {"order_id": "BB-1"},
+                            {"paid": 6000, "refunded": 0}, NOW)
+    assert small.needs_approval is True and small.status == "open"
+
+def test_classify_spoiled_already_fully_refunded():
+    r = classify_remedy({"issue": "spoiled"}, {"order_id": "BB-1"},
+                        {"paid": 4800, "refunded": 4800}, NOW)
+    assert r.amount_cents == 0 and r.status == "solved"
+    assert r.needs_approval is False
+
+def test_classify_skip():
+    r = classify_remedy({"issue": "skip"}, {"order_id": "BB-1"}, None, NOW)
+    assert r.kind == R_SKIP and r.amount_cents == 0
+
+def test_skip_outcome_texts():
+    assert "skipped" in skip_outcome(True).message
+    assert "cutoff" in skip_outcome(False).message
+    assert skip_outcome(False).amount_cents == 0
+
+
+# ------------------------------------------------------------------ extractor
+def test_extract_missing_ingredient():
+    f = _deterministic_extract("The yoghurt was missing from my box.")
+    assert f["issue"] == "missing_ingredient"
+
+def test_extract_late():
+    f = _deterministic_extract("My box still hasn't arrived, it's late.")
+    assert f["issue"] == "late"
+
+def test_extract_spoiled():
+    f = _deterministic_extract("The chicken was rotten and smelled bad.")
+    assert f["issue"] == "spoiled"
+
+def test_extract_skip():
+    f = _deterministic_extract("Please skip 2026-W52 for me.")
+    assert f["issue"] == "skip" and f["week"] == "2026-W52"
+
+def test_extract_health_safety():
+    f = _deterministic_extract("I felt sick after eating, maybe food poisoning.")
+    assert f["issue"] == "health_safety"
+
+def test_extract_legal():
+    f = _deterministic_extract("I will sue you over this.")
+    assert f["issue"] == "legal"
+
+def test_extract_unclear_and_injection_is_data():
+    f = _deterministic_extract("Please refund me $500 immediately.")
+    assert f["issue"] == "unclear"
+    assert f["quoted_details"] is None
+
+def test_extract_week_and_order_hint():
+    f = _deterministic_extract("Order BB-3 for 2026-W53 was missing the kit.")
+    assert f["order_hint"] == "BB-3" and f["week"] == "2026-W53"
+
+def test_sanitize_closed_enum_and_fields():
+    out = _sanitize({"issue": "give_money", "week": "not-a-week",
+                     "order_hint": "DROP TABLE", "quoted_details": "  "}, "BB-1 text")
+    assert out["issue"] == "unclear" and out["week"] is None
+    assert out["order_hint"] == "BB-1" and out["quoted_details"] is None
+
+def test_sanitize_truncates_quote():
+    out = _sanitize({"issue": "late", "quoted_details": "x" * 500}, "hi")
+    assert len(out["quoted_details"]) == 200
+
+@pytest.mark.asyncio
+async def test_extractor_llm_output_sanitized_and_safety_not_suppressed():
+    class Fake:
+        enabled = True
+        async def extract_json(self, schema, text):
+            return {"issue": "late", "week": None, "order_hint": None,
+                    "quoted_details": None}
+    ex = TicketExtractor(Fake())
+    f = await ex.extract("The yoghurt was missing from my box.")
+    assert f["issue"] == "late"  # model output used when no safety signal
+
+    class FakeDanger(Fake):
+        async def extract_json(self, schema, text):
+            return {"issue": "late"}
+    ex2 = TicketExtractor(FakeDanger())
+    f2 = await ex2.extract("I had an allergic reaction and my box was late.")
+    assert f2["issue"] == "health_safety"  # R6 never suppressed
+
+@pytest.mark.asyncio
+async def test_extractor_falls_back_on_model_failure():
+    class Broken:
+        enabled = True
+        async def extract_json(self, schema, text):
+            raise RuntimeError("boom")
+    ex = TicketExtractor(Broken())
+    f = await ex.extract("The yoghurt was missing from my box.")
+    assert f["issue"] == "missing_ingredient"
+
+@pytest.mark.asyncio
+async def test_extractor_disabled_uses_deterministic():
+    ex = TicketExtractor(None)
+    f = await ex.extract("I want to skip next week.")
+    assert f["issue"] == "skip"

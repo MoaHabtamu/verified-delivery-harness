@@ -4,10 +4,42 @@ from __future__ import annotations
 
 import json
 import threading
-from collections import defaultdict
+from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 
 from delivery_harness.models import DeliveryLogEntry, LedgerEntry, ReleaseRecord
+
+
+def _ms_between(start: str, end: str) -> float:
+    start_at, end_at = (datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (start, end))
+    return max(0.0, (end_at - start_at).total_seconds() * 1000.0)
+
+
+EVENT_KINDS = frozenset({"approval.decided", "refund.settled", "teamchat.decided", "payments.settled"})
+RETRIED = ":retry"  # added to the request id in the row for a delivery the app finished in the background
+
+
+def _one_per_delivery(rows: list[DeliveryLogEntry]) -> list[DeliveryLogEntry]:
+    """One entry for a delivery however often it was tried: the final outcome, the time until then, and the cost of every try."""
+    out: list[DeliveryLogEntry] = []
+    place: dict[tuple[str, str, str], int] = {}
+    for d in rows:
+        if d.cached_replay:
+            continue  # a repeat answered from memory is no new work
+        key = (d.run_id, d.product_id, d.request_id.removesuffix(RETRIED))
+        if key in place and d.served_by_version != "harness-hold":
+            first = out[place[key]]
+            out[place[key]] = d.model_copy(update={
+                "request_id": first.request_id,
+                "latency_ms": first.latency_ms + _ms_between(first.timestamp, d.timestamp),
+                **{k: getattr(first, k) + getattr(d, k) for k in ("cost_usd", "input_tokens", "output_tokens")},
+            })
+            continue
+        if d.served_by_version != "harness-hold":
+            place[key] = len(out)
+        out.append(d)
+    return out
 
 
 class LedgerStore:
@@ -157,7 +189,19 @@ class LedgerStore:
     def _write_results_md_locked(self) -> Path:
         stages = self.load_stages()
         releases = self.load_releases()
-        deliveries = self.load_deliveries()
+        logged = self.load_deliveries()
+        rows = _one_per_delivery(logged)
+        repeats = Counter((d.run_id, d.product_id) for d in logged if d.cached_replay)
+        # A delivery held during a change has a second row, from the version that served it. Count it once, from arrival to completion;
+        # if that row never came, the held row is the delivery.
+        holds = {(d.run_id, d.product_id, d.request_id): d for d in rows if d.served_by_version == "harness-hold"}
+        deliveries, held = [], len(holds)
+        for d in rows:
+            hold = holds.pop((d.run_id, d.product_id, d.request_id.removesuffix(":after-change")), None) if d.request_id.endswith(":after-change") else None
+            if d.served_by_version != "harness-hold":
+                deliveries.append(d.model_copy(update={"latency_ms": hold.latency_ms + _ms_between(hold.timestamp, d.timestamp)}) if hold else d)
+        deliveries += holds.values()
+        events = sum(d.kind in EVENT_KINDS or d.request_id.startswith("event:") for d in deliveries)
         routing_changes = self.load_routing_changes()
 
         accepted_keys = {(r.product_id, r.version, r.order_id) for r in releases}
@@ -191,7 +235,8 @@ class LedgerStore:
             f"- **Total build tokens:** {total_in:,} input / {total_out:,} output",
             f"- **Total build/stage cost (USD):** ${total_stage_cost:.6f}",
             f"- **Total build/stage time (s):** {total_stage_time:.2f}s",
-            f"- **Total deliveries served:** {len(deliveries)}",
+            f"- **Total deliveries served:** {len(deliveries)}" + (f" ({held} of them held first, during a change)" if held else "")
+            + f". Each is counted once however often it was tried; {sum(repeats.values())} repeats answered from memory are left out, and {events} are events (an approval decided, a refund settled).",
             f"- **Total delivery model cost (USD):** ${total_delivery_cost:.6f}",
             f"- **Avg cost per delivery (USD):** ${avg_cost_per_delivery:.6f}",
             "",
@@ -267,7 +312,7 @@ class LedgerStore:
             deferred = sum(1 for i in items if i.status == "deferred")
             rejected = sum(1 for i in items if i.status == "rejected")
             errors = sum(1 for i in items if i.status == "error")
-            replays = sum(1 for i in items if i.cached_replay)
+            replays = repeats[(rid, pid)]
             avg_lat = sum(i.latency_ms for i in items) / len(items) if items else 0.0
             tot_c = sum(i.cost_usd for i in items)
             cpd = tot_c / len(items) if items else 0.0
@@ -276,6 +321,9 @@ class LedgerStore:
             )
         if not by_run:
             lines.append("| *(no deliveries yet)* | - | 0 | 0 | 0 | 0 | 0 | 0.0 | 0 | $0.000000 | $0.000000 |")
+        note = self.ledger_dir / "results_note.md"  # corrections to past records, which are never rewritten
+        if note.exists():
+            lines += ["", note.read_text(encoding="utf-8").strip()]
 
         lines.extend(
             [
@@ -292,6 +340,12 @@ class LedgerStore:
             )
         if not routing_changes:
             lines.append("| *(none recorded yet)* | - | - | - | - | - |")
+            if (self.base_dir / "REHEARSALS.md").exists():
+                lines += ["", "Model changes made between rehearsals, with their effects, are in `REHEARSALS.md`. They are not from a Sim Hours run."]
+
+        lines += ["", "## Each Delivery", "", "One row per delivery, with every try added up: the rows give the totals above.", "",
+                  "| Product | Request | Kind | Version | Status | Time (ms) | Cost (USD) |", "| :--- | :--- | :--- | :--- | :--- | ---: | ---: |"]
+        lines += [f"| `{d.product_id}` | `{d.request_id}` | `{d.kind}` | `{d.served_by_version}` | {d.status} | {d.latency_ms:.1f} | ${d.cost_usd:.6f} |" for d in deliveries]
 
         out_path = self.base_dir / "RESULTS.md"
         content = "\n".join(lines) + "\n"

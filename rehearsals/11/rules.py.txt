@@ -1,0 +1,271 @@
+"""rules.py — Pure deterministic business rules for Bramble Box Care Automation.
+
+No I/O, no LLM, no wall-clock. All functions take explicit inputs
+(including virtual_now) and return typed decisions.
+"""
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Optional
+
+# ---------------------------------------------------------------------------
+# Policy configuration
+# ---------------------------------------------------------------------------
+
+POLICY_CONFIG = {
+    "product_id": "bramble-box-43e45e",
+    "version": "v1",
+    "missing_ingredient_credit_cents": 600,       # R1: $6 per order
+    "late_box_credit_cents": 1000,                # R2: $10 when >= 1 day late
+    "late_box_threshold_days": 1,                # R2: strictly less than 1 day -> nothing
+    "approval_threshold_cents": 6000,             # R4: strictly above $60 needs approval
+    "approval_channel": "refunds",                # R4
+    "office_orders_channel": "office-orders",     # R11
+    "reply_signature": "Bramble Box Care",         # R7
+    "escalation_statuses": ("with_person",),
+    "escalation_issue": "escalation",              # R6
+    "unclear_issue": "unclear",                    # R8
+    "issues": (
+        "missing_ingredient",
+        "late_box",
+        "spoiled_warm",
+        "skip",
+        "escalation",
+        "unclear",
+    ),
+}
+
+CENTS = Decimal("0.01")
+
+
+def to_cents(amount) -> int:
+    """Convert any numeric amount to integer US cents, HALF_UP rounding."""
+    return int(Decimal(str(amount)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def money(cents: int) -> Decimal:
+    """Format integer cents as a Decimal dollar amount (2dp, HALF_UP)."""
+    return (Decimal(cents) / Decimal(100)).quantize(CENTS, rounding=ROUND_HALF_UP)
+
+
+def dollars_str(cents: int) -> str:
+    """Render cents as a plain dollar string, e.g. 600 -> '$6.00'."""
+    return f"${money(cents)}"
+
+
+# ---------------------------------------------------------------------------
+# Money rules
+# ---------------------------------------------------------------------------
+
+def missing_ingredient_credit(order: dict) -> int:
+    """R1: exactly one $6 credit per order, regardless of how many items missing."""
+    return POLICY_CONFIG["missing_ingredient_credit_cents"]
+
+
+def late_box_credit(lateness_days) -> int:
+    """R2: $10 credit if a day or more late; less than a full day -> 0. Never a refund."""
+    if lateness_days is None:
+        return 0
+    if Decimal(str(lateness_days)) >= Decimal(str(POLICY_CONFIG["late_box_threshold_days"])):
+        return POLICY_CONFIG["late_box_credit_cents"]
+    return 0
+
+
+def spoiled_refund(payment: dict) -> int:
+    """R3/R12: full refund of the order, capped at the payment's remaining amount."""
+    remaining = payment.get("remaining")
+    if remaining is None:
+        remaining = max(0, to_cents(payment.get("paid", 0)) - to_cents(payment.get("refunded", 0)))
+    return max(0, to_cents(remaining))
+
+
+# ---------------------------------------------------------------------------
+# Approvals
+# ---------------------------------------------------------------------------
+
+def needs_approval(amount_cents: int) -> bool:
+    """R4: refunds strictly above $60 need approval; exactly $60 does not."""
+    return to_cents(amount_cents) > POLICY_CONFIG["approval_threshold_cents"]
+
+
+# ---------------------------------------------------------------------------
+# Cutoffs (R5) — all date math against virtual_now, never system clock
+# ---------------------------------------------------------------------------
+
+def _parse_ts(ts) -> Optional[datetime]:
+    if ts is None:
+        return None
+    if isinstance(ts, datetime):
+        dt = ts
+    else:
+        try:
+            dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def cutoff_for_week(cutoffs, week: str) -> Optional[datetime]:
+    """Find the cutoff timestamp for a week from kitchen_get_cutoffs output."""
+    for c in cutoffs or []:
+        if c.get("week") == week:
+            return _parse_ts(c.get("cutoff_at"))
+    return None
+
+
+def can_skip(week: str, virtual_now, cutoffs) -> bool:
+    """R5: skip allowed only strictly before the week's cutoff."""
+    now = _parse_ts(virtual_now)
+    cutoff = cutoff_for_week(cutoffs, week)
+    if now is None or cutoff is None:
+        return False  # unknown cutoff -> never guess (R8); safest is no skip
+    return now < cutoff
+
+
+# ---------------------------------------------------------------------------
+# Escalation & ambiguity
+# ---------------------------------------------------------------------------
+
+def requires_person(facts: dict) -> bool:
+    """R6: allergy/illness/injury/legal/health-safety always go to a person."""
+    return facts.get("issue") == POLICY_CONFIG["escalation_issue"]
+
+
+def is_unclear(facts: dict, order: Optional[dict]) -> bool:
+    """R8: unclear issue or no resolvable order -> ask, never guess."""
+    if facts.get("issue") in (None, POLICY_CONFIG["unclear_issue"]):
+        return True
+    if facts.get("issue") in ("missing_ingredient", "late_box", "spoiled_warm") and not order:
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Decisions
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Decision:
+    action: str            # escalate | ask | credit | refund | request_approval | skip | skip_too_late | no_action
+    amount_cents: int = 0
+    status: Optional[str] = None
+    reply: Optional[str] = None
+    week: Optional[str] = None
+
+
+def decide(facts: dict, order: Optional[dict], payment: Optional[dict],
+           virtual_now, cutoffs=None) -> Decision:
+    """Deterministic ticket decision. Escalation checked before any money moves."""
+    issue = facts.get("issue")
+
+    if requires_person(facts):  # R6: before any money movement
+        return Decision(action="escalate", status="with_person",
+                        reply=reply_escalation())
+
+    if is_unclear(facts, order):  # R8
+        return Decision(action="ask", status="waiting_on_customer",
+                        reply=reply_ask())
+
+    if issue == "missing_ingredient":  # R1
+        amt = missing_ingredient_credit(order)
+        return Decision(action="credit", amount_cents=amt, status="solved",
+                        reply=reply_credit(amt))
+
+    if issue == "late_box":  # R2
+        amt = late_box_credit(facts.get("lateness_days"))
+        if amt <= 0:
+            return Decision(action="no_action", status="solved",
+                            reply=reply_no_credit())
+        return Decision(action="credit", amount_cents=amt, status="solved",
+                        reply=reply_credit(amt))
+
+    if issue == "spoiled_warm":  # R3 / R4 / R12
+        amt = spoiled_refund(payment or {})
+        if amt <= 0:
+            return Decision(action="no_action", status="solved",
+                            reply=reply_no_credit())
+        if needs_approval(amt):  # R4: hold, request approval in refunds channel
+            return Decision(action="request_approval", amount_cents=amt,
+                            status=None, reply=None)
+        return Decision(action="refund", amount_cents=amt, status="solved",
+                        reply=reply_refund(amt))
+
+    if issue == "skip":  # R5
+        week = facts.get("week") or (order or {}).get("week")
+        if can_skip(week, virtual_now, cutoffs):
+            return Decision(action="skip", status="solved", week=week,
+                            reply=reply_skipped(week))
+        return Decision(action="skip_too_late", status="solved", week=week,
+                        reply=reply_skip_too_late(week))
+
+    return Decision(action="ask", status="waiting_on_customer", reply=reply_ask())
+
+
+# ---------------------------------------------------------------------------
+# Reply templates (R7) — short, plain, action + amount, signed.
+# Customer text never flows into replies.
+# ---------------------------------------------------------------------------
+
+def _sign(text: str) -> str:
+    return f"{text}\n\n— {POLICY_CONFIG['reply_signature']}"
+
+
+def reply_credit(amount_cents: int) -> str:
+    return _sign(f"We're sorry about your box. We've added a {dollars_str(amount_cents)} store credit to your account.")
+
+
+def reply_refund(amount_cents: int) -> str:
+    return _sign(f"We're sorry about your box. We've refunded {dollars_str(amount_cents)} to your payment method.")
+
+
+def reply_no_credit() -> str:
+    return _sign("Thanks for letting us know. We looked into it and no credit is due for this order.")
+
+
+def reply_skipped(week: str) -> str:
+    return _sign(f"We've skipped your box for {week}.")
+
+
+def reply_skip_too_late(week: str) -> str:
+    return _sign(f"It's too late to skip {week} — that box is already being packed.")
+
+
+def reply_escalation() -> str:
+    return _sign("Thanks for letting us know. A person will write back to you shortly.")
+
+
+def reply_ask() -> str:
+    return _sign("Thanks for writing in. Could you tell us which order this is about and what went wrong?")
+
+
+def reply_refund_pending() -> str:
+    return _sign("Thanks for letting us know. We're reviewing a refund for your order and will follow up shortly.")
+
+
+def reply_refund_rejected() -> str:
+    return _sign("We're sorry — your refund request was not approved. A person will follow up with you.")
+
+
+# ---------------------------------------------------------------------------
+# Packing report (R11)
+# ---------------------------------------------------------------------------
+
+def box_count(subscriptions) -> int:
+    """R11: count of subscriptions with status == 'active'."""
+    return sum(1 for s in subscriptions or [] if s.get("status") == "active")
+
+
+def packing_report_text(week: str, count: int) -> str:
+    return f"Packing report for {week}: {count} boxes to pack."
+
+
+# ---------------------------------------------------------------------------
+# Idempotency keys
+# ---------------------------------------------------------------------------
+
+def idem(*parts) -> str:
+    """Deterministic idempotency key: product:version:action:entity."""
+    return ":".join([POLICY_CONFIG["product_id"], POLICY_CONFIG["version"]] + [str(p) for p in parts])

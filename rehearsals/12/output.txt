@@ -1,0 +1,13 @@
+     0.0s queued: queued
+     1.0s discovering: discover
+    79.1s building: analyse
+   105.2s building: examine
+   221.3s building: implement (attempt 1)
+   494.6s testing: evaluate (attempt 1)
+   496.7s building: implement (attempt 2)
+   606.8s building: implement (attempt 3)
+   663.9s building: implement (attempt 4)
+   708.9s deploying: deploy
+   709.9s live: live
+  FAIL first build is live and not the fallback {'state': 'live', 'stage': 'live', 'note': 'bramble-box-cdb7f5@v1 is live (247e22114d)', 'release': 'v1'}
+0/1 checks passed, $0.0039

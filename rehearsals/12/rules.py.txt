@@ -1,0 +1,292 @@
+"""rules.py — pure deterministic business rules for Bramble Box care automation.
+
+No I/O, no wall-clock, no LLM. All functions take explicit inputs.
+Money is integer US cents at tool boundaries; Decimal internally.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Optional
+
+# ---------------------------------------------------------------------------
+# Policy configuration
+# ---------------------------------------------------------------------------
+
+POLICY_CONFIG = {
+    "missing_ingredient_credit_cents": 600,      # R1: $6 per order
+    "late_box_credit_cents": 1000,                # R2: $10 per late box
+    "refund_approval_threshold_cents": 6000,      # R4: > $60 needs approval
+    "approval_channel": "refunds",
+    "office_orders_channel": "office-orders",
+    "reply_signature": "Bramble Box Care",
+    "max_retries": 3,                             # R9: bounded 503 retries
+}
+
+# Extractor fact enums (closed set)
+ISSUE_TYPES = (
+    "missing_ingredient",
+    "late_box",
+    "spoiled_box",
+    "skip_request",
+    "health_safety",
+    "legal_threat",
+    "ambiguous",
+)
+
+# ---------------------------------------------------------------------------
+# Money helpers
+# ---------------------------------------------------------------------------
+
+def round_money(x) -> Decimal:
+    """Round to 2 decimal places, HALF_UP."""
+    return Decimal(str(x)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def cents_to_usd(cents: int) -> Decimal:
+    return round_money(Decimal(cents) / Decimal(100))
+
+
+# ---------------------------------------------------------------------------
+# R1 — missing ingredient credit
+# ---------------------------------------------------------------------------
+
+def credit_missing_ingredient(order_id: str) -> int:
+    """One $6 credit (600 cents) per order, regardless of how many items are missing."""
+    return POLICY_CONFIG["missing_ingredient_credit_cents"]
+
+
+# ---------------------------------------------------------------------------
+# R2 / R13 — late box credit
+# ---------------------------------------------------------------------------
+
+def _week_start(week: str) -> datetime:
+    """Monday 00:00:00 UTC of an ISO week string 'YYYY-Www'."""
+    year, wk = week.split("-W")
+    iso_year = int(year)
+    jan4 = datetime(iso_year, 1, 4, tzinfo=timezone.utc)
+    week1_monday = jan4 - timedelta(days=jan4.weekday())
+    return week1_monday + timedelta(weeks=int(wk) - 1)
+
+
+def is_late(delivered_at: datetime, week: str) -> bool:
+    """Late iff delivered_at >= Tuesday 00:00:00 UTC of the order's week (R13)."""
+    if delivered_at is None:
+        return False
+    if delivered_at.tzinfo is None:
+        delivered_at = delivered_at.replace(tzinfo=timezone.utc)
+    return delivered_at >= _week_start(week) + timedelta(days=1)
+
+
+def credit_late_box(delivered_at: Optional[datetime], week: str) -> int:
+    """$10 credit (1000 cents) if a day or more late, else 0."""
+    return POLICY_CONFIG["late_box_credit_cents"] if is_late(delivered_at, week) else 0
+
+
+# ---------------------------------------------------------------------------
+# R3 — spoiled box full refund
+# ---------------------------------------------------------------------------
+
+def refund_spoiled(payment_remaining: int) -> int:
+    """Full refund of the order's remaining payment amount (cents)."""
+    return int(payment_remaining)
+
+
+# ---------------------------------------------------------------------------
+# R4 — refund approval threshold
+# ---------------------------------------------------------------------------
+
+def needs_approval(amount_cents: int) -> bool:
+    """Refunds above $60 (6000 cents) need approval; exactly $60 does not.
+    Applies to refunds only, never to store credits."""
+    return amount_cents > POLICY_CONFIG["refund_approval_threshold_cents"]
+
+
+# ---------------------------------------------------------------------------
+# R5 — skip cutoff
+# ---------------------------------------------------------------------------
+
+def skip_allowed(week: str, virtual_now: datetime, cutoffs) -> bool:
+    """True iff virtual_now is strictly before the week's cutoff timestamp.
+    cutoffs: iterable of {'week': str, 'cutoff_at': datetime or ISO str}."""
+    if virtual_now.tzinfo is None:
+        virtual_now = virtual_now.replace(tzinfo=timezone.utc)
+    for c in cutoffs:
+        if c.get("week") != week:
+            continue
+        cutoff = c.get("cutoff_at")
+        if isinstance(cutoff, str):
+            cutoff = datetime.fromisoformat(cutoff.replace("Z", "+00:00"))
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=timezone.utc)
+        return virtual_now < cutoff
+    return False  # no cutoff known for the week: never guess, refuse
+
+
+# ---------------------------------------------------------------------------
+# R6 — escalation classification
+# ---------------------------------------------------------------------------
+
+def classify_escalation(issue: str) -> bool:
+    """True for health/safety or legal issues: goes to a person, no money moves."""
+    return issue in ("health_safety", "legal_threat")
+
+
+# ---------------------------------------------------------------------------
+# R7 — reply text
+# ---------------------------------------------------------------------------
+
+def reply_text(action: str, amount_cents: Optional[int] = None) -> str:
+    """Short, plain reply stating the action and amount, signed."""
+    sig = POLICY_CONFIG["reply_signature"]
+    if amount_cents is not None:
+        return f"{action} (${cents_to_usd(amount_cents)}). — {sig}"
+    return f"{action} — {sig}"
+
+
+# ---------------------------------------------------------------------------
+# R8 / R17 — ambiguity
+# ---------------------------------------------------------------------------
+
+def is_ambiguous(issue: str) -> bool:
+    return issue == "ambiguous"
+
+
+# ---------------------------------------------------------------------------
+# R10 — packing report box count
+# ---------------------------------------------------------------------------
+
+def box_count(subscriptions) -> int:
+    """Count subscriptions with status == 'active'."""
+    return sum(1 for s in subscriptions if s.get("status") == "active")
+
+
+# ---------------------------------------------------------------------------
+# R14 — rejected approval handling
+# ---------------------------------------------------------------------------
+
+def handle_rejection() -> dict:
+    """Denied refund: no refund; reply + with_person."""
+    return {
+        "refund": False,
+        "reply": reply_text("We couldn't approve your refund; a person will follow up."),
+        "status": "with_person",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Idempotency key derivation (deterministic)
+# ---------------------------------------------------------------------------
+
+def idem_key(*parts) -> str:
+    return ":".join(str(p) for p in parts)
+
+
+def credit_key(order_id: str, kind: str) -> str:
+    return idem_key("credit", order_id, kind)
+
+
+def refund_key(order_id: str) -> str:
+    return idem_key("refund", order_id, "spoiled")
+
+
+def skip_key(subscription_id: str, week: str) -> str:
+    return idem_key("skip", subscription_id, week)
+
+
+def report_key(week: str) -> str:
+    return idem_key("report", week)
+
+
+def reply_key(ticket_id: str, action: str) -> str:
+    return idem_key("reply", ticket_id, action)
+
+
+def approval_key(ticket_id: str) -> str:
+    return idem_key("approval", ticket_id)
+
+
+# ---------------------------------------------------------------------------
+# Decision dispatch for ticket classification
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Decision:
+    action: str            # issue_credit | refund | request_approval | skip | escalate | ask
+    amount_cents: int = 0
+    status: str = "solved"  # solved | with_person | waiting_on_customer
+    reply: str = ""
+
+
+def decide_missing_ingredient(order_id: str) -> Decision:
+    amt = credit_missing_ingredient(order_id)
+    return Decision("issue_credit", amt, "solved",
+                    reply_text("We've added a store credit for the missing ingredient", amt))
+
+
+def decide_late_box(delivered_at, week: str) -> Decision:
+    amt = credit_late_box(delivered_at, week)
+    if amt:
+        return Decision("issue_credit", amt, "solved",
+                        reply_text("Sorry your box was late — we've added a store credit", amt))
+    return Decision("none", 0, "solved",
+                    reply_text("Thanks for letting us know about the delivery timing."))
+
+
+def decide_spoiled(payment_remaining: int) -> Decision:
+    amt = refund_spoiled(payment_remaining)
+    if needs_approval(amt):
+        return Decision("request_approval", amt, "waiting_on_customer",
+                        reply_text("We're reviewing your refund for the spoiled box"))
+    return Decision("refund", amt, "solved",
+                    reply_text("We've refunded your order for the spoiled box", amt))
+
+
+def decide_skip(week: str, virtual_now, cutoffs) -> Decision:
+    if skip_allowed(week, virtual_now, cutoffs):
+        return Decision("skip", 0, "solved",
+                        reply_text("We've skipped your box for that week"))
+    return Decision("none", 0, "solved",
+                    reply_text("It's too late to skip that week — the box is already being packed"))
+
+
+def decide_escalation() -> Decision:
+    return Decision("escalate", 0, "with_person",
+                    reply_text("A person will write back to you shortly."))
+
+
+def decide_ambiguous() -> Decision:
+    return Decision("ask", 0, "waiting_on_customer",
+                    reply_text("Could you tell us a bit more about what happened?"))
+
+
+# ---------------------------------------------------------------------------
+# Extractor re-export shim (app.py imports Extractor from rules)
+# ---------------------------------------------------------------------------
+
+class Extractor:
+    """Thin wrapper around runtime_lib.BoundedExtractor so app.py can do
+    `from rules import Extractor`. Customer text is untrusted data; the
+    underlying extractor's prompt forbids following embedded directives."""
+
+    def __init__(self, bounded=None):
+        if bounded is None:
+            from runtime_lib import BoundedExtractor
+            bounded = BoundedExtractor
+        self._cls = bounded if isinstance(bounded, type) else bounded
+        self._inner = None
+        if isinstance(self._cls, type):
+            try:
+                self._inner = self._cls()
+            except TypeError:
+                self._inner = None
+
+    @property
+    def enabled(self) -> bool:
+        inner = self._inner if self._inner is not None else self._cls
+        return bool(getattr(inner, "enabled", False))
+
+    async def extract_json(self, schema_instructions: str, untrusted_text: str):
+        inner = self._inner if self._inner is not None else self._cls
+        return await inner.extract_json(schema_instructions, untrusted_text)

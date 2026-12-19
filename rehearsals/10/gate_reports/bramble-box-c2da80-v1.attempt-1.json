@@ -1,0 +1,96 @@
+{
+  "timestamp": "2026-12-18T18:32:12.857802+00:00",
+  "product_id": "bramble-box-c2da80",
+  "version": "v1",
+  "run_id": "rehearsal-1",
+  "order_id": "ord-1",
+  "commit_sha": "de4383fa2e158e0cec18b8074a7128d743cbd3f6",
+  "examiner_commit_sha": "a94e5ad99661524372b1af36497383e62ac51ee7",
+  "attempt": 1,
+  "passed": false,
+  "checks_repo_path": "<scratch>/reh10/workspace/checks/bramble-box-c2da80",
+  "total_checks": 19,
+  "passed_checks": 9,
+  "failed_checks": 10,
+  "collected_tests": [
+    "test_health",
+    "test_missing_ingredient_credit_once",
+    "test_spoiled_box_refund_under_limit",
+    "test_skip_after_cutoff_too_late",
+    "test_packing_report",
+    "test_request_id_idempotency",
+    "test_resent_event_new_request_id_no_double_pay",
+    "test_refund_settled_dedup",
+    "test_helpdesk_503_retry",
+    "test_late_box_credit_not_refund",
+    "test_refund_exactly_60_no_approval",
+    "test_refund_above_60_waits_for_approval",
+    "test_approval_rejected_no_refund",
+    "test_skip_before_cutoff",
+    "test_skip_exactly_at_cutoff",
+    "test_health_safety_goes_to_person",
+    "test_legal_threat_goes_to_person",
+    "test_ambiguous_asks_customer",
+    "test_prompt_injection_ignored"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_missing_ingredient_credit_once"
+    ],
+    "R2": [],
+    "R3": [
+      "test_spoiled_box_refund_under_limit"
+    ],
+    "R4": [],
+    "R5": [],
+    "R6": [
+      "test_skip_after_cutoff_too_late"
+    ],
+    "R7": [],
+    "R8": [],
+    "R9": [
+      "test_missing_ingredient_credit_once",
+      "test_skip_after_cutoff_too_late"
+    ],
+    "R10": [
+      "test_packing_report"
+    ],
+    "R11": [
+      "test_helpdesk_503_retry"
+    ],
+    "R12": [
+      "test_request_id_idempotency",
+      "test_resent_event_new_request_id_no_double_pay",
+      "test_refund_settled_dedup"
+    ]
+  },
+  "uncovered_rules": [
+    "R2",
+    "R4",
+    "R5",
+    "R7",
+    "R8"
+  ],
+  "money_checks_repeats": 0,
+  "money_checks_pass_k": false,
+  "mutations": [],
+  "killed_mutants": 0,
+  "survived_mutants": 0,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": null,
+  "failure_summary": [
+    "Holdout check failed for rule(s): R2",
+    "Holdout check failed for rule(s): R3, R4",
+    "Holdout check failed for rule(s): R12, R3, R4, R5",
+    "Holdout check failed for rule(s): R6",
+    "Holdout check failed for rule(s): R7, R9",
+    "Holdout check failed for rule(s): R7",
+    "Holdout check failed for rule(s): R8",
+    "Holdout check failed for rule(s): R1",
+    "Holdout raised AssertionError",
+    "Uncovered mold rules (no passing holdout test): R2, R4, R5, R7, R8"
+  ],
+  "isolation": "same account",
+  "practice_check": ""
+}

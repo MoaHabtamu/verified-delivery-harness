@@ -1,0 +1,138 @@
+{
+  "timestamp": "2026-12-16T18:03:48.307920+00:00",
+  "product_id": "halden-trail-766ba5",
+  "version": "v1",
+  "run_id": "01a28000-bc76-7294-9758-49b255b10de6",
+  "order_id": "halden-order-1",
+  "commit_sha": "a0785412ae83d6472d4e8c335b448a68c1b546d5",
+  "examiner_commit_sha": "53b2982116241f155be5ec429a9fc366887b725e",
+  "attempt": 1,
+  "passed": true,
+  "checks_repo_path": "/home/moaa/.t3/scratch/2026-12-15-halden-trail-returns-desk-open-9a65dd06/runs/run2/workspace/checks/halden-trail-766ba5",
+  "total_checks": 10,
+  "passed_checks": 10,
+  "failed_checks": 0,
+  "collected_tests": [
+    "test_r1_r5_standard_return",
+    "test_r10_approval_and_duplicate_event",
+    "test_r2_late_return_credit_offer",
+    "test_r3_defect_replacement",
+    "test_r4_final_sale_and_prompt_injection",
+    "test_r6_cap_and_r7_incomplete_deduction",
+    "test_r8_gift_and_request_idempotency",
+    "test_r9_missing_id_and_r11_escalations",
+    "test_exact_policy_boundaries",
+    "test_r12_kit_and_503_retry"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_r1_r5_standard_return"
+    ],
+    "R2": [
+      "test_r1_r5_standard_return",
+      "test_r2_late_return_credit_offer"
+    ],
+    "R3": [
+      "test_r3_defect_replacement"
+    ],
+    "R4": [
+      "test_r3_defect_replacement",
+      "test_r4_final_sale_and_prompt_injection"
+    ],
+    "R5": [
+      "test_r1_r5_standard_return"
+    ],
+    "R6": [
+      "test_r6_cap_and_r7_incomplete_deduction"
+    ],
+    "R7": [
+      "test_r6_cap_and_r7_incomplete_deduction"
+    ],
+    "R8": [
+      "test_r8_gift_and_request_idempotency"
+    ],
+    "R9": [
+      "test_r9_missing_id_and_r11_escalations"
+    ],
+    "R10": [
+      "test_r10_approval_and_duplicate_event"
+    ],
+    "R11": [
+      "test_r9_missing_id_and_r11_escalations"
+    ],
+    "R12": [
+      "test_r12_kit_and_503_retry"
+    ]
+  },
+  "uncovered_rules": [],
+  "money_checks_repeats": 3,
+  "money_checks_pass_k": true,
+  "mutations": [
+    {
+      "mutant_id": "AST-FLIP-GT",
+      "description": "Flip '>' comparison to '<' at rules.py:381",
+      "target_rule": "threshold",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_r1_r5_standard_return",
+        "test_r10_approval_and_duplicate_event",
+        "test_r6_cap_and_r7_incomplete_deduction",
+        "test_r9_missing_id_and_r11_escalations",
+        "test_exact_policy_boundaries",
+        "test_r12_kit_and_503_retry"
+      ]
+    },
+    {
+      "mutant_id": "AST-BOUNDARY-GT",
+      "description": "Off-by-one boundary '>' -> '>=' at rules.py:381",
+      "target_rule": "boundary",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_exact_policy_boundaries"
+      ]
+    },
+    {
+      "mutant_id": "AST-FLIP-LTE",
+      "description": "Flip '<=' comparison at rules.py:364",
+      "target_rule": "window",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_r1_r5_standard_return",
+        "test_r10_approval_and_duplicate_event",
+        "test_r2_late_return_credit_offer",
+        "test_r6_cap_and_r7_incomplete_deduction",
+        "test_r8_gift_and_request_idempotency",
+        "test_r9_missing_id_and_r11_escalations",
+        "test_exact_policy_boundaries",
+        "test_r12_kit_and_503_retry"
+      ]
+    },
+    {
+      "mutant_id": "AST-BOUNDARY-LT",
+      "description": "Off-by-one boundary '<=' -> '<' at rules.py:364",
+      "target_rule": "boundary",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_exact_policy_boundaries"
+      ]
+    },
+    {
+      "mutant_id": "MUT-NO-IDEMPOTENCY",
+      "description": "Disable delivery and side-effect idempotency caches in runtime_lib.py",
+      "target_rule": "idempotency",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    }
+  ],
+  "killed_mutants": 4,
+  "survived_mutants": 1,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": 0.8,
+  "failure_summary": []
+}

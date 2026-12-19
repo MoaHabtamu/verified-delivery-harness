@@ -3,13 +3,72 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import logging
+import os
 import sys
 
 import uvicorn
 
+from delivery_harness.builder import drop_to_nobody_kwargs
 from delivery_harness.config import HarnessConfig
 from delivery_harness.ledger import LedgerStore
 from delivery_harness.server import create_front_door_app
+
+
+def _startup_warnings(cfg: HarnessConfig, *, serving_http: bool) -> None:
+    """Say loudly, before a graded run is spent, what this process cannot do."""
+    log = logging.getLogger("delivery_harness")
+    if not (cfg.openai_api_key or cfg.anthropic_api_key):
+        log.warning(
+            "NO MODEL KEY: unless an order brings a model gateway, only the Halden Trail template can be built; "
+            "any other client gets the zero-money safe fallback. Set OPENAI_API_KEY / ANTHROPIC_API_KEY "
+            "(or SIMHOURS_MODEL_*) before starting a graded run."
+        )
+    quoted = sorted(k for k, v in os.environ.items() if k.startswith(("HARNESS_", "SIMHOURS_", "OPENAI_", "ANTHROPIC_")) and v[:1] in ("'", '"') and v[-1:] == v[:1])
+    if quoted:
+        log.warning("QUOTES IN THE VALUE of %s: docker --env-file keeps them, so write NAME=value without quotes.", ", ".join(quoted))
+    if not drop_to_nobody_kwargs():
+        log.warning(
+            "ONE ACCOUNT FOR EVERYTHING: built code runs under this same account and could read checks/, and the gate reports "
+            "will say so. For a graded run use the container as root, with its default capabilities (README, 'docker run')."
+        )
+    if serving_http and not cfg.registration_secret and not cfg.allow_unsigned_dev:
+        if cfg.sandbox_model_mode or os.getenv("SIMHOURS_WORKDIR"):
+            # The sandbox page documents no signing secret, so an unsigned front door is the only one it can call.
+            cfg.allow_unsigned_dev = True
+            log.warning(
+                "SANDBOX WITHOUT SIGNING SECRET: accepting unsigned front-door calls. "
+                "Set SIMHOURS_SIGNING_SECRET to require Standard Webhooks signatures."
+            )
+        else:
+            log.warning("NO SIGNING SECRET: every front-door call will get 401. Set SIMHOURS_SIGNING_SECRET.")
+
+
+async def _run_relay(cfg: HarnessConfig) -> int:
+    """Serve over the relay; the local HTTP server only answers health checks and the products' own events."""
+    from delivery_harness.relay import RelayAuthError, RelayRunner
+
+    cfg.transport = "relay"
+    cfg.require_https_world = True
+    app, orch = create_front_door_app(cfg)
+    runner = RelayRunner(cfg, orch)
+    orch.event_sender = runner.send_event
+    server = uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="info"))
+    serving = asyncio.create_task(server.serve())
+    relaying = asyncio.create_task(runner.run())
+    try:
+        await asyncio.wait({serving, relaying}, return_when=asyncio.FIRST_COMPLETED)
+        if relaying.done():
+            relaying.result()
+        return 0
+    except RelayAuthError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        relaying.cancel()
+        server.should_exit = True
+        await asyncio.gather(relaying, serving, return_exceptions=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,6 +79,12 @@ def main(argv: list[str] | None = None) -> int:
     serve_p.add_argument("--host", default=None, help="Bind host (default: $HOST or 0.0.0.0)")
     serve_p.add_argument("--port", type=int, default=None, help="Bind port (default: $PORT or 8080)")
     serve_p.add_argument("--allow-unsigned-dev", action="store_true", help="Allow unsigned calls when no secret is set")
+
+    relay_p = sub.add_parser(
+        "relay", help="Connect out to the Sim Hours relay ($SIMHOURS_RELAY_URL, $SIMHOURS_RELAY_KEY); no public address"
+    )
+    relay_p.add_argument("--host", default="127.0.0.1", help="Local bind host (default: 127.0.0.1)")
+    relay_p.add_argument("--port", type=int, default=None, help="Local port (default: $PORT or 8080)")
 
     sub.add_parser("report", help="Regenerate RELEASES.md and RESULTS.md from ledger/ and deliveries/")
 
@@ -43,10 +108,26 @@ def main(argv: list[str] | None = None) -> int:
             cfg.port = args.port
         if args.allow_unsigned_dev:
             cfg.allow_unsigned_dev = True
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+        _startup_warnings(cfg, serving_http=True)
+        # Only a malformed or reserved-domain world address (the contract check's) is skipped; http worlds build.
+        cfg.require_https_world = True
 
         app, _orch = create_front_door_app(cfg)
         uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info")
         return 0
+
+    if args.command == "relay":
+        if not cfg.relay_url or not cfg.relay_key:
+            print("error: set SIMHOURS_RELAY_URL and SIMHOURS_RELAY_KEY", file=sys.stderr)
+            return 2
+        cfg.host = args.host
+        if args.port is not None:
+            cfg.port = args.port
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        _startup_warnings(cfg, serving_http=False)
+        return asyncio.run(_run_relay(cfg))
 
     if args.command == "report":
         ledger = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir)

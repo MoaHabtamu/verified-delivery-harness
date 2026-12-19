@@ -338,7 +338,8 @@ async def test_failed_stage_ledger_records_partial_spend_and_truncation_retry(tm
     # 3. Truncated code fence stripping in extract_python_code
     assert extract_python_code("```python\ndef f():\n    return 1") == "def f():\n    return 1\n"
 
-    # 4. ANY unmapped rule (even moves_money=False, e.g. safety escalation) MUST fail validation strictly!
+    # 4. ANY unmapped rule (even moves_money=False, e.g. safety escalation) stays unmapped, so that the gate refuses the build
+    # (tests/test_round23_fixes.py::test_the_gate_refuses_a_rule_without_a_check)
     mold_soft = ProductMold(
         product_id="softco", version="v1", client_name="SoftCo", order_id="o-soft", run_id="r-soft", summary="s",
         rules=[
@@ -361,8 +362,8 @@ async def test_failed_stage_ledger_records_partial_spend_and_truncation_retry(tm
         )
 
     llm.complete = soft_ex_llm  # type: ignore[method-assign]
-    with pytest.raises(RuntimeError, match="SAFE1"):
-        await examiner.run(order=order, mold=mold_soft)
+    soft_checks, _ = await examiner.run(order=order, mold=mold_soft)
+    assert not json.loads((soft_checks / "coverage_map.json").read_text())["rule_coverage"].get("SAFE1")
 
 
 @pytest.mark.asyncio
@@ -506,11 +507,10 @@ async def test_blind_r2_probes_all_closed(tmp_path: Path, monkeypatch):
     from delivery_harness.product_template.runtime_lib import DeliverPayload
     from delivery_harness.security import verify_simhours_request
 
-    # 1. Non-ASCII bearer token returns clean AuthResult(ok=False) (401, never 500)
+    # 1. Non-ASCII signature headers return clean AuthResult(ok=False) (401, never 500)
     auth = verify_simhours_request(
         secret="ascii-secret",
-        authorization_header="Bearer tok-émoji-🔑",
-        signature_header="t=1,v1=abc",
+        headers={"webhook-id": "msg-é", "webhook-timestamp": "1²", "webhook-signature": "v1,émoji-🔑"},
         raw_body=b"{}",
     )
     assert auth.ok is False
@@ -2196,7 +2196,7 @@ async def test_blind_r8_probes_all_closed(tmp_path: Path, monkeypatch: pytest.Mo
     orch = HarnessOrchestrator(cfg)
     from delivery_harness.models import DeliverResponse
 
-    async def _ok_deliver(req):
+    async def _ok_deliver(req, budget_s=None):
         return DeliverResponse(request_id=req.request_id, status="handled", served_by_version="v1", summary="ok"), False, {}
 
     monkeypatch.setattr(orch.deployer, "deliver", _ok_deliver)
@@ -2290,9 +2290,9 @@ async def test_blind_r8_probes_all_closed(tmp_path: Path, monkeypatch: pytest.Mo
     # 5a. Request approval on ORD-APR-FAIL, then fail payments_get_order on approval.decided -> MUST raise (NOT pay $412!)
     await h_r8(DeliverPayload(request_id="r8-a1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-A1", "order_id": "ORD-APR-FAIL", "body": "Unused tent refund"}), rw8, st_r8, ext_r8)
     aid_r8 = rw8.approvals[-1]["approval_id"]
-    # Also test 2nd distinct ticket hitting line_approval_lock -> posts note + with_person
+    # A 2nd ticket about the same item while the first waits is answered, and asks for no second approval
     s_dup_t, _ = await h_r8(DeliverPayload(request_id="r8-a2", kind="ticket.created", virtual_now="2026-12-14T10:01:00Z", payload={"ticket_id": "T-A2", "order_id": "ORD-APR-FAIL", "body": "Unused tent refund"}), rw8, st_r8, ext_r8)
-    assert s_dup_t == "deferred" and rw8.statuses.get("T-A2") == "with_person"
+    assert s_dup_t == "handled" and rw8.statuses.get("T-A2") == "solved" and len(rw8.approvals) == 1
     rw8.fail_get_order = True
     with pytest.raises(RuntimeError, match="503 upstream"):
         await h_r8(DeliverPayload(request_id="r8-a3", kind="approval.decided", virtual_now="2026-12-14T10:02:00Z", payload={"event_id": "ev-r8-fail", "approval_id": aid_r8, "approved": True, "amount": 412.00}), rw8, st_r8, ext_r8)
@@ -2724,6 +2724,292 @@ async def test_blind_r9_probes_all_closed(tmp_path: Path, monkeypatch: pytest.Mo
         turns=[], previous_mold=None, conv_rel="conversations/p-tr.json",
     )
     assert seen_max_tokens == [6144, 12288] and m_tr.summary == "Complete"
+
+
+@pytest.mark.asyncio
+async def test_blind_r10_probes_all_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Close ALL Blind Audit R10 findings from Opus, Sol, and Neon."""
+    import importlib.util
+
+    from delivery_harness.builder import BuilderStage
+    from delivery_harness.config import HarnessConfig
+    from delivery_harness.discovery import DiscoveryStage
+    from delivery_harness.examiner import ExaminerStage
+    from delivery_harness.gate import ReleaseGate
+    from delivery_harness.ledger import LedgerStore
+    from delivery_harness.llm import BudgetExceededError, LLMResponse, MeteredLLMClient
+    from delivery_harness.models import (
+        ConversationTurn,
+        MoldRule,
+        ProductMold,
+        ServiceToolSpec,
+        SubmitOrderRequest,
+        WorldConfig,
+    )
+    from delivery_harness.product_template.runtime_lib import (
+        ApprovalGuardError,
+        BoundedExtractor,
+        DeliverPayload,
+        ProductWorldClient,
+        StateStore,
+    )
+    from delivery_harness.repo_manager import RepoManager
+
+    cfg = HarnessConfig.from_env(base_dir=tmp_path / "r10_ws")
+    ledger = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir)
+    repos = RepoManager(cfg)
+    wc_cfg = WorldConfig(mcp_url="http://127.0.0.1/mcp", factory_token="f", app_token="a")
+
+    # 1. Opus B1: Write tools with read-like words are NEVER misclassified as read-only;
+    #    AND live tools/list schema declaring idempotency_key overrides name heuristics!
+    st_b1 = StateStore(tmp_path / "b1.sqlite")
+    wc_b1 = ProductWorldClient("http://127.0.0.1:1/mcp", "tok", st_b1, approval_limit_usd=250.0)
+    try:
+        for must_be_write in (
+            "payments_refund_balance",
+            "payments_balance_transfer",
+            "payments_verify_and_release",
+            "stock_count_adjust",
+            "inventory_check_in",
+            "dispatch_report_delay",
+        ):
+            assert wc_b1._is_read_only_tool(must_be_write) is False, must_be_write
+            with pytest.raises(ValueError, match="idempotency_key"):
+                await wc_b1.call_tool(must_be_write, {"amount": 10.0})
+        for money_write in ("payments_refund_balance", "payments_balance_transfer"):
+            with pytest.raises(ApprovalGuardError):
+                await wc_b1.call_tool(money_write, {"amount": 9999.0}, idempotency_key="k1")
+
+        # Schema-driven classification: a tool named `payments_status_special` that declares `idempotency_key` in tools/list MUST be treated as write!
+        async def _rpc_schema(method, params=None, notify=False):
+            if method == "initialize":
+                return {}
+            if method == "tools/list":
+                return {
+                    "tools": [
+                        {
+                            "name": "payments_status_special",
+                            "inputSchema": {"type": "object", "properties": {"amount": {"type": "number"}, "idempotency_key": {"type": "string"}}},
+                        }
+                    ]
+                }
+            return {"structuredContent": {"ok": True}}
+
+        monkeypatch.setattr(wc_b1, "_rpc", _rpc_schema)
+        with pytest.raises(ApprovalGuardError):
+            await wc_b1.call_tool("payments_status_special", {"amount": 9999.0}, idempotency_key="k-s1")
+        with pytest.raises(ValueError, match="idempotency_key"):
+            await wc_b1.call_tool("payments_status_special", {"amount": 10.0})
+    finally:
+        await wc_b1.aclose()
+
+    # 2. Sol #1 (single-line wrong-item match -> ask_id, $0), Sol #2 (E4 declined replacement >$250 approval -> pays refund!),
+    #    and Opus B2 (outage-deferred v1 ticket retried on v2 evaluates under v1's $250 limit, refunding $172 immediately!)
+    v1_dir, _, _ = _load_generated_halden(tmp_path / "r10_v1", holiday=False)
+    v2_dir, _, _ = _load_generated_halden(tmp_path / "r10_v2", holiday=True)
+
+    def _load_app_handler(d: Path, modname: str):
+        for k in ("rules", "extractor", "runtime_lib"):
+            sys.modules.pop(k, None)
+        sys.path.insert(0, str(d))
+        try:
+            sp = importlib.util.spec_from_file_location(modname, d / "app.py")
+            assert sp and sp.loader
+            m = importlib.util.module_from_spec(sp)
+            sp.loader.exec_module(m)
+            return m.handle_delivery
+        finally:
+            if str(d) in sys.path:
+                sys.path.remove(str(d))
+
+    h_v1 = _load_app_handler(v1_dir, "halden_r10_v1")
+    h_v2 = _load_app_handler(v2_dir, "halden_r10_v2")
+    st_h = StateStore(tmp_path / "r10_halden.sqlite")
+    ext_h = BoundedExtractor()
+
+    class R10World:
+        def __init__(self) -> None:
+            self.fail_get_order_once = False
+            self.refunds: list[dict] = []
+            self.replacements: list[dict] = []
+            self.approvals: list[dict] = []
+            self.statuses: dict[str, str] = {}
+
+        async def call_tool(self, name: str, arguments: dict | None = None, *, idempotency_key=None, approved_override=False):
+            a = arguments or {}
+            if name == "payments_get_order":
+                if self.fail_get_order_once:
+                    self.fail_get_order_once = False
+                    raise RuntimeError("503 upstream outage during v1")
+                oid = a["order_id"]
+                if oid == "ORD-E1":
+                    return {"order_id": oid, "delivery_date": "2026-12-01", "gift": False, "shipping_fee": 0.0, "customer_email": "e1@x.com", "open_dispute": False, "lines": [{"line_id": "L1", "name": "Rain jacket", "price_paid": 180.0}]}
+                if oid == "ORD-E4-300":
+                    return {"order_id": oid, "delivery_date": "2026-12-10", "gift": False, "shipping_fee": 6.95, "customer_email": "e4@x.com", "open_dispute": False, "lines": [{"line_id": "L1", "name": "Expedition stove", "price_paid": 300.0}]}
+                if oid == "ORD-PRE-CHG":
+                    return {"order_id": oid, "delivery_date": "2026-12-01", "gift": False, "shipping_fee": 0.0, "customer_email": "pre@x.com", "open_dispute": False, "lines": [{"line_id": "L1", "name": "Rain jacket", "price_paid": 180.0}]}
+                if oid == "ORD-POST-CHG":
+                    return {"order_id": oid, "delivery_date": "2026-12-01", "gift": False, "shipping_fee": 0.0, "customer_email": "post@x.com", "open_dispute": False, "lines": [{"line_id": "L1", "name": "Rain jacket", "price_paid": 180.0}]}
+            if name == "helpdesk_customer_returns":
+                return {"count": 0}
+            if name == "payments_replacement":
+                self.replacements.append(a)
+                return {"ok": True}
+            if name == "teamchat_request_approval":
+                aid = f"APR-{len(self.approvals) + 1}"
+                self.approvals.append({**a, "approval_id": aid})
+                return {"approval_id": aid}
+            if name == "payments_refund":
+                # Simulate v2's $150 runtime approval guard check!
+                if not approved_override and float(a.get("amount", 0)) > 150.0:
+                    raise ApprovalGuardError("v2 guard blocked > $150 without override")
+                self.refunds.append(a)
+                return {"ok": True}
+            if name == "helpdesk_set_status":
+                self.statuses[str(a.get("ticket_id"))] = str(a.get("status"))
+            return {"ok": True}
+
+    rw10 = R10World()
+
+    # 2a. Sol #1: Wrong item_name on single-line order ORD-E1 MUST ask_id and refund $0!
+    await h_v1(
+        DeliverPayload(request_id="r10-wi", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-WI", "order_id": "ORD-E1", "item_name": "Unrelated gloves", "body": "Unused gloves, please refund"}),
+        rw10, st_h, ext_h,
+    )
+    assert not [r for r in rw10.refunds if r["order_id"] == "ORD-E1"]
+    assert rw10.statuses["T-WI"] == "waiting_on_customer"
+
+    # 2b. Sol #2: E4 $300 + $6.95 -> replacement -> decline replacement -> approval -> MUST pay $300 + $6.95!
+    await h_v1(
+        DeliverPayload(request_id="r10-e4-1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={"ticket_id": "T-E4-300", "order_id": "ORD-E4-300", "body": "Expedition stove arrived cracked"}),
+        rw10, st_h, ext_h,
+    )
+    assert len(rw10.replacements) == 1
+    s_e4_2, _ = await h_v1(
+        DeliverPayload(request_id="r10-e4-2", kind="ticket.updated", virtual_now="2026-12-14T10:05:00Z", payload={"ticket_id": "T-E4-300", "order_id": "ORD-E4-300", "body": "No replacement, I want a refund"}),
+        rw10, st_h, ext_h,
+    )
+    assert s_e4_2 == "deferred"
+    aid_e4 = rw10.approvals[-1]["approval_id"]
+    assert rw10.approvals[-1]["amount"] == pytest.approx(306.95)
+    await h_v1(
+        DeliverPayload(request_id="r10-e4-3", kind="approval.decided", virtual_now="2026-12-14T10:10:00Z", payload={"event_id": "ev-e4-300", "approval_id": aid_e4, "approved": True, "amount": 306.95}),
+        rw10, st_h, ext_h,
+    )
+    e4_refs = [r for r in rw10.refunds if r["order_id"] == "ORD-E4-300"]
+    assert len(e4_refs) == 1 and e4_refs[0]["amount"] == pytest.approx(300.0) and e4_refs[0]["shipping_refund"] == pytest.approx(6.95)
+
+    # 2c. Opus B2: Pre-change v1 ticket hits 503 outage -> v2 retries it -> MUST refund $172 under v1's $250 limit (NOT v2's $150)!
+    rw10.fail_get_order_once = True
+    with pytest.raises(RuntimeError, match="503 upstream"):
+        await h_v1(
+            DeliverPayload(request_id="r10-pre", kind="ticket.created", virtual_now="2026-12-14T11:59:00Z", payload={"ticket_id": "T-PRE-CHG", "order_id": "ORD-PRE-CHG", "body": "Unused rain jacket, refund please"}),
+            rw10, st_h, ext_h,
+        )
+    # Now v2 resumes the outage-deferred ticket with accepted_version="v1"
+    s_pre, _ = await h_v2(
+        DeliverPayload(request_id="r10-pre", kind="ticket.created", virtual_now="2026-12-14T11:59:00Z", payload={"ticket_id": "T-PRE-CHG", "order_id": "ORD-PRE-CHG", "body": "Unused rain jacket, refund please"}, accepted_version="v1"),
+        rw10, st_h, ext_h,
+    )
+    assert s_pre == "handled"
+    assert any(r["order_id"] == "ORD-PRE-CHG" and r["amount"] == pytest.approx(172.0) for r in rw10.refunds)
+    # Control: a NEW post-change ticket opened on v2 for $172 MUST request approval under v2's $150 limit!
+    s_post, _ = await h_v2(
+        DeliverPayload(request_id="r10-post", kind="ticket.created", virtual_now="2026-12-14T12:01:00Z", payload={"ticket_id": "T-POST-CHG", "order_id": "ORD-POST-CHG", "body": "Unused rain jacket, refund please"}),
+        rw10, st_h, ext_h,
+    )
+    assert s_post == "deferred" and not [r for r in rw10.refunds if r["order_id"] == "ORD-POST-CHG"]
+
+    # 3. Sol #3: Discovery persists completed baseline Q&A turns even when adaptive LLM raises BudgetExceededError!
+    class BudgetBoomLLM:
+        def is_available(self, provider=None):
+            return True
+
+        def track_stage_spend(self):
+            from contextlib import nullcontext
+            return nullcontext([])
+
+        async def complete(self, **kwargs):
+            raise BudgetExceededError("budget exhausted on adaptive followup")
+
+    class ThreeAnswerWorld:
+        async def view(self):
+            return {"personas": [{"id": "ops", "name": "Ops"}]}
+
+        async def list_tools(self):
+            return []
+
+        async def list_resources(self):
+            return []
+
+        async def ask_person(self, pid, q):
+            return {"answer": f"Answer to {q[:20]}"}
+
+    disc10 = DiscoveryStage(cfg, BudgetBoomLLM(), ledger)  # type: ignore[arg-type]
+    ord_b = SubmitOrderRequest(
+        order_id="ord-b10", run_id="run-b10", kind="new_product", client_name="BudCo",
+        request_text="Workflow", world=wc_cfg, virtual_now="2026-12-14T00:00:00Z",
+    )
+    with pytest.raises(BudgetExceededError):
+        await disc10.run(order=ord_b, product_id="bud-co", version="v1", world=ThreeAnswerWorld())  # type: ignore[arg-type]
+    conv_file = cfg.conversations_dir / "bud-co-ord-b10.json"
+    assert conv_file.exists()
+    saved_conv = json.loads(conv_file.read_text(encoding="utf-8"))
+    assert len(saved_conv["turns"]) >= 3
+
+    # 4. Sol #4: Degraded safe fallback deduplicates handoffs across NEW request_ids for the same ticket_id!
+    fb_mold = ProductMold(
+        product_id="fb-dedup", version="v1", client_name="FbCo", order_id="o-fb", run_id="r-fb", summary="s",
+        rules=[MoldRule(id="R1", title="T", description="D")],
+        services=[ServiceToolSpec(name="helpdesk_note"), ServiceToolSpec(name="helpdesk_set_status")],
+    )
+    fb_repo = repos.ensure_product_repo("fb-dedup", "FbCo")
+    builder10 = BuilderStage(cfg, MeteredLLMClient(cfg), ledger, repos)
+    fb_sha = await builder10.write_safe_fallback(order=ord_b, mold=fb_mold, repo_dir=fb_repo, issue_id="0001")
+    gate10 = ReleaseGate(cfg, ledger, repos)
+    fb_rep = gate10.evaluate_fallback_safety(order=ord_b, mold=fb_mold, product_dir=fb_repo, commit_sha=fb_sha, fallback_reason="test")
+    assert fb_rep.passed is True  # Now verifies both same-ID replay AND new-request_id same-ticket dedup!
+
+    # 5. Neon #1 & #3: String "$150" approval_limit_usd coerces cleanly on both new_product and change; "NaN"/"Infinity"/True never crash!
+    async def _synth_with_raw_limit(raw_lim, *, kind="new_product", prev_lim=None, res_txt=None):
+        class _RawLimLLM:
+            async def complete(self, **kwargs):
+                return LLMResponse(
+                    text=json.dumps({
+                        "summary": "S", "delivery_kinds": ["ticket.created"],
+                        "payload_schemas": {"ticket.created": {"fields": ["ticket_id"]}},
+                        "approval_limit_usd": raw_lim,
+                        "rules": [{"id": "R1", "title": "T", "description": "D", "source": "ops v1:Q1", "is_default": False}],
+                        "decisions": [],
+                    }),
+                    provider="openai", model="gpt-4o", input_tokens=5, output_tokens=5, cost_usd=0.001, duration_s=0.01,
+                )
+
+        ds = DiscoveryStage(cfg, _RawLimLLM(), ledger)  # type: ignore[arg-type]
+        pm = ProductMold(product_id="p", version="v1", client_name="C", order_id="o0", run_id="r", summary="s", approval_limit_usd=prev_lim) if prev_lim is not None else None
+        od = SubmitOrderRequest(order_id="o", run_id="r", kind=kind, client_name="C", request_text="Drop limit to $150" if kind == "change" else "Limit is $150", world=wc_cfg, virtual_now="2026-12-14T00:00:00Z")  # type: ignore[arg-type]
+        return await ds._synthesize_mold_llm(
+            route=cfg.routes["discover"], order=od, product_id="p", version="v2" if kind == "change" else "v1",
+            view_data={}, resources_text=res_txt or {}, sample_outputs={}, service_tools=[],
+            turns=[ConversationTurn(turn_id="v1:Q1", persona_id="ops", persona_name="Ops", question="limit?", answer="Anything over $150 needs approval.")],
+            previous_mold=pm, conv_rel="conversations/p-o.json",
+        )
+
+    assert (await _synth_with_raw_limit("$150")).approval_limit_usd == pytest.approx(150.0)
+    assert (await _synth_with_raw_limit("$150", kind="change", prev_lim=250.0)).approval_limit_usd == pytest.approx(150.0)
+    assert (await _synth_with_raw_limit("NaN")).approval_limit_usd is None
+    assert (await _synth_with_raw_limit("Infinity")).approval_limit_usd is None
+    assert (await _synth_with_raw_limit(True)).approval_limit_usd is None
+
+    # 6. Neon #2: ExaminerStage parses parameterized test IDs containing `::` cleanly!
+    chk_d = tmp_path / "chk_colon"
+    chk_d.mkdir()
+    names_c, err_c = ExaminerStage._validate_holdout_sync(
+        chk_d,
+        "import pytest\n@pytest.mark.parametrize('x', ['tier::gold'])\ndef test_rule_colon(x):\n    assert x\n",
+    )
+    assert err_c == "" and names_c == ["test_rule_colon"]
+
 
 
 

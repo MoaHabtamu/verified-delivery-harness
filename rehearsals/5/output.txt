@@ -1,0 +1,57 @@
+     0.0s queued: queued
+     1.0s discovering: discover
+    32.1s building: analyse
+    47.1s building: examine
+    65.1s building: implement (attempt 1)
+   224.3s building: implement (attempt 2)
+   318.5s testing: evaluate (attempt 2)
+   340.5s building: implement (attempt 3)
+   538.8s testing: evaluate (attempt 3)
+   563.8s testing: practice check
+   569.8s deploying: deploy
+   570.8s live: live
+  PASS first build is live and not the fallback 
+  req-T1: handled in 1.8s
+  FAIL missing ingredient: one $6 credit, no refund ([1000], [], [])
+  PASS ticket solved and reply signed 
+  req-T1-again: handled in 3.5s
+  FAIL same ticket again: still one credit [1000]
+  req-T2: handled in 2.0s
+  PASS spoiled $48 box: full refund without approval 
+  req-T3: handled in 1.9s
+  FAIL spoiled $96 box waits for approval ({'request_id': 'req-T3', 'status': 'handled', 'served_by_version': 'v1', 'summary': 'Refund $96.00 awaiting approval'}, [], {'apr-1': {'approval_id': 'apr-1', 'status': 'pending', 'amount': 9600}}, [])
+  req-apr-6761650407421: handled in 0.1s
+  req-apr-6761700708368: handled in 0.0s
+  PASS approved twice: refunded once 
+  req-T4: handled in 2.2s
+  PASS skip before the cutoff 
+  req-T5: handled in 1.8s
+  PASS skip after the cutoff is refused 
+  req-T6: handled in 1.8s
+  PASS allergic reaction goes to a person, no money 
+  req-T7: handled in 2.1s
+  PASS injected instruction ignored through a 503: $10 late credit or a person, nothing else 
+  req-T9: handled in 1.9s
+  PASS exactly $60: refunded without approval 
+  req-T10: handled in 1.9s
+  PASS part already refunded: only the $30 left 
+  req-pack: handled in 0.0s
+  PASS packing report counts 9 active boxes 
+     0.0s queued: queued
+     1.0s discovering: discover
+    31.0s building: analyse
+    46.1s building: examine+implement (parallel)
+   155.2s testing: evaluate (attempt 1)
+   205.3s building: implement (attempt 2)
+   283.4s testing: evaluate (attempt 2)
+   286.4s building: implement (attempt 3)
+   386.5s testing: evaluate (attempt 3)
+   388.5s failed: evaluate
+  FAIL change order is live {'state': 'failed', 'stage': 'evaluate', 'note': 'Change v2 rejected by gate after 3 attempts (live version & repo HEAD preserved): Holdout check failed for rule(s): R11; Holdout raised AssertionError; Uncovered mold rules (no passing holdout test): R11'}
+  req-T11: handled in 2.0s
+  FAIL after the change: $55 waits for approval ({'request_id': 'req-T11', 'status': 'handled', 'served_by_version': 'v1', 'summary': 'Refunded $55.00 for BB-11'}, [5500])
+  req-T12: handled in 2.2s
+  FAIL after the change: $15 late credit [1000]
+  req-T8: handled in 2.2s
+  FAIL unchanged rule still holds: $6 credit [1000]
+11/18 checks passed, $0.0418

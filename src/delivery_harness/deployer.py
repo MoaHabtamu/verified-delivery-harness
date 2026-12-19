@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import os
 import secrets
 import socket
@@ -29,14 +30,26 @@ from delivery_harness.builder import (
     sandbox_staging_parent,
 )
 from delivery_harness.config import HarnessConfig
+from delivery_harness.gate import app_errors
 from delivery_harness.models import DeliverRequest, DeliverResponse
 from delivery_harness.repo_manager import RepoManager
+
+# How long a delivery waits for a change-over in progress before the version live now answers it.
+PRACTICE_ROUND_S = 45.0  # leaves room for the second round inside the practice check's own limit
+CUTOVER_WAIT_S = 3.0
 
 
 def _allocate_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+MAX_RESTARTS = 5  # of one release: past this it is failing, not unlucky
+
+
+class NoLiveVersionError(KeyError):
+    """No version of the product is serving."""
 
 
 @dataclass
@@ -52,6 +65,8 @@ class DeployedVersion:
     pending_world_token: str = ""
     pending_extra_env: dict[str, str] = field(default_factory=dict)
     in_flight: int = 0
+    start_args: dict[str, Any] = field(default_factory=dict, repr=False)  # to start the same release again if it dies
+    restarts: int = 0
     started_at: float = field(default_factory=time.monotonic)
 
     @property
@@ -71,11 +86,20 @@ class BlueGreenDeployer:
         self._delivery_cache: dict[tuple[str, str], DeliverResponse] = {}
         self._inflight_requests: dict[tuple[str, str], asyncio.Future[DeliverResponse]] = {}
         self._http = httpx.AsyncClient(timeout=config.delivery_timeout_seconds)
+        self._trace_paths: dict[str, Path] = {}
 
     def _lock_for(self, product_id: str) -> asyncio.Lock:
         if product_id not in self._product_locks:
             self._product_locks[product_id] = asyncio.Lock()
         return self._product_locks[product_id]
+
+    def is_running(self, product_id: str) -> bool:
+        dep = self._active.get(product_id)
+        return dep is not None and dep.process.poll() is None
+
+    def trace_path(self, product_id: str) -> Path:
+        """Where the live app records its world calls: beside its own state, which its account can write."""
+        return self._trace_paths.get(product_id) or self.config.state_dir / f"app_calls-{product_id}.jsonl"
 
     def active_version(self, product_id: str) -> str | None:
         dep = self._active.get(product_id)
@@ -95,10 +119,13 @@ class BlueGreenDeployer:
         health_timeout_s: float = 25.0,
     ) -> DeployedVersion:
         """Export exact `commit_sha`, start candidate subprocess with minimal env, and verify `/health`."""
-        drop_kw: dict[str, Any] = {}
-        is_root = hasattr(os, "geteuid") and os.geteuid() == 0
-        if is_root:
-            drop_kw = drop_to_nobody_kwargs(role="live")
+        start_args = {
+            "product_id": product_id, "version": version, "commit_sha": commit_sha, "product_repo_dir": product_repo_dir,
+            "world_mcp_url": world_mcp_url, "world_app_token": world_app_token, "approval_limit_usd": approval_limit_usd,
+            "extra_env": extra_env,
+        }
+        drop_kw = drop_to_nobody_kwargs(role="live")
+        if drop_kw:
             live_uid = int(drop_kw["user"])
             live_gid = int(drop_kw["group"])
             sb_parent = sandbox_staging_parent(self.config.state_dir / "sandbox_live")
@@ -132,7 +159,7 @@ class BlueGreenDeployer:
         await asyncio.to_thread(
             self.repos.export_commit_snapshot, product_repo_dir, commit_sha, snapshot_dir
         )
-        if is_root:
+        if drop_kw:
             live_uid = int(drop_kw["user"])
             live_gid = int(drop_kw["group"])
             for root, _dirs, files in os.walk(snapshot_dir):
@@ -153,8 +180,11 @@ class BlueGreenDeployer:
         # Narrow allowlisted environment — NEVER pass SIMHOURS_REGISTRATION_SECRET, WORLD_APP_TOKEN,
         # or live model API keys at candidate startup! Live credentials are injected via POST /_activate
         # ONLY AFTER health check passes AND world promotion succeeds.
+        self._trace_paths[product_id] = state_db.parent / f"app_calls-{product_id}.jsonl"
         app_env: dict[str, str] = {
             "PRODUCT_STATE_DB": str(state_db),
+            "APP_WORLD_TRACE": str(self._trace_paths[product_id]),
+            "APP_ERROR_LOG": str(self._trace_paths[product_id].with_suffix(".errors")),
             "WORLD_MCP_URL": world_mcp_url,
             "WORLD_APP_TOKEN": "",
             "PRODUCT_VERSION": version,
@@ -166,7 +196,7 @@ class BlueGreenDeployer:
         deferred_live_env: dict[str, str] = {}
         if extra_env:
             for k, v in extra_env.items():
-                if k in ("APP_OPENAI_API_KEY", "APP_ANTHROPIC_API_KEY", "APP_BUDGET_DB", "APP_BUDGET_USD", "APP_LLM_PROVIDER", "APP_LLM_MODEL", "APP_OPENAI_BASE_URL", "APP_ANTHROPIC_BASE_URL"):
+                if k in ("APP_OPENAI_API_KEY", "APP_ANTHROPIC_API_KEY", "APP_BUDGET_DB", "APP_BUDGET_USD", "APP_LLM_PROVIDER", "APP_LLM_MODEL", "APP_OPENAI_BASE_URL", "APP_ANTHROPIC_BASE_URL", "APP_INBOUND_URL", "APP_INBOUND_SECRET"):
                     deferred_live_env[k] = v
                 else:
                     app_env[k] = v
@@ -206,6 +236,7 @@ class BlueGreenDeployer:
             internal_secret=internal_secret,
             pending_world_token=world_app_token,
             pending_extra_env=deferred_live_env,
+            start_args=start_args,
         )
 
         healthy = await self._wait_healthy(candidate, timeout_s=health_timeout_s)
@@ -223,6 +254,7 @@ class BlueGreenDeployer:
         *,
         timeout_s: float = 5.0,
         max_attempts: int = 3,
+        after_crash: bool = False,
     ) -> None:
         """Inject live world token & runtime LLM creds into a promoted candidate ONLY after promotion (with localhost retries)."""
         if not dep.pending_world_token and not dep.pending_extra_env:
@@ -238,6 +270,7 @@ class BlueGreenDeployer:
                     json={
                         "world_app_token": dep.pending_world_token,
                         "extra_env": dep.pending_extra_env,
+                        "after_crash": after_crash,
                     },
                     timeout=timeout_s,
                 )
@@ -252,6 +285,38 @@ class BlueGreenDeployer:
         if last_exc is not None:
             raise last_exc
 
+    async def _restart(self, dep: DeployedVersion) -> DeployedVersion:
+        """Start the live release again after its process died. Its state is on disk, so finished work is not repeated."""
+        async with self._lock_for(dep.product_id):
+            current = self._active.get(dep.product_id) or dep
+            if current.process.poll() is None or not dep.start_args or current.restarts >= MAX_RESTARTS:
+                return current
+            logging.getLogger(__name__).error(
+                "%s@%s stopped with exit code %s; starting it again", dep.product_id, dep.version, current.process.returncode
+            )
+            fresh = await self.start_candidate(**current.start_args, health_timeout_s=15.0)
+            fresh.restarts = current.restarts + 1
+            await self._trigger_activate(fresh, after_crash=not self._draining)
+            self._active[dep.product_id] = fresh
+        await self._trigger_resume_retries(fresh)
+        return fresh
+
+    async def lower_approval_limit(self, product_id: str, limit_usd: float) -> bool:
+        """Hold the live version to a lower approval limit; True if that changed anything."""
+        dep = self._active.get(product_id)
+        if dep is None:
+            return False
+        before = dep.start_args.get("approval_limit_usd")
+        if before is not None and before <= limit_usd:
+            return False
+        dep.start_args["approval_limit_usd"] = limit_usd  # also for a restart
+        r = await self._http.post(
+            f"{dep.base_url}/_activate", headers={"X-Harness-Internal-Secret": dep.internal_secret},
+            json={"approval_limit_usd": limit_usd}, timeout=5.0,
+        )
+        r.raise_for_status()
+        return True
+
     async def atomic_switch_with_notify(
         self,
         candidate: DeployedVersion,
@@ -259,10 +324,10 @@ class BlueGreenDeployer:
         *,
         notify_timeout_s: float | None = None,
     ) -> DeployedVersion | None:
-        """Hold the per-product switch lock across bounded world notification + credential injection + pointer swap so:
-        - ZERO deliveries and ZERO live credentials ever touch a rejected candidate if notification fails;
-        - Once world acknowledges v2 (`notified=True`), the front door ALWAYS swaps to v2 (retrying `/_activate`
-          and falling back to lazy activation on first delivery if localhost hiccups), never diverging with v1!
+        """Activate the candidate, tell the world, then swap, all under the product's switch lock.
+
+        No delivery reaches the candidate before the swap. If activation or the report fails, the candidate is
+        stopped and the previous version keeps serving.
         """
         cap = (
             notify_timeout_s
@@ -271,21 +336,19 @@ class BlueGreenDeployer:
         )
         async with self._lock_for(candidate.product_id):
             previous = self._active.get(candidate.product_id)
-            notified = False
             try:
-                await asyncio.wait_for(notify_coro(), timeout=cap)
-                notified = True
+                # Everything that can fail happens before the world is told: after a successful report only the
+                # pointer swap is left, so the world never records a version that is not serving.
+                await self._trigger_activate(candidate)
+                try:
+                    await asyncio.wait_for(notify_coro(), timeout=cap)
+                except asyncio.TimeoutError:
+                    # The report may have landed; it is idempotent, so send the same one once more.
+                    await asyncio.wait_for(notify_coro(), timeout=cap)
             except Exception:
                 await asyncio.to_thread(self._terminate_process, candidate)
                 raise
-            # World acknowledged v2: swap active pointer unconditionally and do one bounded fast activation attempt
-            # (never hold the switch lock across multi-second retries; lazy activation on first /deliver recovers hiccups)
             self._active[candidate.product_id] = candidate
-            if notified:
-                try:
-                    await self._trigger_activate(candidate, timeout_s=1.5, max_attempts=1)
-                except Exception:
-                    pass
             return previous
 
     async def activate_candidate(self, candidate: DeployedVersion) -> DeployedVersion | None:
@@ -398,9 +461,61 @@ class BlueGreenDeployer:
                 dep.process.kill()
                 dep.process.wait(timeout=3)
 
-    async def deliver(self, req: DeliverRequest) -> tuple[DeliverResponse, bool, dict[str, Any]]:
+    async def practice_run(
+        self, deliveries: list[dict[str, Any]], *, virtual_now: str, product_id: str, **candidate_args: Any
+    ) -> tuple[list[str], list[str], list[str], list[str]]:
+        """Serve a build under a throwaway name, send it deliveries, then each ticket and job again under a new request_id, stop it.
+
+        Returns (statuses, its world calls, errors its own code raised, world calls made for the repeats).
+        """
+        name = f"{product_id}-practice-{secrets.token_hex(3)}"
+        dep = await self.start_candidate(product_id=name, **candidate_args)
+        trace = self.trace_path(name)
+        try:
+            await self._trigger_activate(dep)
+
+            async def send(n: int | str, delivery: dict[str, Any]) -> str:
+                r = await self._http.post(
+                    f"{dep.base_url}/deliver",
+                    headers={"X-Harness-Internal-Secret": dep.internal_secret},
+                    json={"request_id": f"practice-{n}", "virtual_now": virtual_now, **delivery},
+                )
+                return str(r.json().get("status")) if r.status_code == 200 else f"HTTP {r.status_code}"
+
+            tasks = [asyncio.create_task(send(n, d)) for n, d in enumerate(deliveries)]
+            _, late = await asyncio.wait(tasks, timeout=PRACTICE_ROUND_S)
+            for task in late:
+                task.cancel()
+            answers = await asyncio.gather(*tasks, return_exceptions=True)
+            statuses = ["not finished" if t in late else a if isinstance(a, str) else type(a).__name__ for t, a in zip(tasks, answers)]
+            first = len(trace.read_text(encoding="utf-8").splitlines()) if trace.exists() else 0
+            # One that is still running has not paid yet, so sending it again would show nothing.
+            again = [send(f"{n}-again", d) for n, d in enumerate(deliveries) if tasks[n] not in late and d["kind"].startswith(("ticket.created", "schedule."))]
+            try:
+                await asyncio.wait_for(asyncio.gather(*again, return_exceptions=True), timeout=25.0)
+            except asyncio.TimeoutError:
+                pass  # what the first round found still counts
+        finally:
+            await asyncio.to_thread(self._terminate_process, dep)
+            self._trace_paths.pop(name, None)
+        calls = trace.read_text(encoding="utf-8").splitlines() if trace.exists() else []
+        return statuses, calls[:first], app_errors(trace.with_suffix(".errors")), calls[first:]
+
+    def first_answer(self, product_id: str, request_id: str) -> DeliverResponse | None:
+        return self._delivery_cache.get((product_id, request_id))
+
+    def is_in_flight(self, product_id: str, request_id: str) -> bool:
+        return (product_id, request_id) in self._inflight_requests
+
+    def remember_answer(self, product_id: str, resp: DeliverResponse) -> None:
+        self._delivery_cache.setdefault((product_id, resp.request_id), resp)
+
+    async def deliver(
+        self, req: DeliverRequest, budget_s: float | None = None
+    ) -> tuple[DeliverResponse, bool, dict[str, Any]]:
         """Forward a delivery to the product's currently live version.
 
+        budget_s: what is left of the delivery deadline, if the harness already spent some of it.
         Returns (DeliverResponse, cached_replay, usage_dict).
         """
         cache_key = (req.product_id, req.request_id)
@@ -413,7 +528,10 @@ class BlueGreenDeployer:
 
         # Start delivery deadline and register in-flight coalescing BEFORE waiting on the switch lock
         # so concurrent same-ID deliveries NEVER both forward AND switch wait counts against the deadline!
-        deadline = time.monotonic() + self.config.delivery_timeout_seconds
+        allowed = self.config.delivery_timeout_seconds
+        if budget_s is not None:
+            allowed = max(0.5, min(allowed, budget_s))
+        deadline = time.monotonic() + allowed
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[DeliverResponse] = loop.create_future()
         self._inflight_requests[cache_key] = fut
@@ -424,15 +542,18 @@ class BlueGreenDeployer:
             if wait_budget <= 0.05:
                 raise httpx.ReadTimeout("Delivery deadline exhausted before cutover lock")
             try:
-                await asyncio.wait_for(lock.acquire(), timeout=wait_budget)
-            except asyncio.TimeoutError as exc:
-                raise httpx.ReadTimeout("Delivery deadline exhausted while waiting on cutover lock") from exc
-            try:
+                # A switch is brief, but telling the world can take seconds: wait a little for it, then
+                # let the version that is live now answer rather than spend the delivery's deadline.
+                await asyncio.wait_for(lock.acquire(), timeout=min(wait_budget, CUTOVER_WAIT_S))
+            except asyncio.TimeoutError:
                 dep = self._active.get(req.product_id)
-            finally:
-                lock.release()
+            else:
+                try:
+                    dep = self._active.get(req.product_id)
+                finally:
+                    lock.release()
             if dep is None:
-                raise KeyError(f"No live deployment found for product '{req.product_id}'")
+                raise NoLiveVersionError(f"No live deployment found for product '{req.product_id}'")
 
             body: dict[str, Any] | None = None
             served_dep = dep
@@ -441,6 +562,9 @@ class BlueGreenDeployer:
                 if remaining <= 0.2:
                     raise httpx.ReadTimeout("Delivery deadline exhausted")
                 target_dep = self._active.get(req.product_id) or dep
+                if target_dep.process.poll() is not None:
+                    target_dep = await asyncio.wait_for(asyncio.shield(self._restart(target_dep)), timeout=remaining)
+                    remaining = max(0.5, deadline - time.monotonic())
                 served_dep = target_dep
                 if target_dep.pending_world_token or target_dep.pending_extra_env:
                     await self._trigger_activate(target_dep)
@@ -451,6 +575,8 @@ class BlueGreenDeployer:
                         if target_dep.internal_secret
                         else {}
                     )
+                    # The app answers "deferred" (and retries later) rather than run past this.
+                    headers["X-Deliver-Budget-S"] = f"{remaining:.1f}"
                     r = await self._http.post(
                         f"{target_dep.base_url}/deliver",
                         headers=headers,
@@ -479,7 +605,8 @@ class BlueGreenDeployer:
             resp = DeliverResponse(
                 request_id=req.request_id,
                 status=body.get("status", "handled"),
-                served_by_version=served_dep.version,
+                # An answer the app had already stored, perhaps before a change-over, names the version that gave it.
+                served_by_version=str(body.get("served_by_version") or served_dep.version),
                 summary=body.get("summary", ""),
             )
             # ALWAYS cache the exact first response for strict same-ID replay consistency (outage recovery runs asynchronously via pending_retry)
@@ -498,6 +625,16 @@ class BlueGreenDeployer:
             raise
         finally:
             self._inflight_requests.pop(cache_key, None)
+
+    async def retry_reports(self, product_id: str, recorded: list[str] | None = None) -> tuple[list[dict[str, Any]], int]:
+        """Deliveries the live app finished after it had answered `deferred`, less those `recorded`, and how many it still has to finish."""
+        dep = self._active.get(product_id)
+        if dep is None:
+            return [], 0
+        r = await self._http.post(f"{dep.base_url}/_retry_reports", headers={"X-Harness-Internal-Secret": dep.internal_secret or ""}, json={"recorded": recorded or []}, timeout=5.0)
+        r.raise_for_status()
+        body = r.json()
+        return [row for row in body["reports"] if isinstance(row, dict)], int(body["pending"])
 
     async def shutdown_all(self) -> None:
         all_deps = list(self._active.values()) + list(self._draining)
