@@ -250,3 +250,21 @@ def test_an_event_spells_an_id_like_the_records(tmp_path, monkeypatch):
         s.deliver("1", "ticket.created", "2026-03-09T09:00:00Z", {"look": True})
         sent = {"order_id": "ORD-a1", "refund_id": "rf-9", "item_id": "b2", "note": "ord-a1"}
         assert s.deliver("2", "refund.settled", "2026-03-09T09:00:00Z", sent).json() == {**sent, "order_id": "ORD-A1"}
+
+
+def test_a_check_cannot_hide_that_an_app_compares_who_decided(tmp_path, monkeypatch):
+    """Attempt 4: every real approval said `by: aoife`, the app wanted `Aoife` or `Tomás`, and 48 of 48 checks sent it those."""
+    (tmp_path / "holdout_harness.py").write_text(HOLDOUT_HARNESS_PY)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "holdout_harness", raising=False)
+    BlackBoxTestSession = importlib.import_module("holdout_harness").BlackBoxTestSession
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "app.py").write_text(
+        "from fastapi import FastAPI, Request\napp = FastAPI()\n\n@app.get('/health')\ndef health():\n    return {'ok': True}\n\n"
+        "@app.post('/deliver')\nasync def deliver(r: Request):\n    return (await r.json())['payload']\n"
+    )
+    with BlackBoxTestSession(product_dir=app, state_db=tmp_path / "s.sqlite", tool_handler=lambda _n, _a: {}) as s:
+        sent = {"approval_id": "ap_1", "amount": 1900, "decision": "approved", "approved": True, "by": "Aoife"}
+        assert s.deliver("1", "approval.decided", "2026-03-09T09:00:00Z", sent).json() == {**sent, "by": "approver-id"}
+        assert s.deliver("2", "ticket.created", "2026-03-09T09:00:00Z", {"by": "Aoife"}).json() == {"by": "Aoife"}

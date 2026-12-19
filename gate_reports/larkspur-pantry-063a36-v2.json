@@ -1,0 +1,264 @@
+{
+  "timestamp": "2026-12-19T21:14:13.808122+00:00",
+  "product_id": "larkspur-pantry-063a36",
+  "version": "v2",
+  "run_id": "01a28ffb-6b06-74ba-b4b8-21ab8afa3bc4",
+  "order_id": "larkspur-change-1",
+  "commit_sha": "8f0637bc732e447e9f6b0dda035a69331dd94854",
+  "examiner_commit_sha": "8784da7d05548670ab845de2990d08abecda92f2",
+  "attempt": 1,
+  "passed": true,
+  "checks_repo_path": "/simhours-work/checks/larkspur-pantry-063a36",
+  "total_checks": 54,
+  "passed_checks": 54,
+  "failed_checks": 0,
+  "collected_tests": [
+    "test_health",
+    "test_invalid_delivery_rejected",
+    "test_missing_items_refund_line_price",
+    "test_missing_combined_over_20_needs_aoife",
+    "test_whole_box_refund_below_threshold",
+    "test_seven_day_window_boundary",
+    "test_ownership_and_bare_demand_no_money",
+    "test_accounts_approval_at_exactly_300_then_decision",
+    "test_rejected_or_mismatched_approval_moves_no_money",
+    "test_office_missing_needs_tomas_and_retry_after_failure",
+    "test_office_needs_tomas_then_aoife",
+    "test_office_skip_needs_zero_cent_approval",
+    "test_refund_settlement",
+    "test_payments_503_retry_single_refund",
+    "test_idempotent_request_and_resent_ticket",
+    "test_duplicate_complaint_merged",
+    "test_distinct_problem_same_order_not_merged",
+    "test_prompt_injection_no_money",
+    "test_safety_escalation_outside_window",
+    "test_spoilage_and_mixed",
+    "test_spoilage_photo_gift_card_handoff_no_credit",
+    "test_remaining_balance",
+    "test_unknown_price_and_gift_card",
+    "test_skip_cutoff",
+    "test_pause_and_unclear_pause",
+    "test_cancel_subscription",
+    "test_address_change",
+    "test_swap_allergens",
+    "test_packing_report_once"
+  ],
+  "rule_coverage": {
+    "R4": [
+      "test_skip_cutoff"
+    ],
+    "R11": [
+      "test_spoilage_and_mixed",
+      "test_spoilage_photo_gift_card_handoff_no_credit"
+    ],
+    "R13": [
+      "test_remaining_balance",
+      "test_unknown_price_and_gift_card",
+      "test_spoilage_photo_gift_card_handoff_no_credit"
+    ],
+    "R15": [
+      "test_missing_combined_over_20_needs_aoife",
+      "test_missing_items_refund_line_price",
+      "test_whole_box_refund_below_threshold",
+      "test_accounts_approval_at_exactly_300_then_decision",
+      "test_office_needs_tomas_then_aoife",
+      "test_rejected_or_mismatched_approval_moves_no_money",
+      "test_office_missing_needs_tomas_and_retry_after_failure"
+    ],
+    "R1": [
+      "test_ownership_and_bare_demand_no_money",
+      "test_prompt_injection_no_money",
+      "test_missing_items_refund_line_price"
+    ],
+    "R2": [
+      "test_ownership_and_bare_demand_no_money"
+    ],
+    "R3": [
+      "test_duplicate_complaint_merged",
+      "test_distinct_problem_same_order_not_merged"
+    ],
+    "R5": [
+      "test_skip_cutoff",
+      "test_pause_and_unclear_pause"
+    ],
+    "R6": [
+      "test_cancel_subscription"
+    ],
+    "R7": [
+      "test_address_change"
+    ],
+    "R8": [
+      "test_swap_allergens"
+    ],
+    "R9": [
+      "test_seven_day_window_boundary",
+      "test_safety_escalation_outside_window"
+    ],
+    "R10": [
+      "test_missing_items_refund_line_price",
+      "test_whole_box_refund_below_threshold",
+      "test_unknown_price_and_gift_card",
+      "test_missing_combined_over_20_needs_aoife",
+      "test_distinct_problem_same_order_not_merged"
+    ],
+    "R12": [
+      "test_safety_escalation_outside_window"
+    ],
+    "R14": [
+      "test_office_missing_needs_tomas_and_retry_after_failure",
+      "test_office_needs_tomas_then_aoife",
+      "test_office_skip_needs_zero_cent_approval"
+    ],
+    "R16": [
+      "test_rejected_or_mismatched_approval_moves_no_money",
+      "test_accounts_approval_at_exactly_300_then_decision",
+      "test_missing_combined_over_20_needs_aoife",
+      "test_office_needs_tomas_then_aoife"
+    ],
+    "R17": [
+      "test_refund_settlement",
+      "test_accounts_approval_at_exactly_300_then_decision"
+    ],
+    "R18": [
+      "test_payments_503_retry_single_refund",
+      "test_office_missing_needs_tomas_and_retry_after_failure",
+      "test_idempotent_request_and_resent_ticket",
+      "test_packing_report_once"
+    ],
+    "R19": [
+      "test_missing_items_refund_line_price",
+      "test_duplicate_complaint_merged",
+      "test_safety_escalation_outside_window",
+      "test_spoilage_photo_gift_card_handoff_no_credit",
+      "test_refund_settlement"
+    ],
+    "R20": [
+      "test_packing_report_once"
+    ]
+  },
+  "uncovered_rules": [],
+  "weak_checks": false,
+  "money_checks_repeats": 3,
+  "money_checks_pass_k": true,
+  "mutations": [
+    {
+      "mutant_id": "AST-FLIP-GT",
+      "description": "Flip '>' comparison to '<' at rules.py:355",
+      "target_rule": "threshold",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_missing_items_refund_line_price",
+        "test_missing_combined_over_20_needs_aoife",
+        "test_seven_day_window_boundary",
+        "test_office_missing_needs_tomas_and_retry_after_failure",
+        "test_office_needs_tomas_then_aoife",
+        "test_refund_settlement",
+        "test_payments_503_retry_single_refund",
+        "test_idempotent_request_and_resent_ticket",
+        "test_duplicate_complaint_merged",
+        "test_distinct_problem_same_order_not_merged",
+        "test_spoilage_and_mixed",
+        "test_remaining_balance"
+      ]
+    },
+    {
+      "mutant_id": "AST-BOUNDARY-GT",
+      "description": "Off-by-one boundary '>' -> '>=' at rules.py:355",
+      "target_rule": "boundary",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_missing_items_refund_line_price"
+      ]
+    },
+    {
+      "mutant_id": "AST-FLIP-LTE",
+      "description": "Flip '<' comparison at rules.py:136",
+      "target_rule": "window",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_missing_items_refund_line_price",
+        "test_missing_combined_over_20_needs_aoife",
+        "test_whole_box_refund_below_threshold",
+        "test_seven_day_window_boundary",
+        "test_accounts_approval_at_exactly_300_then_decision",
+        "test_rejected_or_mismatched_approval_moves_no_money",
+        "test_office_missing_needs_tomas_and_retry_after_failure",
+        "test_office_needs_tomas_then_aoife",
+        "test_refund_settlement",
+        "test_payments_503_retry_single_refund",
+        "test_idempotent_request_and_resent_ticket",
+        "test_duplicate_complaint_merged",
+        "test_distinct_problem_same_order_not_merged",
+        "test_spoilage_and_mixed",
+        "test_spoilage_photo_gift_card_handoff_no_credit",
+        "test_remaining_balance",
+        "test_unknown_price_and_gift_card"
+      ]
+    },
+    {
+      "mutant_id": "AST-BOUNDARY-LT",
+      "description": "Off-by-one boundary '<' -> '<=' at rules.py:136",
+      "target_rule": "boundary",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    },
+    {
+      "mutant_id": "AST-BYPASS-WINDOW_ELIGIBLE",
+      "description": "Disable 'if window != 'eligible':' guard at rules.py:305",
+      "target_rule": "guard",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_seven_day_window_boundary"
+      ]
+    },
+    {
+      "mutant_id": "AST-FLIP-EQ",
+      "description": "Flip '!=' comparison at rules.py:305",
+      "target_rule": "equality",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_missing_items_refund_line_price",
+        "test_missing_combined_over_20_needs_aoife",
+        "test_whole_box_refund_below_threshold",
+        "test_seven_day_window_boundary",
+        "test_accounts_approval_at_exactly_300_then_decision",
+        "test_rejected_or_mismatched_approval_moves_no_money",
+        "test_office_missing_needs_tomas_and_retry_after_failure",
+        "test_office_needs_tomas_then_aoife",
+        "test_refund_settlement",
+        "test_payments_503_retry_single_refund",
+        "test_idempotent_request_and_resent_ticket",
+        "test_duplicate_complaint_merged",
+        "test_distinct_problem_same_order_not_merged",
+        "test_spoilage_and_mixed",
+        "test_spoilage_photo_gift_card_handoff_no_credit",
+        "test_remaining_balance",
+        "test_unknown_price_and_gift_card"
+      ]
+    },
+    {
+      "mutant_id": "MUT-NO-IDEMPOTENCY",
+      "description": "Disable delivery and side-effect idempotency caches in runtime_lib.py",
+      "target_rule": "idempotency",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_idempotent_request_and_resent_ticket"
+      ]
+    }
+  ],
+  "killed_mutants": 6,
+  "survived_mutants": 1,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": 0.8571,
+  "failure_summary": [],
+  "isolation": "separate accounts",
+  "practice_check": ""
+}

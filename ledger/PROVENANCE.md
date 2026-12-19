@@ -2,7 +2,7 @@
 
 The records in `ledger/`, `deliveries/`, `conversations/` and `gate_reports/`, and the rows in
 `RELEASES.md` and `RESULTS.md`, come from graded runs over the relay: the two Halden Trail runs of the
-interim submission (16 December 2026) and Friday's Larkspur Pantry attempts (19 December 2026).
+interim submission (16 December 2026) and Friday's Larkspur Pantry attempts (19 December 2026, UTC).
 
 ## Interim runs
 
@@ -28,6 +28,7 @@ They were published on GitHub afterwards.
 | `01a28eb2-5938-7084-b4cd-d7a07dc92e93` (attempt 1) | `larkspur-pantry-0f1e14` | v1 `104099f5` (safe fallback) | 174 |
 | `01a28f00-3648-7003-868d-e6f51d4d7eeb` (attempt 2) | `larkspur-pantry-f3fb22` | v1 `50a221c8` | 119 |
 | `01a28f52-e0b8-739c-9445-0b059db702cb` (attempt 3) | `larkspur-pantry-2a4ee5` | v1 `6c5c8de5` | 353 |
+| `01a28ffb-6b06-74ba-b4b8-21ab8afa3bc4` (attempt 4, the best) | `larkspur-pantry-063a36` | v1 `28ecb0db`, v2 `8f0637bc` | 384 |
 
 Made by this harness, each attempt with the code of its day; copied without edits after the run ended.
 
@@ -40,3 +41,4 @@ Every commit in `RELEASES.md` is in a public repository of the GitHub App, with 
 - https://github.com/w2-Harness-bot/larkspur-pantry-0f1e14 and https://github.com/w2-Harness-bot/larkspur-pantry-0f1e14-checks
 - https://github.com/w2-Harness-bot/larkspur-pantry-f3fb22 and https://github.com/w2-Harness-bot/larkspur-pantry-f3fb22-checks
 - https://github.com/w2-Harness-bot/larkspur-pantry-2a4ee5 and https://github.com/w2-Harness-bot/larkspur-pantry-2a4ee5-checks
+- https://github.com/w2-Harness-bot/larkspur-pantry-063a36 and https://github.com/w2-Harness-bot/larkspur-pantry-063a36-checks

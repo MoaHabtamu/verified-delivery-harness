@@ -4,26 +4,26 @@ Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl`, `ledger/r
 
 ## Totals
 
-- **Stage runs recorded:** 73
-- **Accepted releases:** 7
-- **Total build tokens:** 2,104,892 input / 424,751 output
-- **Total build/stage cost (USD):** $11.649468
-- **Total build/stage time (s):** 6469.80s
-- **Total deliveries served:** 704. Each is counted once however often it was tried; 16 repeats answered from memory are left out, and 69 are events (an approval decided, a refund settled).
-- **Total delivery model cost (USD):** $0.014328
-- **Avg cost per delivery (USD):** $0.000020
+- **Stage runs recorded:** 96
+- **Accepted releases:** 9
+- **Total build tokens:** 3,107,138 input / 572,456 output
+- **Total build/stage cost (USD):** $17.086425
+- **Total build/stage time (s):** 8436.70s
+- **Total deliveries served:** 1045 (39 of them held first, during a change). Each is counted once however often it was tried; 20 repeats answered from memory are left out, and 99 are events (an approval decided, a refund settled).
+- **Total delivery model cost (USD):** $0.018836
+- **Avg cost per delivery (USD):** $0.000018
 
 ## Cost and Time per Stage
 
 | Stage | Runs | Input Tokens | Output Tokens | Total Cost (USD) | Avg Cost (USD) | Total Time (s) | Avg Time (s) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `analyse` | 7 | 30,929 | 5,368 | $0.130998 | $0.018714 | 70.75 | 10.11 |
-| `deploy` | 7 | 0 | 0 | $0.000000 | $0.000000 | 148.70 | 21.24 |
-| `discover` | 7 | 198,523 | 39,262 | $0.886024 | $0.126575 | 1697.06 | 242.44 |
-| `evaluate` | 21 | 0 | 0 | $0.000000 | $0.000000 | 388.39 | 18.49 |
-| `examine` | 12 | 524,280 | 135,630 | $4.809720 | $0.400810 | 1136.14 | 94.68 |
-| `implement` | 16 | 1,351,160 | 244,491 | $5.822726 | $0.363920 | 2927.54 | 182.97 |
-| `practice` | 3 | 0 | 0 | $0.000000 | $0.000000 | 101.23 | 33.74 |
+| `analyse` | 9 | 46,637 | 7,115 | $0.187737 | $0.020860 | 94.18 | 10.46 |
+| `deploy` | 9 | 0 | 0 | $0.000000 | $0.000000 | 173.96 | 19.33 |
+| `discover` | 9 | 541,531 | 52,735 | $1.878264 | $0.208696 | 2037.60 | 226.40 |
+| `evaluate` | 28 | 0 | 0 | $0.000000 | $0.000000 | 642.77 | 22.96 |
+| `examine` | 17 | 897,924 | 225,015 | $8.091996 | $0.476000 | 1929.92 | 113.52 |
+| `implement` | 20 | 1,621,046 | 287,591 | $6.928429 | $0.346421 | 3442.82 | 172.14 |
+| `practice` | 4 | 0 | 0 | $0.000000 | $0.000000 | 115.44 | 28.86 |
 
 ## Cost and Time per Accepted Release / Change
 
@@ -36,6 +36,8 @@ Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl`, `ledger/r
 | `larkspur-pantry-0f1e14` | `v1` | `larkspur-order-1` | `104099f582f8` | 20 | $4.400391 | 2056.21 |
 | `larkspur-pantry-f3fb22` | `v1` | `larkspur-order-1` | `50a221c8ffe3` | 15 | $4.165182 | 1948.60 |
 | `larkspur-pantry-2a4ee5` | `v1` | `larkspur-order-1` | `6c5c8de598fc` | 14 | $3.083895 | 1597.43 |
+| `larkspur-pantry-063a36` | `v1` | `larkspur-order-1` | `28ecb0db2489` | 15 | $3.813128 | 1497.84 |
+| `larkspur-pantry-063a36` | `v2` | `larkspur-change-1` | `8f0637bc732e` | 8 | $1.623830 | 469.07 |
 
 ## Deliveries Summary (with Cost per Delivery)
 
@@ -46,6 +48,7 @@ Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl`, `ledger/r
 | `01a28eb2-5938-7084-b4cd-d7a07dc92e93` | `larkspur-pantry-0f1e14` | 138 | 0 | 138 | 0 | 0 | 14665.1 | 0 | $0.000000 | $0.000000 |
 | `01a28f00-3648-7003-868d-e6f51d4d7eeb` | `larkspur-pantry-f3fb22` | 93 | 0 | 93 | 0 | 0 | 179226.2 | 0 | $0.000526 | $0.000006 |
 | `01a28f52-e0b8-739c-9445-0b059db702cb` | `larkspur-pantry-2a4ee5` | 330 | 308 | 22 | 0 | 0 | 11190.8 | 3 | $0.013802 | $0.000042 |
+| `01a28ffb-6b06-74ba-b4b8-21ab8afa3bc4` | `larkspur-pantry-063a36` | 341 | 333 | 4 | 4 | 0 | 29768.9 | 4 | $0.004508 | $0.000013 |
 
 Three times of the interim runs are too short: the build used then left out the time a delivery waited for a change to go live. Measured at the relay (`ledger/relay_traffic.jsonl`), `TK-121` took 32.6 s (18.2 s below) and `TK-120` 50.2 s to its first answer (24.6 s below) in the second run, and `TK-120` 30.1 s (28.6 s below) in the first. The records are left as they were written; current code includes the wait.
 
@@ -767,3 +770,344 @@ One row per delivery, with every try added up: the rows give the totals above.
 | `larkspur-pantry-2a4ee5` | `again-LR-77` | `ticket.created` | `v1` | handled | 5055.1 | $0.000000 |
 | `larkspur-pantry-2a4ee5` | `again-LW-5` | `ticket.created` | `v1` | handled | 4424.0 | $0.000000 |
 | `larkspur-pantry-2a4ee5` | `again-LR-30` | `ticket.created` | `v1` | handled | 8250.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-1` | `ticket.created` | `v1` | handled | 4181.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-1` | `ticket.created` | `v1` | handled | 3062.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-2` | `ticket.created` | `v1` | handled | 2522.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-2` | `ticket.created` | `v1` | handled | 2547.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-3` | `ticket.created` | `v1` | handled | 1906.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-1` | `ticket.created` | `v1` | handled | 1786.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-3` | `ticket.created` | `v1` | handled | 4175.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_1:settled` | `refund.settled` | `v1` | handled | 2974.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-2` | `ticket.created` | `v1` | handled | 2692.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-3` | `ticket.created` | `v1` | handled | 1849.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-4` | `ticket.created` | `v1` | handled | 2444.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-4` | `ticket.created` | `v1` | handled | 1248.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-5` | `ticket.created` | `v1` | handled | 1595.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-6` | `ticket.created` | `v1` | handled | 1476.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-4` | `ticket.created` | `v1` | handled | 2372.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-7` | `ticket.created` | `v1` | handled | 1937.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-5` | `ticket.created` | `v1` | handled | 4185.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-8` | `ticket.created` | `v1` | handled | 3890.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-9` | `ticket.created` | `v1` | handled | 1280.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-10` | `ticket.created` | `v1` | handled | 1217.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-11` | `ticket.created` | `v1` | handled | 1385.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-6` | `ticket.created` | `v1` | handled | 1160.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-12` | `ticket.created` | `v1` | handled | 1538.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `packing-report-w11` | `schedule.packing_report` | `v1` | handled | 1114.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_2:settled` | `refund.settled` | `v1` | handled | 1544.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-13` | `ticket.created` | `v1` | handled | 2184.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-5` | `ticket.created` | `v1` | deferred | 3811.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-14` | `ticket.created` | `v1` | handled | 3529.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-15` | `ticket.created` | `v1` | handled | 2345.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-7` | `ticket.created` | `v1` | handled | 1593.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-16` | `ticket.created` | `v1` | handled | 1245.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:approval.decided:ap_1` | `approval.decided` | `v1` | rejected | 107.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:approval.decided:ap_2` | `approval.decided` | `v1` | rejected | 43.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-17` | `ticket.created` | `v1` | handled | 1244.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-18` | `ticket.created` | `v1` | handled | 2296.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-6` | `ticket.created` | `v1` | deferred | 3205.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-19` | `ticket.created` | `v1` | handled | 1253.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-8` | `ticket.created` | `v1` | handled | 1658.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-20` | `ticket.created` | `v1` | handled | 2065.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-21` | `ticket.created` | `v1` | handled | 1192.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:approval.decided:ap_3` | `approval.decided` | `v1` | rejected | 71.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-22` | `ticket.created` | `v1` | handled | 1274.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-23` | `ticket.created` | `v1` | handled | 1357.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-9` | `ticket.created` | `v1` | handled | 2321.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-24` | `ticket.created` | `v1` | handled | 1933.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-25` | `ticket.created` | `v1` | handled | 1144.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-7` | `ticket.created` | `v1` | handled | 5854.8 | $0.000820 |
+| `larkspur-pantry-063a36` | `LM-26` | `ticket.created` | `v1` | handled | 1770.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-27` | `ticket.created` | `v1` | handled | 10626.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-28` | `ticket.created` | `v1` | handled | 9205.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-10` | `ticket.created` | `v1` | handled | 10996.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LM-29` | `ticket.created` | `v1` | handled | 6466.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-8` | `ticket.created` | `v1` | handled | 10043.7 | $0.000972 |
+| `larkspur-pantry-063a36` | `LR-11` | `ticket.created` | `v1` | handled | 4733.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-12` | `ticket.created` | `v1` | handled | 2832.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-9` | `ticket.created` | `v1` | handled | 4453.2 | $0.000826 |
+| `larkspur-pantry-063a36` | `LR-13` | `ticket.created` | `v1` | handled | 2104.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-10` | `ticket.created` | `v1` | handled | 3200.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-14` | `ticket.created` | `v1` | handled | 1517.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_3:settled` | `refund.settled` | `v1` | handled | 1208.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-11` | `ticket.created` | `v1` | handled | 2898.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-15` | `ticket.created` | `v1` | handled | 1186.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-16` | `ticket.created` | `v1` | handled | 3513.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-12` | `ticket.created` | `v1` | handled | 3036.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_4:settled` | `refund.settled` | `v1` | handled | 746.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-17` | `ticket.created` | `v1` | handled | 4571.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_5:settled` | `refund.settled` | `v1` | handled | 1200.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-13` | `ticket.created` | `v1` | handled | 2626.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-18` | `ticket.created` | `v1` | handled | 1513.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-19` | `ticket.created` | `v1` | handled | 3514.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_6:settled` | `refund.settled` | `v1` | handled | 1805.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-14` | `ticket.created` | `v1` | handled | 4440.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-20` | `ticket.created` | `v1` | handled | 2562.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-15` | `ticket.created` | `v1` | handled | 2884.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_8:settled` | `refund.settled` | `v1` | handled | 2555.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-21` | `ticket.created` | `v1` | handled | 1480.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-16` | `ticket.created` | `v1` | handled | 1108.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-22` | `ticket.created` | `v1` | handled | 2748.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_9:settled` | `refund.settled` | `v1` | handled | 1142.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-23` | `ticket.created` | `v1` | handled | 3311.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-17` | `ticket.created` | `v1` | handled | 2304.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-24` | `ticket.created` | `v1` | handled | 1369.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-25` | `ticket.created` | `v1` | handled | 2360.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-26` | `ticket.created` | `v1` | handled | 2060.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-18` | `ticket.created` | `v1` | handled | 2385.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-27` | `ticket.created` | `v1` | handled | 2557.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_11:settled` | `refund.settled` | `v1` | handled | 1858.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-28` | `ticket.created` | `v1` | handled | 1482.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-29` | `ticket.created` | `v1` | handled | 3933.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-19` | `ticket.created` | `v1` | handled | 6298.6 | $0.001072 |
+| `larkspur-pantry-063a36` | `LR-30` | `ticket.created` | `v1` | handled | 1518.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-31` | `ticket.created` | `v1` | handled | 2892.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-20` | `ticket.created` | `v1` | handled | 7469.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-32` | `ticket.created` | `v1` | handled | 6890.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-33` | `ticket.created` | `v1` | handled | 1323.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_12:settled` | `refund.settled` | `v1` | handled | 695.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-34` | `ticket.created` | `v1` | handled | 2002.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-35` | `ticket.created` | `v1` | handled | 2449.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-36` | `ticket.created` | `v1` | handled | 2607.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-37` | `ticket.created` | `v1` | handled | 6511.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-38` | `ticket.created` | `v1` | handled | 3224.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-39` | `ticket.created` | `v1` | handled | 2608.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-40` | `ticket.created` | `v1` | handled | 3909.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-26` | `ticket.created` | `v1` | handled | 2433.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-41` | `ticket.created` | `v1` | handled | 1307.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_13:settled` | `refund.settled` | `v1` | handled | 1536.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-42` | `ticket.created` | `v1` | handled | 2253.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-43` | `ticket.created` | `v1` | handled | 2339.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-36` | `ticket.created` | `v1` | handled | 4655.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-44` | `ticket.created` | `v1` | handled | 2815.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-45` | `ticket.created` | `v1` | handled | 2097.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-46` | `ticket.created` | `v1` | handled | 8394.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-47` | `ticket.created` | `v1` | handled | 1441.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-48` | `ticket.created` | `v1` | handled | 5792.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-49` | `ticket.created` | `v1` | handled | 6192.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-50` | `ticket.created` | `v1` | handled | 5893.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-51` | `ticket.created` | `v1` | handled | 4553.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-52` | `ticket.created` | `v1` | handled | 2240.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-27` | `ticket.created` | `v1` | handled | 7297.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-53` | `ticket.created` | `v1` | handled | 3341.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_15:settled` | `refund.settled` | `v1` | handled | 1778.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-54` | `ticket.created` | `v1` | handled | 2270.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-55` | `ticket.created` | `v1` | handled | 5530.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-56` | `ticket.created` | `v1` | handled | 2507.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-57` | `ticket.created` | `v1` | handled | 2213.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-58` | `ticket.created` | `v1` | handled | 2467.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-59` | `ticket.created` | `v1` | handled | 2139.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-60` | `ticket.created` | `v1` | handled | 1820.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-61` | `ticket.created` | `v1` | handled | 2097.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-62` | `ticket.created` | `v1` | handled | 4573.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-63` | `ticket.created` | `v1` | handled | 3501.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-28` | `ticket.created` | `v1` | handled | 4838.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-64` | `ticket.created` | `v1` | handled | 1766.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_16:settled` | `refund.settled` | `v1` | handled | 1845.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-65` | `ticket.created` | `v1` | handled | 2289.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-66` | `ticket.created` | `v1` | handled | 3946.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-67` | `ticket.created` | `v1` | handled | 7438.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-68` | `ticket.created` | `v1` | handled | 2202.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-69` | `ticket.created` | `v1` | handled | 2185.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-70` | `ticket.created` | `v1` | handled | 2607.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-71` | `ticket.created` | `v1` | handled | 2111.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-72` | `ticket.created` | `v1` | handled | 2199.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-73` | `ticket.created` | `v1` | handled | 4527.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-74` | `ticket.created` | `v1` | handled | 2095.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-37` | `ticket.created` | `v1` | handled | 5614.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-75` | `ticket.created` | `v1` | handled | 3346.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-76` | `ticket.created` | `v1` | handled | 2504.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-77` | `ticket.created` | `v1` | handled | 2027.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-78` | `ticket.created` | `v1` | handled | 3810.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-79` | `ticket.created` | `v1` | handled | 2638.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-80` | `ticket.created` | `v1` | handled | 3591.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-81` | `ticket.created` | `v1` | handled | 2335.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-82` | `ticket.created` | `v1` | handled | 1892.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-83` | `ticket.created` | `v1` | handled | 2250.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-84` | `ticket.created` | `v1` | handled | 1952.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-85` | `ticket.created` | `v1` | handled | 1981.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-86` | `ticket.created` | `v1` | handled | 3761.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-103:after-change` | `ticket.created` | `v2` | handled | 214144.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-107:after-change` | `ticket.created` | `v2` | handled | 167910.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-105:after-change` | `ticket.created` | `v2` | handled | 191120.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-121` | `ticket.created` | `v2` | handled | 3933.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-106:after-change` | `ticket.created` | `v2` | handled | 179915.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-120` | `ticket.created` | `v2` | handled | 16405.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-118:after-change` | `ticket.created` | `v2` | handled | 41974.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-115:after-change` | `ticket.created` | `v2` | handled | 77440.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-111:after-change` | `ticket.created` | `v2` | handled | 124143.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-110:after-change` | `ticket.created` | `v2` | handled | 136210.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-94:after-change` | `ticket.created` | `v2` | handled | 325101.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-117:after-change` | `ticket.created` | `v2` | handled | 56941.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-87:after-change` | `ticket.created` | `v2` | handled | 407985.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-116:after-change` | `ticket.created` | `v2` | handled | 69182.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-88:after-change` | `ticket.created` | `v2` | handled | 401138.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-91:after-change` | `ticket.created` | `v2` | handled | 366509.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-89:after-change` | `ticket.created` | `v2` | handled | 389783.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-90:after-change` | `ticket.created` | `v2` | handled | 380518.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-122` | `ticket.created` | `v2` | handled | 3898.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-21:after-change` | `ticket.created` | `v2` | deferred | 391895.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-92:after-change` | `ticket.created` | `v2` | handled | 361156.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-112:after-change` | `ticket.created` | `v2` | handled | 125888.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-22:after-change` | `ticket.created` | `v2` | handled | 362161.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-23:after-change` | `ticket.created` | `v2` | handled | 328921.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-93:after-change` | `ticket.created` | `v2` | handled | 349362.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-95:after-change` | `ticket.created` | `v2` | handled | 326861.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-24:after-change` | `ticket.created` | `v2` | handled | 297261.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-96:after-change` | `ticket.created` | `v2` | handled | 317097.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-97:after-change` | `ticket.created` | `v2` | handled | 305903.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-98:after-change` | `ticket.created` | `v2` | handled | 293395.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-99:after-change` | `ticket.created` | `v2` | handled | 283676.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-100:after-change` | `ticket.created` | `v2` | handled | 272471.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:approval.decided:ap_4` | `approval.decided` | `v2` | rejected | 76.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-101:after-change` | `ticket.created` | `v2` | handled | 261812.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-102:after-change` | `ticket.created` | `v2` | handled | 251489.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-25:after-change` | `ticket.created` | `v2` | handled | 268945.7 | $0.000818 |
+| `larkspur-pantry-063a36` | `LR-123` | `ticket.created` | `v2` | handled | 2390.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-104:after-change` | `ticket.created` | `v2` | handled | 229517.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-119:after-change` | `ticket.created` | `v2` | handled | 54064.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-108:after-change` | `ticket.created` | `v2` | handled | 184497.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-109:after-change` | `ticket.created` | `v2` | handled | 173501.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-113:after-change` | `ticket.created` | `v2` | handled | 127433.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-29:after-change` | `ticket.created` | `v2` | handled | 106807.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_18:settled` | `refund.settled` | `v2` | handled | 1455.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-114:after-change` | `ticket.created` | `v2` | handled | 116498.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_19:settled` | `refund.settled` | `v2` | handled | 2183.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-124` | `ticket.created` | `v2` | handled | 2907.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_20:settled` | `refund.settled` | `v2` | handled | 640.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_21:settled` | `refund.settled` | `v2` | handled | 1320.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-125` | `ticket.created` | `v2` | handled | 3722.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-126` | `ticket.created` | `v2` | handled | 2286.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-30` | `ticket.created` | `v2` | handled | 3935.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-127` | `ticket.created` | `v2` | handled | 2115.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_22:settled` | `refund.settled` | `v2` | handled | 1356.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-128` | `ticket.created` | `v2` | handled | 1634.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-129` | `ticket.created` | `v2` | handled | 2302.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-130` | `ticket.created` | `v2` | handled | 2288.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-131` | `ticket.created` | `v2` | handled | 3555.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-132` | `ticket.created` | `v2` | handled | 1992.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-38` | `ticket.created` | `v2` | handled | 4006.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-133` | `ticket.created` | `v2` | handled | 2083.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_23:settled` | `refund.settled` | `v2` | handled | 749.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-134` | `ticket.created` | `v2` | handled | 2857.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-135` | `ticket.created` | `v2` | handled | 1952.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-136` | `ticket.created` | `v2` | handled | 2535.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-137` | `ticket.created` | `v2` | handled | 2704.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-31` | `ticket.created` | `v2` | handled | 5027.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-138` | `ticket.created` | `v2` | handled | 1876.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-139` | `ticket.created` | `v2` | handled | 3919.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_24:settled` | `refund.settled` | `v2` | handled | 1274.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-140` | `ticket.created` | `v2` | handled | 2578.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-141` | `ticket.created` | `v2` | handled | 4740.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-142` | `ticket.created` | `v2` | handled | 1954.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-143` | `ticket.created` | `v2` | handled | 4778.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-144` | `ticket.created` | `v2` | handled | 5299.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-145` | `ticket.created` | `v2` | handled | 4877.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-146` | `ticket.created` | `v2` | handled | 2327.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-147` | `ticket.created` | `v2` | handled | 1793.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-148` | `ticket.created` | `v2` | handled | 1985.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-149` | `ticket.created` | `v2` | handled | 1980.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-32` | `ticket.created` | `v2` | handled | 4196.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-150` | `ticket.created` | `v2` | handled | 1812.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_25:settled` | `refund.settled` | `v2` | handled | 1204.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-151` | `ticket.created` | `v2` | handled | 2919.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-152` | `ticket.created` | `v2` | handled | 6178.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-153` | `ticket.created` | `v2` | handled | 3614.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-154` | `ticket.created` | `v2` | handled | 2630.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-155` | `ticket.created` | `v2` | handled | 2295.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-156` | `ticket.created` | `v2` | handled | 3734.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-157` | `ticket.created` | `v2` | handled | 1870.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-158` | `ticket.created` | `v2` | handled | 4018.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-159` | `ticket.created` | `v2` | handled | 3063.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-160` | `ticket.created` | `v2` | handled | 2432.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-1` | `ticket.created` | `v2` | handled | 2013.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-33` | `ticket.created` | `v2` | handled | 2593.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-2` | `ticket.created` | `v2` | handled | 1544.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-161` | `ticket.created` | `v2` | handled | 2092.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-3` | `ticket.created` | `v2` | handled | 2846.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-4` | `ticket.created` | `v2` | handled | 1184.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-5` | `ticket.created` | `v2` | handled | 1190.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-6` | `ticket.created` | `v2` | handled | 1137.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_26:settled` | `refund.settled` | `v2` | handled | 3324.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-162` | `ticket.created` | `v2` | handled | 4298.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-7` | `ticket.created` | `v2` | handled | 4241.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-8` | `ticket.created` | `v2` | handled | 2645.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-9` | `ticket.created` | `v2` | handled | 1350.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-10` | `ticket.created` | `v2` | handled | 1462.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-11` | `ticket.created` | `v2` | handled | 2382.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-12` | `ticket.created` | `v2` | handled | 1272.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-163` | `ticket.created` | `v2` | handled | 5978.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-13` | `ticket.created` | `v2` | handled | 1254.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-14` | `ticket.created` | `v2` | handled | 3957.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-15` | `ticket.created` | `v2` | handled | 2209.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-164` | `ticket.created` | `v2` | handled | 3467.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-16` | `ticket.created` | `v2` | handled | 1709.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-17` | `ticket.created` | `v2` | handled | 1740.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-18` | `ticket.created` | `v2` | handled | 1336.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-165` | `ticket.created` | `v2` | handled | 1636.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-19` | `ticket.created` | `v2` | handled | 3607.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-20` | `ticket.created` | `v2` | handled | 2545.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-21` | `ticket.created` | `v2` | handled | 1396.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-22` | `ticket.created` | `v2` | handled | 3594.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-166` | `ticket.created` | `v2` | handled | 2388.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-23` | `ticket.created` | `v2` | handled | 3496.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-24` | `ticket.created` | `v2` | handled | 1548.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-39` | `ticket.created` | `v2` | handled | 4836.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-25` | `ticket.created` | `v2` | handled | 1361.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-26` | `ticket.created` | `v2` | handled | 2361.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-167` | `ticket.created` | `v2` | handled | 1899.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-27` | `ticket.created` | `v2` | handled | 2270.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-28` | `ticket.created` | `v2` | handled | 1411.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `LW-29` | `ticket.created` | `v2` | handled | 1283.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_27:settled` | `refund.settled` | `v2` | handled | 587.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-168` | `ticket.created` | `v2` | handled | 3510.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-169` | `ticket.created` | `v2` | handled | 1773.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-170` | `ticket.created` | `v2` | handled | 4213.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-171` | `ticket.created` | `v2` | handled | 2251.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-34` | `ticket.created` | `v2` | handled | 3965.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-172` | `ticket.created` | `v2` | handled | 2031.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-173` | `ticket.created` | `v2` | handled | 1877.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_28:settled` | `refund.settled` | `v2` | handled | 689.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-174` | `ticket.created` | `v2` | handled | 2775.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-175` | `ticket.created` | `v2` | handled | 4536.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-176` | `ticket.created` | `v2` | handled | 2564.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-177` | `ticket.created` | `v2` | handled | 2018.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-35` | `ticket.created` | `v2` | handled | 3474.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-178` | `ticket.created` | `v2` | handled | 1360.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-179` | `ticket.created` | `v2` | handled | 5900.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_29:settled` | `refund.settled` | `v2` | handled | 3410.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-180` | `ticket.created` | `v2` | handled | 2074.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-181` | `ticket.created` | `v2` | handled | 2692.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-182` | `ticket.created` | `v2` | handled | 5668.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-183` | `ticket.created` | `v2` | handled | 2550.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LK-40` | `ticket.created` | `v2` | handled | 5440.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-184` | `ticket.created` | `v2` | handled | 2709.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `event:refund.settled:rf_30:settled` | `refund.settled` | `v2` | handled | 1202.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-185` | `ticket.created` | `v2` | handled | 1852.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-186` | `ticket.created` | `v2` | handled | 1947.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-187` | `ticket.created` | `v2` | handled | 1786.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-188` | `ticket.created` | `v2` | handled | 2801.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-189` | `ticket.created` | `v2` | handled | 1943.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-190` | `ticket.created` | `v2` | handled | 2904.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-191` | `ticket.created` | `v2` | handled | 1980.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-192` | `ticket.created` | `v2` | handled | 1892.9 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-193` | `ticket.created` | `v2` | handled | 3836.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-194` | `ticket.created` | `v2` | handled | 4248.3 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-195` | `ticket.created` | `v2` | handled | 2087.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-196` | `ticket.created` | `v2` | handled | 1954.1 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-197` | `ticket.created` | `v2` | handled | 2094.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-198` | `ticket.created` | `v2` | handled | 3644.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-199` | `ticket.created` | `v2` | handled | 4452.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `LR-200` | `ticket.created` | `v2` | handled | 6703.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LK-1` | `ticket.created` | `v2` | handled | 69.0 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LK-2` | `ticket.created` | `v2` | handled | 36.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LK-4` | `ticket.created` | `v2` | handled | 41.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LK-10` | `ticket.created` | `v2` | handled | 57.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LK-11` | `ticket.created` | `v2` | handled | 35.6 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LK-13` | `ticket.created` | `v2` | handled | 61.5 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LK-18` | `ticket.created` | `v2` | handled | 25.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LR-30` | `ticket.created` | `v2` | handled | 85.8 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LK-21` | `ticket.created` | `v2` | deferred | 154.7 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LK-22` | `ticket.created` | `v2` | handled | 168.4 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LR-77` | `ticket.created` | `v2` | handled | 39.2 | $0.000000 |
+| `larkspur-pantry-063a36` | `again-LW-5` | `ticket.created` | `v2` | handled | 42.0 | $0.000000 |

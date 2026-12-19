@@ -385,6 +385,10 @@ class BlackBoxTestSession:
             known = self._answered_ids.get(payload[field].casefold(), set())
             if len(known) == 1 and payload[field] not in known:
                 payload = {**payload, field: next(iter(known))}
+        # The real event names whoever pressed the button by an id (`aoife`), also when somebody else was asked: an app that
+        # compares it with the person it asked refuses every real approval.
+        if kind == "approval.decided" and payload.get("by"):
+            payload = {**payload, "by": "approver-id"}
         _trace(deliver=kind, virtual_now=virtual_now, payload=payload)
         answer = self.client.post(
             "/deliver",
@@ -642,7 +646,8 @@ class ExaminerStage:
             "(same ticket/invoice/order re-delivered with a fresh `request_id` must NOT duplicate money/side effects or re-evaluate under a newer policy), "
             "a second ticket about the same claim in other words (`still waiting for the refund of the X`), if a rule or a merge tool covers it, "
             "duplicate `event_id` handling (and retry after failure; use the exact event payload fields in `mold.payload_schemas`), "
-            "an approval decision whose `subject` is worded differently from the request (it still counts: `approval_id` says which request it answers), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
+            "an approval decision whose `subject` is worded differently from the request (it still counts: `approval_id` says which request it answers; "
+            "`by` is some other id than the name you pass, so never test who decided), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
             "and exact off-by-one boundary equality checks (`== approval_limit`, `== window_days`, `== max_count`, and `window_days + 1`).\n"
             "7. Note that `BlackBoxTestSession` runs the candidate WITHOUT live model keys (`BoundedExtractor.enabled` is False), "
             "so write clear, realistic free-text inputs consistent with `mold.yaml` rules rather than obscure slang requiring a live LLM. "
@@ -652,7 +657,8 @@ class ExaminerStage:
             "item, and one ticket with two different problems, each settled by its own rule. State the problem or request itself in plain "
             "words: `was missing`, `missing`, `no X in my box`, `never arrived`, `spoiled`, `gone off`, `please skip`, `pause`, `cancel`, `swap X for Y`, `new "
             "address: ...`. For a rarer phrase (`came without`, `no box on Saturday please`) the live app asks its model, which is off here, "
-            "so a check must not turn on one.\n"
+            "so a check must not turn on one. In some tickets, put a fact a rule needs (`Photo attached.`) in a sentence of its own, "
+            "before or after the one that says what is wrong.\n"
             "8. The mock world must answer like the real services (the builder is told the same): deliveries usually carry "
             "ids only (`ticket_id`, `order_id`) and the app fetches the record with the read tool; "
             f"{TICKET_SHAPE}; team chat channels are named without `#` (refuse a `#` "

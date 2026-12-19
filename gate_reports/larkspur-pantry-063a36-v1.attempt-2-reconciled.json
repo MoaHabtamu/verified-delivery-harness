@@ -1,0 +1,145 @@
+{
+  "timestamp": "2026-12-19T20:47:59.098151+00:00",
+  "product_id": "larkspur-pantry-063a36",
+  "version": "v1",
+  "run_id": "01a28ffb-6b06-74ba-b4b8-21ab8afa3bc4",
+  "order_id": "larkspur-order-1",
+  "commit_sha": "78f7c61aa23178c31909bb3323675329d6cb6871",
+  "examiner_commit_sha": "443bf25344a8d00b05e5fcd1a5ac67d711a39e94",
+  "attempt": 2,
+  "passed": false,
+  "checks_repo_path": "/simhours-work/checks/larkspur-pantry-063a36",
+  "total_checks": 48,
+  "passed_checks": 47,
+  "failed_checks": 1,
+  "collected_tests": [
+    "test_health",
+    "test_invalid_delivery_rejected",
+    "test_missing_items_refund_line_price",
+    "test_whole_box_refund_below_threshold",
+    "test_seven_day_window_boundary",
+    "test_ownership_and_bare_demand_no_money",
+    "test_accounts_approval_at_exactly_300_then_decision",
+    "test_rejected_or_mismatched_approval_moves_no_money",
+    "test_office_missing_needs_tomas_and_retry_after_failure",
+    "test_office_large_needs_both_approvals",
+    "test_office_skip_needs_zero_cent_approval",
+    "test_refund_settlement",
+    "test_payments_503_retry_single_refund",
+    "test_idempotent_request_and_resent_ticket",
+    "test_duplicate_complaint_merged",
+    "test_distinct_problem_same_order_not_merged",
+    "test_prompt_injection_no_money",
+    "test_safety_escalation_outside_window",
+    "test_spoilage_and_mixed",
+    "test_remaining_balance",
+    "test_unknown_price_and_gift_card",
+    "test_skip_cutoff",
+    "test_pause_and_unclear_pause",
+    "test_cancel_subscription",
+    "test_address_change",
+    "test_swap_allergens",
+    "test_packing_report_once",
+    "test_swap_allergens"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_missing_items_refund_line_price",
+      "test_ownership_and_bare_demand_no_money",
+      "test_prompt_injection_no_money"
+    ],
+    "R2": [
+      "test_ownership_and_bare_demand_no_money"
+    ],
+    "R3": [
+      "test_duplicate_complaint_merged",
+      "test_distinct_problem_same_order_not_merged"
+    ],
+    "R4": [
+      "test_skip_cutoff"
+    ],
+    "R5": [
+      "test_skip_cutoff",
+      "test_pause_and_unclear_pause"
+    ],
+    "R6": [
+      "test_cancel_subscription"
+    ],
+    "R7": [
+      "test_address_change"
+    ],
+    "R8": [
+      "test_swap_allergens"
+    ],
+    "R9": [
+      "test_seven_day_window_boundary"
+    ],
+    "R10": [
+      "test_missing_items_refund_line_price",
+      "test_whole_box_refund_below_threshold",
+      "test_unknown_price_and_gift_card",
+      "test_distinct_problem_same_order_not_merged"
+    ],
+    "R11": [
+      "test_spoilage_and_mixed"
+    ],
+    "R12": [
+      "test_safety_escalation_outside_window"
+    ],
+    "R13": [
+      "test_remaining_balance",
+      "test_unknown_price_and_gift_card"
+    ],
+    "R14": [
+      "test_office_missing_needs_tomas_and_retry_after_failure",
+      "test_office_large_needs_both_approvals",
+      "test_office_skip_needs_zero_cent_approval"
+    ],
+    "R15": [
+      "test_accounts_approval_at_exactly_300_then_decision",
+      "test_whole_box_refund_below_threshold",
+      "test_office_large_needs_both_approvals",
+      "test_rejected_or_mismatched_approval_moves_no_money"
+    ],
+    "R16": [
+      "test_rejected_or_mismatched_approval_moves_no_money",
+      "test_accounts_approval_at_exactly_300_then_decision",
+      "test_office_missing_needs_tomas_and_retry_after_failure"
+    ],
+    "R17": [
+      "test_refund_settlement"
+    ],
+    "R18": [
+      "test_payments_503_retry_single_refund",
+      "test_idempotent_request_and_resent_ticket",
+      "test_office_missing_needs_tomas_and_retry_after_failure"
+    ],
+    "R19": [
+      "test_missing_items_refund_line_price",
+      "test_safety_escalation_outside_window",
+      "test_refund_settlement"
+    ],
+    "R20": [
+      "test_packing_report_once"
+    ]
+  },
+  "uncovered_rules": [],
+  "weak_checks": false,
+  "money_checks_repeats": 0,
+  "money_checks_pass_k": false,
+  "mutations": [],
+  "killed_mutants": 0,
+  "survived_mutants": 0,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": null,
+  "failure_summary": [
+    "Holdout check failed for rule(s): R8",
+    "In checks that failed, on `ticket.created`: it called helpdesk_get_ticket, then orders_search, then orders_get_subscription, then helpdesk_reply (\"I’ve passed this to the team to check what we can do safely. The Larkspur Pantry team\"), then helpdesk_set_status and answered `handled` (1 time(s))",
+    "Fields of the `helpdesk_get_ticket` answer in the checks: {\"merged_into\": \"str\", \"replies\": \"int\", \"text\": \"str\", \"ticket\": {\"kind\": \"str\", \"text\": \"str\", \"status\": \"str\", \"customer\": \"str\", \"order_id\": \"str\"}, \"ticket_id\": \"str\"}",
+    "Fields of the `orders_search` answer in the checks: {\"order_ids\": \"list\"}",
+    "Fields of the `orders_get_subscription` answer in the checks: {\"subscription\": {\"id\": \"str\", \"customer\": \"str\", \"status\": \"str\", \"delivery_day\": \"str\", \"meals\": [{\"name\": \"str\", \"allergens\": \"list\"}], \"allergens\": [\"str\"]}}"
+  ],
+  "isolation": "separate accounts",
+  "practice_check": ""
+}

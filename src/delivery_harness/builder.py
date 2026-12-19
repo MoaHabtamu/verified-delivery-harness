@@ -791,6 +791,8 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
             "shapes (`the X was missing`, `missing X in <order>`, `<order> missing the X`, `no X in my box`): look for the words that "
             "say what is wrong, never for one sentence pattern. A new value the customer gives (an address, a date, an "
             "item) may follow its label after a comma, a colon, `is`, `to` or a line break, or come before it. A ticket with two problems gets both settled, each by its own rule and clause. "
+            "A fact about a problem (`photo attached`, `no photo`, a date, how many) often stands in a sentence of its own: look for it in the "
+            "whole message, and only where two problems could both claim it in the nearest clause.\n"
             "A later ticket of the same customer about the same order and the same problem is the same request in whatever words (`still "
             "waiting for`, `writing again`, `no money yet`): compare order, item and problem, never the text. Unless a rule says otherwise, merge "
             "it into the first if a tool can, and pay nothing twice; one about another item or problem is a request of its own.\n"

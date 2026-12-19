@@ -322,8 +322,8 @@ async def rehearse(out: Path) -> int:
             if a["status"] == "pending":
                 a["status"] = "approved"
                 asked.append(a["channel"])
-                by = "Aoife" if a["channel"] == "accounts" else "Tomás"
-                await deliver(f"event:{aid}", "approval.decided", {"event_id": f"{aid}:approved", "approval_id": aid, "subject": a["subject"], "amount": a["amount"], "decision": "approved", "approved": True, "by": by}, now)
+
+                await deliver(f"event:{aid}", "approval.decided", {"event_id": f"{aid}:approved", "approval_id": aid, "subject": a["subject"], "amount": a["amount"], "decision": "approved", "approved": True, "by": "aoife"}, now)
         return asked
 
     async def table(cases: list[tuple[Any, ...]], now: str, when: str) -> None:

@@ -1,0 +1,133 @@
+{
+  "product_id": "larkspur-pantry-063a36",
+  "version": "v2",
+  "order_id": "larkspur-change-1",
+  "run_id": "01a28ffb-6b06-74ba-b4b8-21ab8afa3bc4",
+  "client_name": "Larkspur Pantry",
+  "order_kind": "change",
+  "request_text": "Two changes from now: refunds for missing items over \u20ac20 need Aoife's approval in #accounts (no approval was needed below \u20ac300 before), and spoiled items with a photo are refunded to the card instead of credited. Thursday's packing cutoff moves to Tuesday 12:00.",
+  "personas": [
+    {
+      "id": "roisin",
+      "name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "role": "customer-care-lead"
+    },
+    {
+      "id": "declan",
+      "name": "Declan \u00b7 Kitchen operations",
+      "role": "kitchen-operations"
+    },
+    {
+      "id": "aoife",
+      "name": "Aoife \u00b7 Accounts",
+      "role": "accounts"
+    },
+    {
+      "id": "tomas",
+      "name": "Tom\u00e1s \u00b7 Office accounts",
+      "role": "account-manager"
+    }
+  ],
+  "resources": {
+    "policy:allergens": "{\"page\": {\"title\": \"Allergens\", \"updated\": \"2026-02-01\", \"text\": \"Tell us your allergens in your account; we never pack a meal containing one of them.\"}}",
+    "policy:changes": "{\"page\": {\"title\": \"Changing your box\", \"updated\": \"2025-09-14\", \"text\": \"You can skip, pause or change your box up to 48 hours before your delivery day. Missing or damaged items are refunded to your card; contact us within 7 days.\"}}"
+  },
+  "turns": [
+    {
+      "turn_id": "v2:Q1",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "What exactly changes for the app here: Two changes from now: refunds for missing items over \u20ac20 need Aoife's approval in #accounts (no approval was needed below \u20ac300 before), and spoiled items with a photo are refunded to the card instead of credited. Thursday's packing cutoff moves to Tuesday 12:00.",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T21:08:14.046932+00:00"
+    },
+    {
+      "turn_id": "v2:Q2",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "What exactly changes for the app here: Two changes from now: refunds for missing items over \u20ac20 need Aoife's approval in #accounts (no approval was needed below \u20ac300 before), and spoiled items with a photo are refunded to the card instead of credited. Thursday's packing cutoff moves to Tuesday 12:00.",
+      "answer": "Each delivery day has a packing cutoff in Irish time: Tuesday boxes close Sunday 18:00, Thursday boxes Tuesday 18:00, Saturday boxes Thursday 18:00. A change after the cutoff applies to the following week. The 'Changing your box' page saying 48 hours is out of date.",
+      "timestamp": "2026-12-19T21:08:14.054359+00:00"
+    },
+    {
+      "turn_id": "v2:Q3",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s \u00b7 Office accounts",
+      "question": "What exactly changes for the app here: Two changes from now: refunds for missing items over \u20ac20 need Aoife's approval in #accounts (no approval was needed below \u20ac300 before), and spoiled items with a photo are refunded to the card instead of credited. Thursday's packing cutoff moves to Tuesday 12:00.",
+      "answer": "I look after our office customers. What would you like to know?",
+      "timestamp": "2026-12-19T21:08:14.083154+00:00"
+    },
+    {
+      "turn_id": "v2:Q4",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What exactly changes for the app here: Two changes from now: refunds for missing items over \u20ac20 need Aoife's approval in #accounts (no approval was needed below \u20ac300 before), and spoiled items with a photo are refunded to the card instead of credited. Thursday's packing cutoff moves to Tuesday 12:00.",
+      "answer": "Most tickets are skips, pauses and address changes; a few are complaints.",
+      "timestamp": "2026-12-19T21:08:14.634471+00:00"
+    },
+    {
+      "turn_id": "v2:Q5",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s \u00b7 Office accounts",
+      "question": "For \u20ac21 of missing office lunches, should we wait for your approval before asking Aoife?",
+      "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+      "timestamp": "2026-12-19T21:08:35.558534+00:00"
+    },
+    {
+      "turn_id": "v2:Q6",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What should we offer for a spoiled item with a photo if the customer paid by gift card?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T21:08:35.558731+00:00"
+    },
+    {
+      "turn_id": "v2:Q7",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "Do changes already accepted after Tuesday noon still apply to this Thursday\u2019s box?",
+      "answer": "We pack three delivery days a week: Tuesday, Thursday and Saturday.",
+      "timestamp": "2026-12-19T21:08:35.571551+00:00"
+    },
+    {
+      "turn_id": "v2:Q8",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "Does the \u20ac20 approval limit apply to the combined value of missing items from the same box?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T21:08:35.584519+00:00"
+    },
+    {
+      "turn_id": "v2:Q9",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "At what amount does a card refund for spoiled items with a photo need your approval in #accounts?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T21:08:40.453836+00:00"
+    },
+    {
+      "turn_id": "v2:Q10",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "Which channel should we alert immediately if a customer finds a declared allergen in their box?",
+      "answer": "Never swap a meal into one that contains an allergen the subscription declares. If the only swap would, refuse the swap and tell the customer.",
+      "timestamp": "2026-12-19T21:08:40.487453+00:00"
+    },
+    {
+      "turn_id": "v2:Q11",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What should the app do about anything specific?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T21:08:40.492333+00:00"
+    },
+    {
+      "turn_id": "v2:Q12",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "Does the new \u20ac20 approval limit also apply when the whole box never arrived?",
+      "answer": "Refunds of \u20ac300.00 or more need my approval in #accounts before money moves.",
+      "timestamp": "2026-12-19T21:08:50.107795+00:00"
+    }
+  ]
+}
