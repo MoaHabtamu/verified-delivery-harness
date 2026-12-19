@@ -1,0 +1,500 @@
+import hashlib
+import os
+import re
+import tempfile
+from contextlib import contextmanager
+from dataclasses import asdict
+from datetime import timedelta
+from decimal import Decimal
+
+import fcntl
+
+import rules as r
+from extractor import extract_ticket
+from runtime_lib import create_product_app, stable_idempotency_key
+
+VERSION = "v1"
+POLICY_CONFIG = r.POLICY_CONFIG
+POLICY_RECORD = {
+    k: v.total_seconds() if isinstance(v, timedelta) else list(v) if isinstance(v, tuple) else v
+    for k, v in POLICY_CONFIG.items()
+}
+DEFER = ("deferred", "Settlement currently in progress.")
+SAFETY = r.handoff("We’re sorry to hear about your concern.")
+
+
+@contextmanager
+def serialize(scope, entity):
+    # Serialize live workers; the SQLite records survive worker exit.
+    digest = hashlib.sha256(f"bramble-box:{scope}:{entity}".encode()).hexdigest()
+    path = os.path.join(tempfile.gettempdir(), f"bramble-{digest}.lock")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
+
+
+def claim(store, key, data):
+    claimed, existing = store.claim_pending_once(key, data)
+    return data if claimed else existing
+
+
+def code_matches(exc, codes):
+    return any(re.search(rf"(?<![\w]){re.escape(code)}(?![\w-])", str(exc), re.I) for code in codes)
+
+
+class Delivery:
+    def __init__(self, req, world, store, extractor):
+        self.req, self.world, self.store, self.extractor = req, world, store, extractor
+
+    async def call(self, name, args, **options):
+        for attempt in range(POLICY_CONFIG["max_attempts"]):
+            try:
+                return await self.world.call_tool(name, args, **options)
+            except (RuntimeError, TimeoutError, ConnectionError) as exc:
+                transient = not isinstance(exc, RuntimeError) or code_matches(
+                    exc, ("502", "503", "504", "timeout", "temporarily_unavailable")
+                )
+                if not transient or attempt + 1 == POLICY_CONFIG["max_attempts"]:
+                    raise
+
+    async def read(self, name, *, absent=(), **args):
+        try:
+            return await self.call(name, args)
+        except RuntimeError as exc:
+            if not code_matches(exc, absent):
+                raise
+            return None
+
+    def operation(self, action, *parts):
+        return "operation:" + stable_idempotency_key(action, *parts)
+
+    async def act(self, action, parts, tool, args, *, approved=False):
+        key = self.operation(action, *parts)
+        spec = {"tool": tool, "args": args, "key": stable_idempotency_key(action, *parts),
+                "approved": approved}
+        saved = claim(self.store, key, spec)
+        if any(saved.get(k) != v for k, v in spec.items()):
+            raise RuntimeError("Conflicting input for an existing operation")
+        if "result" in saved:
+            return saved["result"]
+        options = {"idempotency_key": saved["key"]}
+        if saved["approved"]:
+            options["approved_override"] = True
+        result = await self.call(saved["tool"], saved["args"], **options)
+        if result is None or result is False or (
+            isinstance(result, dict) and (result.get("ok") is False or result.get("success") is False)
+        ):
+            raise RuntimeError(f"Unconfirmed result from {tool}")
+        if action == "request_approval" and (
+            not isinstance(result, dict) or not r.identifier(result.get("approval_id"))
+        ):
+            raise RuntimeError("Approval request did not return an approval ID")
+        self.store.put_pending(key, {**spec, "result": result})
+        return result
+
+    async def finish(self, tid, decision, phase="routine"):
+        if decision.reply:
+            await self.act("reply", (tid, phase), "helpdesk_reply",
+                           {"ticket_id": tid, "text": decision.reply})
+        if decision.status:
+            await self.act("status", (tid, phase, decision.status), "helpdesk_set_status",
+                           {"ticket_id": tid, "status": decision.status})
+        return "handled", decision.status or "No customer action needed."
+
+    async def ticket(self, tid):
+        result = await self.read("helpdesk_get_ticket", ticket_id=tid)
+        if (result.get("ticket_id") != tid or not isinstance(result.get("text"), str)
+                or not isinstance(result.get("ticket"), dict)):
+            raise RuntimeError("Ticket message could not be verified")
+        return result, await extract_ticket(result, self.extractor)
+
+    async def history(self, oid, tid, signals):
+        combined = dict(signals)
+        for row in (await self.read("helpdesk_search", query=oid))["tickets"]:
+            other = row.get("ticket_id")
+            if other == tid or row.get("order_id") not in (None, oid):
+                continue
+            if not r.identifier(other):
+                raise RuntimeError("Ticket history contains a row without an ID")
+            ticket, extracted = await self.ticket(other)
+            order_ref = ticket["ticket"].get("order_id")
+            if order_ref is None:
+                plan = self.store.get_pending(f"ticket_decision:{other}") or {}
+                order_ref = plan.get("order_id") or row.get("order_id")
+            if ticket.get("merged_into") or order_ref != oid:
+                continue
+            for key in (*POLICY_CONFIG["safety_signals"], "missing", "late", "spoiled"):
+                combined[key] = combined[key] or extracted[key]
+        return combined
+
+    async def payment(self, oid):
+        return await self.read("payments_get", order_id=oid,
+                               absent=("payment_unknown", "payment_not_found", "order_unknown"))
+
+    def save_decision(self, tid, version, decision, **fields):
+        return claim(self.store, f"ticket_decision:{tid}",
+                     {"policy_version": version, "decision": asdict(decision), **fields})
+
+    def blocked(self, tid, oid):
+        return self.store.get_pending(f"ticket_safety:{tid}") or (
+            oid and self.store.get_pending(f"order_safety:{oid}")
+        )
+
+    async def safety(self, tid, version, oid=None):
+        self.save_decision(tid, version, SAFETY, order_id=oid)
+        claim(self.store, f"ticket_safety:{tid}", {"escalated": True})
+        if r.identifier(oid):
+            claim(self.store, f"order_safety:{oid}", {"ticket_id": tid})
+        return await self.finish(tid, SAFETY, "safety")
+
+    async def skip_plan(self, order, signals):
+        sid = order.get("subscription_id")
+        if not r.identifier(sid):
+            return r.handoff(), {}
+        sub = await self.read("orders_get_subscription", subscription_id=sid,
+                              absent=("subscription_unknown", "subscription_not_found"))
+        if (not sub or sub.get("subscription_id") != sid or (
+            sub.get("customer_id") is not None and sub["customer_id"] != order.get("customer_id")
+        )):
+            return r.handoff(), {}
+        week = r.skip_week(signals["week"], signals["next_box"], sub)
+        if not week:
+            return r.reply("waiting_on_customer", "Which delivery week would you like to skip?"), {}
+        return r.Decision("skip"), {"subscription_id": sid, "week": week,
+                                    "customer_id": order.get("customer_id")}
+
+    async def skip(self, tid, plan):
+        facts = plan["facts"]
+        sid, week = facts["subscription_id"], facts["week"]
+        with serialize("skip", f"{sid}:{week}") as locked:
+            if not locked:
+                return DEFER
+            outcome_key = f"skip_resolution:{tid}"
+            outcome = self.store.get_pending(outcome_key)
+            if outcome:
+                return await self.finish(tid, r.Decision(**outcome))
+            slot_key = f"skip:{sid}:{week}"
+            owner = self.store.get_pending(slot_key)
+            if not owner:
+                sub = await self.read("orders_get_subscription", subscription_id=sid,
+                                      absent=("subscription_unknown", "subscription_not_found"))
+                if sub and sub.get("customer_id") not in (None, facts.get("customer_id")):
+                    sub = None
+                cutoff = None
+                if sub and sub.get("status") == "active":
+                    data = await self.read("kitchen_get_cutoffs")
+                    matches = [row["cutoff_at"] for row in data["cutoffs"] if row.get("week") == week]
+                    cutoff = matches[0] if len(matches) == 1 else None
+                decision = r.skip_decision(
+                    signals={}, status="open", subscription=sub, subscription_id=sid, week=week,
+                    cutoff=cutoff, virtual_now=self.req.virtual_now,
+                )
+                if self.blocked(tid, plan["order_id"]):
+                    return await self.safety(tid, plan["policy_version"], plan["order_id"])
+                if decision.action != "skip":
+                    claim(self.store, outcome_key, asdict(decision))
+                    return await self.finish(tid, decision)
+                owner = claim(self.store, slot_key, {"ticket_id": tid, "policy_version": plan["policy_version"]})
+            await self.act("skip", (sid, week), "subscription_skip", {"subscription_id": sid, "week": week})
+            return await self.finish(tid, r.confirmed_remedy("skip", prior=owner["ticket_id"] != tid))
+
+    def spoilage_reply(self, oid):
+        outcome = self.store.get_pending(f"spoilage_outcome:{oid}")
+        if not outcome:
+            return r.Decision("await_approval", "open")
+        if outcome["state"] != "resolved":
+            return r.handoff("No refund was issued through this request.")
+        if outcome.get("cents"):
+            return r.confirmed_remedy("refund", outcome["cents"], prior=True)
+        return r.reply("solved", "Your original payment has already been fully refunded.")
+
+    async def compensate(self, tid, status, oid, order, signals):
+        spoil = self.store.get_pending(f"spoilage:{oid}")
+        if spoil:
+            if spoil["ticket_id"] != tid or self.store.get_pending(f"spoilage_outcome:{oid}"):
+                return self.spoilage_reply(oid), {}
+            return r.Decision(**spoil["decision"]), spoil["facts"]
+        credit = self.store.get_pending(f"credit:{oid}")
+        issued = credit and self.store.get_pending(self.operation("credit", oid))
+        payment = await self.payment(oid) if signals["spoiled"] else None
+        deadline = next((order[k] for k in (
+            "promised_delivery_deadline", "promised_delivery_at", "promised_at",
+            "promised_deadline", "delivery_deadline",
+        ) if order.get(k) is not None), None)
+        decision = r.compensation(
+            signals=signals, status=status, order_id=oid, order=order, payment=payment,
+            promised_at=deadline, missing=signals["missing"], late=signals["late"],
+            spoiled=signals["spoiled"],
+            credit_cents=credit["amount"] if issued and "result" in issued else None,
+        )
+        if credit and not signals["spoiled"] and (signals["missing"] or signals["late"]) and (
+            not issued or "result" not in issued
+        ):
+            return r.Decision("credit", cents=credit["amount"], reason=credit["reason"]), {
+                "customer_id": credit["customer_id"],
+            }
+        return decision, {"customer_id": order.get("customer_id"), "spoiled": signals["spoiled"],
+                          "payment_id": payment.get("payment_id") if payment else None}
+
+    async def refund(self, record, *, approved=False):
+        oid, pid, cents = record["order_id"], record["payment_id"], record["amount"]
+        if not self.store.get_pending(self.operation("refund", pid)):
+            payment = await self.payment(oid)
+            if self.blocked(record["ticket_id"], oid):
+                return SAFETY
+            if not payment or payment.get("payment_id") != pid:
+                return r.handoff("We couldn’t verify the original payment.")
+            current = r.refund_decision(oid, payment, approved_cents=cents if approved else None)
+            if current.action != "refund":
+                return current if current.action == "reply" else r.handoff("The refund amount changed.")
+            if current.cents != cents or current.approved_override != approved:
+                return r.handoff("The refund amount changed.")
+        await self.act("refund", (pid,), "payments_refund",
+                       {"payment_id": pid, "amount": cents, "reason": "spoiled"}, approved=approved)
+        return r.confirmed_remedy("refund", cents)
+
+    def record_outcome(self, record, decision):
+        pid = record["payment_id"]
+        paid = pid and self.store.get_pending(self.operation("refund", pid))
+        confirmed = paid and "result" in paid
+        claim(self.store, f"spoilage_outcome:{record['order_id']}", {
+            "state": "resolved" if confirmed or decision.status == "solved" else "closed",
+            "cents": record["amount"] if confirmed else None,
+        })
+
+    async def request_approval(self, record, decision):
+        tid, oid, pid = (record[k] for k in ("ticket_id", "order_id", "payment_id"))
+        text = f"Approve a {decision.cents} US cent refund for order {oid}, payment {pid} (ticket {tid})?"
+        result = await self.act("request_approval", (oid, pid), "teamchat_request_approval", {
+            "channel": POLICY_CONFIG["approval_channel"], "text": text, "amount": decision.cents,
+        })
+        binding = r.approval_record(
+            result, subject=result.get("subject") or text, ticket_id=tid,
+            order_id=oid, payment_id=pid, cents=decision.cents,
+        )
+        binding["policy_version"] = record["policy_version"]
+        aid = binding["approval_id"]
+        if claim(self.store, f"approval:{aid}", binding) != binding:
+            raise RuntimeError("Approval ID is already bound to a different request")
+        if self.blocked(tid, oid):
+            return await self.safety(tid, record["policy_version"], oid)
+        if self.store.get_pending(f"approval_terminal:{aid}"):
+            return "handled", "Finance decision received."
+        await self.finish(tid, decision, "approval-pending")
+        return "deferred", "Waiting for Finance approval."
+
+    async def execute(self, tid, plan):
+        oid, facts = plan.get("order_id"), plan.get("facts", {})
+        version = plan["policy_version"]
+        if self.blocked(tid, oid):
+            return await self.safety(tid, version, oid)
+        decision = r.Decision(**plan["decision"])
+        kind = decision.action
+        if kind == "await_approval" or (
+            kind == "credit" and self.store.get_pending(f"spoilage:{oid}")
+            and not self.store.get_pending(self.operation("credit", oid))
+        ):
+            decision = self.spoilage_reply(oid)
+            if decision.action == "await_approval":
+                await self.finish(tid, decision, "spoilage-pending")
+                return "deferred", "Waiting for the spoilage case to be resolved."
+            return await self.finish(tid, decision, "spoilage-priority")
+        if kind == "credit":
+            slot = claim(self.store, f"credit:{oid}", {
+                "customer_id": facts["customer_id"], "amount": decision.cents,
+                "reason": decision.reason, "ticket_id": tid, "policy_version": version,
+            })
+            await self.act("credit", (oid,), "payments_issue_credit",
+                           {k: slot[k] for k in ("customer_id", "amount", "reason")})
+            decision = r.confirmed_remedy("credit", slot["amount"], prior=slot["ticket_id"] != tid)
+        elif kind == "skip":
+            return await self.skip(tid, plan)
+        elif facts.get("spoiled") or kind in ("refund", "request_approval"):
+            slot = claim(self.store, f"spoilage:{oid}", {**plan, "ticket_id": tid})
+            if slot["ticket_id"] != tid:
+                return "deferred", "Another spoilage case owns this order."
+            record = {"ticket_id": tid, "order_id": oid, "payment_id": facts["payment_id"],
+                      "amount": decision.cents, "policy_version": version}
+            if kind == "request_approval":
+                return await self.request_approval(record, decision)
+            if kind == "refund":
+                key = f"direct_refund_resolution:{oid}"
+                done = self.store.get_pending(key)
+                if done is None:
+                    done = claim(self.store, key, asdict(await self.refund(record)))
+                decision = r.Decision(**done)
+            self.record_outcome(record, decision)
+            if decision == SAFETY:
+                return await self.safety(tid, version, oid)
+        return await self.finish(tid, decision)
+
+    async def created(self, payload):
+        tid = payload.get("ticket_id")
+        if not r.identifier(tid) or (
+            payload.get("order_id") is not None and not r.identifier(payload["order_id"])
+        ):
+            return "rejected", "Invalid ticket or order ID."
+        with serialize("ticket", tid) as locked:
+            if not locked:
+                return DEFER
+            plan = self.store.get_pending(f"ticket_decision:{tid}")
+            opened = claim(self.store, f"ticket_opened_version:{tid}", {
+                "version": plan["policy_version"] if plan else getattr(self.req, "accepted_version", None) or VERSION,
+            })["version"]
+            ticket, reported = await self.ticket(tid)
+            meta = ticket["ticket"]
+            ticket_order, sent_order = meta.get("order_id"), payload.get("order_id")
+            ref = r.resolve_order(ticket_order, sent_order)
+            oid = ref if isinstance(ref, str) else None
+            if oid is None and ticket_order is None and sent_order is None and plan:
+                oid = plan.get("order_id")
+            if r.needs_handoff(reported) or self.blocked(tid, oid):
+                return await self.safety(tid, opened, oid)
+            if ticket.get("merged_into") or not r.automation_owns(meta.get("status")):
+                return "handled", "Ticket is not owned by automation."
+            if plan and plan.get("order_id") is not None and oid != plan["order_id"]:
+                return await self.finish(tid, r.handoff("The order reference changed."), "order-conflict")
+            if not oid:
+                if opened != VERSION or (plan and plan["policy_version"] != opened):
+                    return "deferred", "Ticket requires its opening policy version."
+                return await self.execute(tid, plan or self.save_decision(tid, opened, ref))
+            with serialize("order", oid) as locked:
+                if not locked:
+                    return DEFER
+                signals = await self.history(oid, tid, reported)
+                if r.needs_handoff(signals) or self.blocked(tid, oid):
+                    return await self.safety(tid, opened, oid)
+                if opened != VERSION or (plan and plan["policy_version"] != opened):
+                    return "deferred", "Ticket requires its opening policy version."
+                if not plan:
+                    order = await self.read("orders_get", order_id=oid,
+                                            absent=("order_unknown", "order_not_found"))
+                    if not order or order.get("order_id") != oid:
+                        decision, facts = r.handoff("We couldn’t verify the order."), {}
+                    elif reported["skip"] and not any(reported[k] for k in ("missing", "late", "spoiled")):
+                        decision, facts = await self.skip_plan(order, reported)
+                    else:
+                        decision, facts = await self.compensate(tid, meta["status"], oid, order, signals)
+                    plan = self.save_decision(tid, opened, decision, order_id=oid, facts=facts)
+                return await self.execute(tid, plan)
+
+    async def approval(self, payload):
+        eid, aid = payload.get("event_id"), payload.get("approval_id")
+        if not r.identifier(eid):
+            return "rejected", "Missing approval event ID."
+        if self.store.is_event_done(eid):
+            return "handled", "Approval event already completed."
+        flag = payload.get("approved")
+        if flag is True or flag in ("true", "approved"):
+            flag = True
+        elif flag is False or flag == "false":
+            flag = False
+        else:
+            return "rejected", "Invalid approval flag."
+        event = {**payload, "approved": flag}
+        if r.approval_decision(event, None).action == "reject_event":
+            return "rejected", "Invalid approval decision."
+        record = self.store.get_pending(f"approval:{aid}")
+        if not record:
+            return "deferred", "No pending action found yet for this approval."
+        tid, oid, version = (record[k] for k in ("ticket_id", "order_id", "policy_version"))
+        with serialize("ticket", tid) as ticket_locked, serialize("order", oid) as order_locked:
+            if not ticket_locked or not order_locked:
+                return DEFER
+            if self.store.is_event_done(eid):
+                return "handled", "Approval event already completed."
+            terminal_key = f"approval_terminal:{aid}"
+            choice = {"event_id": eid, "decision": event["decision"]}
+            if (record["approval_id"] != aid or event["subject"] != record["subject"]
+                    or Decimal(str(event["amount"])) != Decimal(record["amount"])
+                    or self.store.get_pending(terminal_key) not in (None, choice)):
+                return "rejected", "Approval does not match the pending request."
+            ticket, signals = await self.ticket(tid)
+            if not (r.needs_handoff(signals) or self.blocked(tid, oid)):
+                signals = await self.history(oid, tid, signals)
+            if r.needs_handoff(signals) or self.blocked(tid, oid):
+                claim(self.store, terminal_key, choice)
+                result = await self.safety(tid, version, oid)
+                self.record_outcome(record, SAFETY)
+                self.store.mark_event_done(eid)
+                return result
+            if version != VERSION:
+                return "deferred", "Approval requires the ticket’s opening policy version."
+            # Reserve the terminal choice, not event completion.
+            claim(self.store, terminal_key, choice)
+            key = f"approval_resolution:{aid}"
+            saved = self.store.get_pending(key)
+            if saved is None:
+                meta = ticket["ticket"]
+                started = self.store.get_pending(self.operation("refund", record["payment_id"]))
+                if ticket.get("merged_into") or meta.get("order_id") not in (None, oid):
+                    decision = r.handoff("The ticket no longer matches the refund request.")
+                elif not flag:
+                    decision = r.handoff("No refund was issued.")
+                elif not started and not r.automation_owns(meta.get("status")):
+                    decision = r.Decision("noop")
+                else:
+                    decision = await self.refund(record, approved=True)
+                saved = claim(self.store, key, asdict(decision))
+            decision = r.Decision(**saved)
+            self.record_outcome(record, decision)
+            if decision == SAFETY:
+                result = await self.safety(tid, version, oid)
+            else:
+                result = await self.finish(tid, decision, f"approval:{aid}")
+            self.store.mark_event_done(eid)
+            return result
+
+    async def schedule(self, kind, payload):
+        week, job = payload.get("week"), payload.get("job")
+        if kind != "schedule.packing_report" or job != POLICY_CONFIG["report_job"]:
+            label = str(job or kind)[:120]
+            period = week if r.valid_week(week) else "unspecified week"
+            await self.act("schedule_handoff", (kind, label, period), "teamchat_post", {
+                "channel": POLICY_CONFIG["report_channel"],
+                "text": f"Please review unassigned scheduled work: {kind} / {label} ({period}).",
+            })
+            return "deferred", "Scheduled work needs a person."
+        if not r.valid_week(week):
+            return "rejected", "Invalid ISO packing week."
+        key = f"packing_report:{week}"
+        with serialize("packing_report", week) as locked:
+            if not locked:
+                return DEFER
+            saved = dict(self.store.list_pending(prefix=key)).get(key)
+            if saved is None:
+                rows = (await self.read("orders_search", status="active"))["subscriptions"]
+                saved = claim(self.store, key, {"box_count": r.active_subscription_count(rows)})
+            count = saved["box_count"]
+            await self.act("file_packing_report", (week,), "kitchen_file_packing_report",
+                           {"week": week, "box_count": count})
+            await self.act("post_packing_report", (week,), "teamchat_post", {
+                "channel": POLICY_CONFIG["report_channel"],
+                "text": f"Packing report for {week}: {count} active subscriptions.",
+            })
+            return "handled", f"Packing report filed and posted for {week}: {count}."
+
+
+async def handle_delivery(req, world, store, extractor):
+    if not isinstance(req.payload, dict):
+        return "rejected", "Expected a delivery payload object."
+    if claim(store, "policy_config:v1", POLICY_RECORD) != POLICY_RECORD:
+        raise RuntimeError("Persisted v1 policy differs from the deployed v1 policy")
+    delivery = Delivery(req, world, store, extractor)
+    if req.kind == "ticket.created":
+        return await delivery.created(req.payload)
+    if req.kind == "approval.decided":
+        return await delivery.approval(req.payload)
+    if req.kind.startswith("schedule."):
+        return await delivery.schedule(req.kind, req.payload)
+    return "handled", f"Acknowledged {req.kind}."
+
+
+app = create_product_app(version='v1', handler=handle_delivery)

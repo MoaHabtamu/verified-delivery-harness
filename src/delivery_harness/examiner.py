@@ -22,7 +22,7 @@ from delivery_harness.builder import is_halden_domain, minimal_subprocess_env, u
 
 from delivery_harness.config import HarnessConfig
 from delivery_harness.ledger import LedgerStore
-from delivery_harness.llm import MeteredLLMClient, code_tokens, extract_json_object, extract_python_code
+from delivery_harness.llm import EDIT_ANSWER, MeteredLLMClient, apply_edits, code_tokens, extract_json_object, extract_python_code, is_edit_answer
 from delivery_harness.models import DELIVERY_STATUSES, TICKET_SHAPE, LedgerEntry, ProductMold, SubmitOrderRequest
 from delivery_harness.repo_manager import RepoManager
 
@@ -566,7 +566,8 @@ class ExaminerStage:
             "5. Write concrete tests covering EVERY rule ID in `mold.rules` and EVERY delivery kind in `mold.delivery_kinds`.\n"
             "6. Include tests for: exact-once `request_id` idempotency, re-sent business events under a NEW `request_id` "
             "(same ticket/invoice/order re-delivered with a fresh `request_id` must NOT duplicate money/side effects or re-evaluate under a newer policy), "
-            "duplicate `event_id` handling (and retry after failure; use the exact event payload fields in `mold.payload_schemas`), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
+            "duplicate `event_id` handling (and retry after failure; use the exact event payload fields in `mold.payload_schemas`), "
+            "an approval decision whose `subject` is worded differently from the request (it still counts: `approval_id` says which request it answers), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
             "and exact off-by-one boundary equality checks (`== approval_limit`, `== window_days`, `== max_count`, and `window_days + 1`).\n"
             "7. Note that `BlackBoxTestSession` runs the candidate WITHOUT live model keys (`BoundedExtractor.enabled` is False), "
             "so write clear, realistic free-text inputs consistent with `mold.yaml` rules rather than obscure slang requiring a live LLM.\n"
@@ -578,8 +579,8 @@ class ExaminerStage:
             "lists `mold.services`. Assert on amounts in the tool's own unit. "
             f"`r.json()['status']` is one of: {DELIVERY_STATUSES}.\n"
             "9. Keep the file under 450 lines: one compact mock world, table-driven cases, no commentary.\n"
-            "Output ONLY valid Python code inside a ```python ... ``` block."
         )
+        whole_file = "Output ONLY valid Python code inside a ```python ... ``` block."
         user_payload = mold_json
         # From git, not from the folder: a file that failed validation stays there, uncommitted.
         start = "HEAD" if repair_feedback else passed_checks
@@ -587,19 +588,25 @@ class ExaminerStage:
         if current.strip() and mold.version != "v1" and not repair_feedback:
             user_payload += (
                 "\n\nThe checks the previous version passed. Keep those whose rule is unchanged, update those the change "
-                f"touches, add what is new, and return the whole file:\n```python\n{current}\n```"
+                f"touches, and add what is new. The current test_holdout.py:\n```python\n{current}\n```"
             )
         if repair_feedback:
             user_payload += (
-                f"\n\nYour current test_holdout.py, to correct and return whole:\n```python\n{current}\n```"
+                f"\n\nYour current test_holdout.py, to correct:\n```python\n{current}\n```"
                 "\n\nThese checks failed on a build that passes its own tests. For each, work out from the mold whether the check "
                 "or the build is wrong. Correct a check only where it contradicts the mold, its own mock data (for example records "
                 "left by `reset()`), or the shapes in mold.sample_tool_outputs and mold.services. Never loosen one the mold supports. For each rule listed as uncovered, add a check that fails if the rule is wrong:\n"
                 + "\n".join(f"- {f}" for f in repair_feedback[:12])
             )
-        r1 = await self.llm.complete(route=route, system=sys_code, user=user_payload, max_tokens=code_tokens(route.model))
+        shown = bool(current.strip()) and (bool(repair_feedback) or mold.version != "v1")
+        r1 = await self.llm.complete(
+            route=route, system=sys_code + (EDIT_ANSWER if shown else whole_file), user=user_payload, max_tokens=code_tokens(route.model)
+        )
         _record(r1)
-        if getattr(r1, "finish_reason", "") in ("length", "max_tokens"):
+        edited = apply_edits(current, r1.text) if shown else None
+        sys_code += whole_file
+        if getattr(r1, "finish_reason", "") in ("length", "max_tokens") or (edited is None and is_edit_answer(r1.text)):
+            edited = None  # cut off, or edits that do not fit the file: ask for the whole file
             r1 = await self.llm.complete(
                 route=route,
                 system=sys_code + "\nKeep tests concise and complete so the file is not truncated.",
@@ -607,7 +614,7 @@ class ExaminerStage:
                 max_tokens=code_tokens(route.model),
             )
             _record(r1)
-        test_code = extract_python_code(r1.text)
+        test_code = edited if edited is not None else extract_python_code(r1.text)
 
         defined_tests, val_err = await asyncio.to_thread(self._validate_holdout_sync, checks_dir, test_code)
         if val_err or not defined_tests:

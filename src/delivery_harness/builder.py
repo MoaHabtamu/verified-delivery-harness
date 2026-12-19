@@ -27,7 +27,7 @@ from typing import Any
 
 from delivery_harness.config import HarnessConfig
 from delivery_harness.ledger import LedgerStore
-from delivery_harness.llm import MeteredLLMClient, code_tokens, extract_python_code
+from delivery_harness.llm import EDIT_ANSWER, MeteredLLMClient, apply_edits, code_tokens, extract_python_code, is_edit_answer
 from delivery_harness.models import CONTRACT_EVENT_SCHEMAS, DELIVERY_STATUSES, TICKET_SHAPE, LedgerEntry, ProductMold, SubmitOrderRequest
 from delivery_harness.product_template.runtime_lib import person_status
 from delivery_harness.repo_manager import RepoManager
@@ -751,7 +751,9 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
             f"{TICKET_SHAPE}. Team chat tools take the channel name without `#`.\n"
             "APPROVALS: the client's system makes the approval id. Read `approval_id` from the answer of "
             "`teamchat_request_approval` and store the pending action under that id: `approval.decided` carries it, never an "
-            "id of your own. An over-limit payment goes through only after that event approved at least its amount.\n"
+            "id of your own. An over-limit payment goes through only after that event approved at least its amount. Match the "
+            "event to the request by `approval_id` alone, then check `decision` and `amount`: `subject` and `by` are text for "
+            "people, so a different or missing one never makes a decision invalid.\n"
             "`ProductWorldClient.send_event(event_type, data, idempotency_key=...)` sends an event back to the client's "
             "systems; use it ONLY if the mold asks for outbound events."
         )
@@ -820,11 +822,11 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
                 + instruction
                 + f"\nKeep the file under {max_lines} lines: the simplest code that meets the rules, with no speculative "
                 "layers, locks or state the runtime already provides."
-                + "\nOutput ONLY valid Python source inside a single ```python ... ``` fenced block."
             )
+            whole_file = "\nOutput ONLY valid Python source inside a single ```python ... ``` fenced block."
             if existing:
                 system += (
-                    " `previous_version_of_file` is the current file. Keep every part of it that still holds; if it needs "
+                    "\nThe current file is at the end of the message. Keep every part of it that still holds; if it needs "
                     "no change at all, reply with the single word UNCHANGED."
                 )
             user = json.dumps(
@@ -834,14 +836,15 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
                     "mold": json.loads(mold_json),
                     "runtime_lib_interface": runtime_sig,
                     "already_generated_files": prior_context or None,
-                    "previous_version_of_file": existing,
                     "gate_or_verify_feedback": feedback_text or None,
                 },
                 indent=2,
             )
+            if existing:
+                user += f"\n\nCurrent {filename}:\n```python\n{existing}\n```"
             resp = await self.llm.complete(
                 route=route,
-                system=system,
+                system=system + ("\n" + EDIT_ANSWER if existing else whole_file),
                 user=user,
                 max_tokens=code_tokens(route.model),
             )
@@ -851,11 +854,13 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
             acc["provider"] = resp.provider
             acc["model"] = resp.model
 
-            # Detect output truncation and retry once with a request to be concise
-            if resp.finish_reason in ("length", "max_tokens"):
+            edited = apply_edits(existing, resp.text) if existing else None
+            # Detect output truncation, or edits that do not fit the file, and retry once for the whole file
+            if resp.finish_reason in ("length", "max_tokens") or (existing and edited is None and is_edit_answer(resp.text)):
+                edited = None
                 resp = await self.llm.complete(
                     route=route,
-                    system=system + "\nKeep the implementation concise, complete, and syntactically closed.",
+                    system=system + whole_file + "\nKeep the implementation concise, complete, and syntactically closed.",
                     user=user,
                     max_tokens=code_tokens(route.model),
                 )
@@ -870,7 +875,7 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
             if existing and re.fullmatch(r"\W*UNCHANGED\W*", resp.text.strip()):
                 generated[filename] = existing
                 continue
-            generated[filename] = extract_python_code(resp.text)
+            generated[filename] = edited if edited is not None else extract_python_code(resp.text)
 
         return generated
 

@@ -1,0 +1,137 @@
+{
+  "timestamp": "2026-12-19T03:54:02.565949+00:00",
+  "product_id": "bramble-box-c01862",
+  "version": "v1",
+  "run_id": "rehearsal-1",
+  "order_id": "ord-1",
+  "commit_sha": "90e34f143ca42fb4574cb54f62670d5d350d303a",
+  "examiner_commit_sha": "5e2cd6889d8c8387d1f3238038a1737bf6b4d551",
+  "attempt": 2,
+  "passed": false,
+  "checks_repo_path": "/simhours-work/out/workspace/checks/bramble-box-c01862",
+  "total_checks": 45,
+  "passed_checks": 41,
+  "failed_checks": 4,
+  "collected_tests": [
+    "test_health",
+    "test_r1_r3_r12_missing_ingredient_top_level_text",
+    "test_r13_same_request_id_idempotent",
+    "test_r1_replay_solved_ticket_new_request_id",
+    "test_r3_multiple_missing_still_600",
+    "test_r1_unclear_asks_customer",
+    "test_r1_conflicting_order_reference",
+    "test_r1_order_from_delivery_payload",
+    "test_r2_safety_legal_handoff",
+    "test_r4_late_box_boundary",
+    "test_r4_no_deadline_no_inference",
+    "test_r5_one_credit_per_order",
+    "test_r6_spoiled_refund",
+    "test_r6_r7_prior_credit_does_not_reduce_refund",
+    "test_r7_late_and_missing_pays_late_only",
+    "test_r7_spoiled_beats_credit",
+    "test_r8_exactly_limit_no_approval",
+    "test_r9_malformed_or_unmatched",
+    "test_r2_safety_overrides_pending_approval",
+    "test_r10_skip_cutoff_boundary",
+    "test_r10_skip_replay_not_reapplied",
+    "test_r10_missing_cutoff_no_guess",
+    "test_r11_packing_report_and_replay",
+    "test_r11_zero_active",
+    "test_r11_post_retry_after_failure_files_once",
+    "test_r11_invalid_job_not_filed",
+    "test_r13_helpdesk_503_retried",
+    "test_prompt_injection_ignored",
+    "test_r8_r9_approved_refund_once",
+    "test_r9_rejected_no_refund",
+    "test_r9_balance_changed_handoff",
+    "test_r9_r13_retry_after_refund_failure"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_r1_r3_r12_missing_ingredient_top_level_text",
+      "test_r1_replay_solved_ticket_new_request_id",
+      "test_r1_unclear_asks_customer",
+      "test_r1_conflicting_order_reference",
+      "test_r1_order_from_delivery_payload"
+    ],
+    "R2": [
+      "test_r2_safety_legal_handoff",
+      "test_r2_safety_overrides_pending_approval"
+    ],
+    "R3": [
+      "test_r1_r3_r12_missing_ingredient_top_level_text",
+      "test_r3_multiple_missing_still_600",
+      "test_r1_order_from_delivery_payload",
+      "test_prompt_injection_ignored"
+    ],
+    "R4": [
+      "test_r4_late_box_boundary",
+      "test_r4_no_deadline_no_inference",
+      "test_r7_late_and_missing_pays_late_only"
+    ],
+    "R5": [
+      "test_r5_one_credit_per_order"
+    ],
+    "R6": [
+      "test_r6_spoiled_refund",
+      "test_r6_r7_prior_credit_does_not_reduce_refund",
+      "test_r7_spoiled_beats_credit",
+      "test_r8_exactly_limit_no_approval"
+    ],
+    "R7": [
+      "test_r6_r7_prior_credit_does_not_reduce_refund",
+      "test_r7_late_and_missing_pays_late_only",
+      "test_r7_spoiled_beats_credit",
+      "test_r2_safety_legal_handoff"
+    ],
+    "R8": [
+      "test_r8_exactly_limit_no_approval",
+      "test_r9_malformed_or_unmatched",
+      "test_r2_safety_overrides_pending_approval"
+    ],
+    "R9": [
+      "test_r9_malformed_or_unmatched",
+      "test_r2_safety_overrides_pending_approval"
+    ],
+    "R10": [
+      "test_r10_skip_cutoff_boundary",
+      "test_r10_skip_replay_not_reapplied",
+      "test_r10_missing_cutoff_no_guess"
+    ],
+    "R11": [
+      "test_r11_packing_report_and_replay",
+      "test_r11_zero_active",
+      "test_r11_post_retry_after_failure_files_once",
+      "test_r11_invalid_job_not_filed"
+    ],
+    "R12": [
+      "test_r1_r3_r12_missing_ingredient_top_level_text",
+      "test_r1_unclear_asks_customer",
+      "test_r6_spoiled_refund",
+      "test_r10_skip_cutoff_boundary"
+    ],
+    "R13": [
+      "test_r13_same_request_id_idempotent",
+      "test_r13_helpdesk_503_retried",
+      "test_r11_post_retry_after_failure_files_once"
+    ]
+  },
+  "uncovered_rules": [],
+  "money_checks_repeats": 0,
+  "money_checks_pass_k": false,
+  "mutations": [],
+  "killed_mutants": 0,
+  "survived_mutants": 0,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": null,
+  "failure_summary": [
+    "Holdout check failed for rule(s): R12, R8, R9",
+    "Holdout check failed for rule(s): R8, R9",
+    "Holdout check failed for rule(s): R13, R8, R9",
+    "Holdout raised AssertionError",
+    "Your app failed on `approval.decided`: RuntimeError: answered deferred: No pending action found yet for this approval. (in runtime_lib), 1 time(s)"
+  ],
+  "isolation": "separate accounts",
+  "practice_check": ""
+}

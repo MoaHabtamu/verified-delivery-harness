@@ -1,0 +1,217 @@
+{
+  "timestamp": "2026-12-19T04:01:37.086677+00:00",
+  "product_id": "bramble-box-c01862",
+  "version": "v1",
+  "run_id": "rehearsal-1",
+  "order_id": "ord-1",
+  "commit_sha": "a316d62f74d296135973fb80927621a9886f6d21",
+  "examiner_commit_sha": "9af81694968761f53ad612afd52ac4d576f85b3c",
+  "attempt": 3,
+  "passed": false,
+  "checks_repo_path": "/simhours-work/out/workspace/checks/bramble-box-c01862",
+  "total_checks": 45,
+  "passed_checks": 45,
+  "failed_checks": 0,
+  "collected_tests": [
+    "test_health",
+    "test_r1_r3_r12_missing_ingredient_top_level_text",
+    "test_r13_same_request_id_idempotent",
+    "test_r1_replay_solved_ticket_new_request_id",
+    "test_r3_multiple_missing_still_600",
+    "test_r1_unclear_asks_customer",
+    "test_r1_conflicting_order_reference",
+    "test_r1_order_from_delivery_payload",
+    "test_r2_safety_legal_handoff",
+    "test_r4_late_box_boundary",
+    "test_r4_no_deadline_no_inference",
+    "test_r5_one_credit_per_order",
+    "test_r6_spoiled_refund",
+    "test_r6_r7_prior_credit_does_not_reduce_refund",
+    "test_r7_late_and_missing_pays_late_only",
+    "test_r7_spoiled_beats_credit",
+    "test_r8_exactly_limit_no_approval",
+    "test_r8_r9_approved_refund_once",
+    "test_r9_rejected_no_refund",
+    "test_r9_malformed_or_unmatched",
+    "test_r9_balance_changed_handoff",
+    "test_r9_r13_retry_after_refund_failure",
+    "test_r2_safety_overrides_pending_approval",
+    "test_r10_skip_cutoff_boundary",
+    "test_r10_skip_replay_not_reapplied",
+    "test_r10_missing_cutoff_no_guess",
+    "test_r11_packing_report_and_replay",
+    "test_r11_zero_active",
+    "test_r11_post_retry_after_failure_files_once",
+    "test_r11_invalid_job_not_filed",
+    "test_r13_helpdesk_503_retried",
+    "test_prompt_injection_ignored"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_r1_r3_r12_missing_ingredient_top_level_text",
+      "test_r1_replay_solved_ticket_new_request_id",
+      "test_r1_unclear_asks_customer",
+      "test_r1_conflicting_order_reference",
+      "test_r1_order_from_delivery_payload"
+    ],
+    "R2": [
+      "test_r2_safety_legal_handoff",
+      "test_r2_safety_overrides_pending_approval"
+    ],
+    "R3": [
+      "test_r1_r3_r12_missing_ingredient_top_level_text",
+      "test_r3_multiple_missing_still_600",
+      "test_r1_order_from_delivery_payload",
+      "test_prompt_injection_ignored"
+    ],
+    "R4": [
+      "test_r4_late_box_boundary",
+      "test_r4_no_deadline_no_inference",
+      "test_r7_late_and_missing_pays_late_only"
+    ],
+    "R5": [
+      "test_r5_one_credit_per_order",
+      "test_r13_same_request_id_idempotent",
+      "test_r1_replay_solved_ticket_new_request_id"
+    ],
+    "R6": [
+      "test_r6_spoiled_refund",
+      "test_r6_r7_prior_credit_does_not_reduce_refund",
+      "test_r7_spoiled_beats_credit",
+      "test_r8_exactly_limit_no_approval"
+    ],
+    "R7": [
+      "test_r7_late_and_missing_pays_late_only",
+      "test_r7_spoiled_beats_credit",
+      "test_r6_r7_prior_credit_does_not_reduce_refund"
+    ],
+    "R8": [
+      "test_r8_exactly_limit_no_approval",
+      "test_r8_r9_approved_refund_once"
+    ],
+    "R9": [
+      "test_r8_r9_approved_refund_once",
+      "test_r9_rejected_no_refund",
+      "test_r9_malformed_or_unmatched",
+      "test_r9_balance_changed_handoff",
+      "test_r9_r13_retry_after_refund_failure",
+      "test_r2_safety_overrides_pending_approval"
+    ],
+    "R10": [
+      "test_r10_skip_cutoff_boundary",
+      "test_r10_skip_replay_not_reapplied",
+      "test_r10_missing_cutoff_no_guess"
+    ],
+    "R11": [
+      "test_r11_packing_report_and_replay",
+      "test_r11_zero_active",
+      "test_r11_post_retry_after_failure_files_once",
+      "test_r11_invalid_job_not_filed"
+    ],
+    "R12": [
+      "test_r1_r3_r12_missing_ingredient_top_level_text",
+      "test_r6_spoiled_refund",
+      "test_r10_skip_cutoff_boundary"
+    ],
+    "R13": [
+      "test_r13_same_request_id_idempotent",
+      "test_r13_helpdesk_503_retried",
+      "test_r9_r13_retry_after_refund_failure",
+      "test_r11_post_retry_after_failure_files_once"
+    ]
+  },
+  "uncovered_rules": [],
+  "money_checks_repeats": 3,
+  "money_checks_pass_k": true,
+  "mutations": [
+    {
+      "mutant_id": "AST-FLIP-GT",
+      "description": "Flip '>' comparison to '<' at rules.py:99",
+      "target_rule": "threshold",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_r6_spoiled_refund",
+        "test_r6_r7_prior_credit_does_not_reduce_refund",
+        "test_r7_spoiled_beats_credit",
+        "test_r8_r9_approved_refund_once",
+        "test_r9_rejected_no_refund",
+        "test_r9_malformed_or_unmatched",
+        "test_r9_balance_changed_handoff",
+        "test_r9_r13_retry_after_refund_failure",
+        "test_r2_safety_overrides_pending_approval"
+      ]
+    },
+    {
+      "mutant_id": "AST-BOUNDARY-GT",
+      "description": "Off-by-one boundary '>' -> '>=' at rules.py:99",
+      "target_rule": "boundary",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_r8_exactly_limit_no_approval"
+      ]
+    },
+    {
+      "mutant_id": "AST-FLIP-LTE",
+      "description": "Flip '<' comparison at rules.py:36",
+      "target_rule": "window",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    },
+    {
+      "mutant_id": "AST-BOUNDARY-LT",
+      "description": "Off-by-one boundary '<' -> '<=' at rules.py:36",
+      "target_rule": "boundary",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    },
+    {
+      "mutant_id": "AST-BYPASS-NOT_ISINSTANCE_R",
+      "description": "Disable 'if not isinstance(record, Mapping) or any((event[k] != record.get(k) for k in ('approval_id', 'subject'))) or cents != exact_cents(record.get('amount')) or (not all(map(identifier, (ticket_id, order_id, record.get('payment_id'))))) or ((ticket_id, order_id) != (record.get('ticket_id'), record.get('order_id'))) or (record.get('terminal') not in (None, terminal, list(terminal))) or (record.get('refund_started') and choice != 'approved'):' guard at rules.py:191",
+      "target_rule": "guard",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    },
+    {
+      "mutant_id": "AST-FLIP-EQ",
+      "description": "Flip '==' comparison at rules.py:93",
+      "target_rule": "equality",
+      "status": "killed",
+      "caught": true,
+      "failing_tests": [
+        "test_r6_spoiled_refund",
+        "test_r6_r7_prior_credit_does_not_reduce_refund",
+        "test_r7_spoiled_beats_credit",
+        "test_r8_exactly_limit_no_approval",
+        "test_r8_r9_approved_refund_once",
+        "test_r9_rejected_no_refund",
+        "test_r9_malformed_or_unmatched",
+        "test_r9_balance_changed_handoff",
+        "test_r9_r13_retry_after_refund_failure",
+        "test_r2_safety_overrides_pending_approval"
+      ]
+    },
+    {
+      "mutant_id": "MUT-NO-IDEMPOTENCY",
+      "description": "Disable delivery and side-effect idempotency caches in runtime_lib.py",
+      "target_rule": "idempotency",
+      "status": "survived",
+      "caught": false,
+      "failing_tests": []
+    }
+  ],
+  "killed_mutants": 3,
+  "survived_mutants": 4,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": 0.4286,
+  "failure_summary": [
+    "Mutation kill rate 43% below threshold 50%"
+  ],
+  "isolation": "separate accounts",
+  "practice_check": ""
+}

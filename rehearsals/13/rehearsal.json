@@ -1,0 +1,181 @@
+{
+  "new_product": {
+    "seconds": 1799.4,
+    "state": "live",
+    "note": "bramble-box-c01862@v1 is live (01f5b3a410)"
+  },
+  "checks": [
+    {
+      "check": "first build is live and not the fallback",
+      "passed": false,
+      "seen": "{'state': 'live', 'stage': 'live', 'note': 'bramble-box-c01862@v1 is live (01f5b3a410)', 'release': 'v1'}"
+    }
+  ],
+  "cost_usd": 3.4886,
+  "questions_asked": 52,
+  "refused_calls": [],
+  "stages": [
+    {
+      "order_id": "ord-1",
+      "stage": "discover",
+      "model": "openai/gpt-6.2-sol",
+      "duration_s": 149.86474832899694,
+      "cost_usd": 0.2333635,
+      "outcome": "ok",
+      "notes": "Asked 52 questions across 4 personas; extracted 13 rules"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "analyse",
+      "model": "openai/gpt-6.2-sol",
+      "duration_s": 19.398860224995587,
+      "cost_usd": 0.0315985,
+      "outcome": "ok",
+      "notes": "Created Issue #0001 and PLAN.md"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "examine",
+      "model": "anthropic/claude-opus-5.5",
+      "duration_s": 139.61081272299634,
+      "cost_usd": 0.455836,
+      "outcome": "ok",
+      "notes": "Generated process-isolated holdouts covering 13 rules"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "implement",
+      "model": "openai/gpt-6.2-sol",
+      "duration_s": 207.1985548140001,
+      "cost_usd": 0.321984,
+      "outcome": "ok",
+      "notes": "Attempt 1"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 6.31147204899753,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=39/45, uncovered=0, pass^0=False, mutations=N/A (0 valid)"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "examine",
+      "model": "anthropic/claude-opus-5.5",
+      "duration_s": 110.20129612199526,
+      "cost_usd": 0.454248,
+      "outcome": "ok",
+      "notes": "Generated process-isolated holdouts covering 13 rules"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 6.376640968002903,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=41/45, uncovered=0, pass^0=False, mutations=N/A (0 valid)"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "implement",
+      "model": "openai/gpt-6.2-sol",
+      "duration_s": 419.39053909799986,
+      "cost_usd": 0.757858,
+      "outcome": "ok",
+      "notes": "Attempt 2"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 6.300605971999175,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=41/45, uncovered=0, pass^0=False, mutations=N/A (0 valid)"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "examine",
+      "model": "anthropic/claude-opus-5.5",
+      "duration_s": 111.9890096809977,
+      "cost_usd": 0.449516,
+      "outcome": "ok",
+      "notes": "Generated process-isolated holdouts covering 13 rules"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 60.875538704000064,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=45/45, uncovered=0, pass^3=True, mutations=43% (3/7)"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "implement",
+      "model": "openai/gpt-6.2-sol",
+      "duration_s": 220.94941720500356,
+      "cost_usd": 0.3920140000000001,
+      "outcome": "ok",
+      "notes": "Attempt 3"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 60.7028714879998,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=45/45, uncovered=0, pass^3=True, mutations=43% (3/7)"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "implement",
+      "model": "openai/gpt-6.2-sol",
+      "duration_s": 216.96205039800407,
+      "cost_usd": 0.392144,
+      "outcome": "ok",
+      "notes": "Attempt 4"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "evaluate",
+      "model": "pytest+ast-mutation",
+      "duration_s": 60.15797636500065,
+      "cost_usd": 0.0,
+      "outcome": "failed",
+      "notes": "passed=45/45, uncovered=0, pass^3=True, mutations=43% (3/7)"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "implement",
+      "model": "safe-degraded-fallback",
+      "duration_s": 0.0,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "DEGRADED SAFE FALLBACK: zero-money human-handoff app generated after build/gate failure"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "evaluate",
+      "model": "safety-fallback-gate",
+      "duration_s": 1.9758841459988616,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "DEGRADED SAFE FALLBACK safety gate (gate exhausted retries; no further attempt after 4, as $3.49 of $4.00 is spent): passed=1/1, $0 money moved"
+    },
+    {
+      "order_id": "ord-1",
+      "stage": "deploy",
+      "model": "uvicorn-blue-green",
+      "duration_s": 2.8478791829984402,
+      "cost_usd": 0.0,
+      "outcome": "ok",
+      "notes": "DEGRADED SAFE FALLBACK (gate exhausted retries; no further attempt after 4, as $3.49 of $4.00 is spent): zero-money human-handoff app"
+    }
+  ]
+}

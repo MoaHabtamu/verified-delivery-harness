@@ -447,6 +447,32 @@ def extract_python_code(text: str) -> str:
     return stripped + "\n"
 
 
+EDIT_ANSWER = (
+    "Answer with edits to the current file, not with the file. One block per edit, in this exact form:\n"
+    "<<<<<<< FIND\n(whole lines copied exactly from the current file, enough of them to occur only once)\n=======\n"
+    "(the lines that take their place; none to delete them)\n>>>>>>> REPLACE\n"
+    "To add code, find a line next to its place and repeat it in the replacement. Edits apply in order. Output only the blocks."
+)
+_EDIT_BLOCK = re.compile(r"^<{5,} *(?:FIND|SEARCH)[^\n]*\n(.*?)^={5,}[ \t]*\n(.*?)^>{5,} *REPLACE", re.M | re.S)
+
+
+def is_edit_answer(text: str) -> bool:
+    return re.search(r"^<{5,} *(?:FIND|SEARCH)", text, re.M) is not None
+
+
+def apply_edits(current: str, answer: str) -> str | None:
+    """`current` with the answer's edits, or None unless every one of them is complete and fits exactly one place."""
+    blocks = _EDIT_BLOCK.findall(answer)
+    if not blocks or len(blocks) != len(re.findall(r"^<{5,} *(?:FIND|SEARCH)", answer, re.M)):
+        return None
+    text = current.rstrip("\n") + "\n"
+    for find, replacement in blocks:
+        if not find.strip() or ("\n" + text).count("\n" + find) != 1:
+            return None
+        text = ("\n" + text).replace("\n" + find, "\n" + replacement)[1:]
+    return text
+
+
 class MeteredLLMClient:
     """Routes completion requests to OpenAI-compatible or Anthropic-compatible endpoints.
 

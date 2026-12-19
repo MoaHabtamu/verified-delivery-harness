@@ -137,8 +137,8 @@ DELIVERY_STATUSES = (
 CONTRACT_EVENT_SCHEMAS: dict[str, dict[str, str]] = {
     "approval.decided": {
         "event_id": "str (stable per approval_id; deduplicate on it)",
-        "approval_id": "str",
-        "subject": "str",
+        "approval_id": "str (the only field that says which request this answers)",
+        "subject": "str (display text, as the request worded it; never compare it or require it)",
         "amount": "number (same unit as the approval request)",
         "decision": "'approved' | 'rejected'",
         "approved": "bool (decision == 'approved')",
@@ -341,6 +341,7 @@ class GateReport(BaseModel):
     collected_tests: list[str] = Field(default_factory=list)
     rule_coverage: dict[str, list[str]] = Field(default_factory=dict)
     uncovered_rules: list[str] = Field(default_factory=list)
+    weak_checks: bool = False  # the product passed every check, but they miss too many planted bugs
     money_checks_repeats: int = 0
     money_checks_pass_k: bool = False
     mutations: list[MutationResult] = Field(default_factory=list)

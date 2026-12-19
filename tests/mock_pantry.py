@@ -233,7 +233,7 @@ class PantryWorld(HaldenWorldSimulator):
             raise Refused("channel_unknown")
         if name == "teamchat_request_approval":
             aid = f"apr-{len(self.approval_state) + 1}"
-            self.approval_state[aid] = {"approval_id": aid, "status": "pending", "amount": args["amount"]}
+            self.approval_state[aid] = {"approval_id": aid, "status": "pending", "amount": args["amount"], "subject": args["text"]}
             return {"approval_id": aid, "status": "pending"}
         if name == "payments_refund":
             oid = args["payment_id"].removeprefix("pay-")

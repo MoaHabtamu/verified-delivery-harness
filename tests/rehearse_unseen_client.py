@@ -63,7 +63,7 @@ class Shift:
         for aid in list(w.approval_state)[:1]:
             w.approval_state[aid].update(status="approved")
             for _ in range(2):
-                await self.deliver(f"req-apr-{time.monotonic_ns()}", "approval.decided", {"event_id": f"apr:{aid}", "approval_id": aid, "subject": "refund", "amount": w.approval_state[aid]["amount"], "decision": "approved", "approved": True, "by": "omar"})
+                await self.deliver(f"req-apr-{time.monotonic_ns()}", "approval.decided", {"event_id": f"apr:{aid}", "approval_id": aid, "subject": w.approval_state[aid]["subject"], "amount": w.approval_state[aid]["amount"], "decision": "approved", "approved": True, "by": "omar"})
         check("approved twice: refunded once", refunds(3) == [9600], refunds(3))
         await self.ticket("T4", 4, "Please skip week 2026-W52, we are away.")
         check("skip before the cutoff", self.skips(4) == ["2026-W52"], (w.done("subscription_skip"), w.tickets["T4"]))
@@ -88,7 +88,7 @@ class Shift:
         self.check("one approval is still open at the change", len(before) == 1, self.world.approval_state)
         for aid in before:
             self.world.approval_state[aid].update(status="approved")
-            await self.deliver(f"req-apr-{aid}", "approval.decided", {"event_id": f"apr:{aid}", "approval_id": aid, "subject": "refund", "amount": self.world.approval_state[aid]["amount"], "decision": "approved", "approved": True, "by": "omar"})
+            await self.deliver(f"req-apr-{aid}", "approval.decided", {"event_id": f"apr:{aid}", "approval_id": aid, "subject": self.world.approval_state[aid]["subject"], "amount": self.world.approval_state[aid]["amount"], "decision": "approved", "approved": True, "by": "omar"})
         self.check("an approval asked for before the change is paid once after it", self.refunds(13) == [9600], self.refunds(13))
         res = await self.ticket("T11", 11, "The box was spoiled, nothing in it was usable.")
         self.check("after the change: $55 waits for approval", res.get("status") == "deferred" and not self.refunds(11), (res, self.refunds(11)))

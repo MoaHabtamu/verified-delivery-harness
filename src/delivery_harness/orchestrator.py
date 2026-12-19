@@ -205,6 +205,7 @@ def _synthetic_world(mcp_url: str) -> bool:
 # Deliveries have a 60 s deadline over the relay: wait this long for a new version, then answer "deferred".
 HOLD_SECONDS = 15.0  # counted against the delivery deadline
 HELD_FOLLOW_UP = ":after-change"
+GATE_GRACE_S = 150.0  # a gate run started within the build limit may go on this much longer
 RETRY_POLL_S = 5.0  # the app retries a delivery for up to about 10 minutes after its `deferred` answer
 RETRY_WATCH_S = 900.0
 EVIDENCE_EVERY_S = 60.0  # how often the run records are pushed during a shift
@@ -919,7 +920,21 @@ class HarnessOrchestrator:
                 gate.save_latest(gate_report)
 
             try:
-                async with asyncio.timeout(self._build_limit_s(order)):
+                async with asyncio.timeout(self._build_limit_s(order)) as clock:
+                    due = clock.when()
+
+                    async def _evaluate(**kw: Any) -> GateReport:
+                        """The gate's answer, even if the limit passes meanwhile: a build that passes is released, not thrown away."""
+                        assert gate is not None and due is not None
+                        clock.reschedule(due + GATE_GRACE_S)
+                        report: GateReport | None = None
+                        try:
+                            report = await asyncio.to_thread(gate.evaluate, **kw)
+                        finally:
+                            if not clock.expired() and not (report is not None and report.passed):
+                                clock.reschedule(due)
+                        return report
+
                     llm = self._llm_for_order(order)
                     implement_route, examine_route = self._resolve_order_routes(llm)
                     world = WorldMCPClient(
@@ -1114,8 +1129,7 @@ class HarnessOrchestrator:
                         tracker.state = "testing"
                         tracker.stage = f"evaluate (attempt {attempt})"
                         tracker.note = "Running process-isolated holdouts, pass^k repeats, and AST mutation tests"
-                        gate_report = await asyncio.to_thread(
-                            gate.evaluate,
+                        gate_report = await _evaluate(
                             order=order,
                             mold=mold,
                             product_dir=product_dir,
@@ -1138,14 +1152,18 @@ class HarnessOrchestrator:
                             break
                         # If the candidate passed its own unit tests yet failed holdouts (e.g. Examiner mock shape mismatch),
                         # give the Examiner a reconciliation pass before burning remaining builder retries or falling back.
-                        if not gate_report.passed and not practice_problems and examiner_repairs < 2 and not unit_errors and llm.is_available():
+                        # Checks that only miss too many planted bugs are mended up to twice more: a new build cannot mend them.
+                        released = False
+                        while (
+                            not gate_report.passed and not practice_problems and not unit_errors and llm.is_available()
+                            and (examiner_repairs < 2 or gate_report.weak_checks and examiner_repairs < 4)
+                        ):
                             examiner_repairs += 1
                             try:
                                 checks_dir, checks_sha = await _run_examiner_with_retry(
                                     repair_fb=gate.examiner_detail + gate_report.failure_summary
                                 )
-                                gate_report = await asyncio.to_thread(
-                                    gate.evaluate,
+                                gate_report = await _evaluate(
                                     order=order,
                                     mold=mold,
                                     product_dir=product_dir,
@@ -1156,12 +1174,15 @@ class HarnessOrchestrator:
                                     report_suffix="-reconciled",
                                     max_mutants=max_mutants,
                                 )
-                                if gate_report.passed and await _practice_ok():
-                                    break
+                                released = gate_report.passed and await _practice_ok()
                             except (KillSwitchTriggeredError, BudgetExceededError):
                                 raise
                             except Exception:
-                                pass
+                                break
+                            if not gate_report.weak_checks:
+                                break
+                        if released:
+                            break
                         sanitized_feedback = practice_problems if gate_report.passed else unit_errors + gate_report.failure_summary
 
                     if gated is not None:

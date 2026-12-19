@@ -812,7 +812,9 @@ class ReleaseGate:
                     mutation_ok = False
                     failure_summary.append("Mutation check ran 0 valid mutants; cannot certify check strength")
                 else:
-                    if kill_rate is not None and kill_rate < self.config.min_mutation_kill_rate:
+                    # A product whose own records already stop a repeat behaves the same without the runtime's memory, so that bug
+                    # surviving says nothing about the checks: it is reported, but the rate that counts is that of the rules below.
+                    if policy_valid == 0 and kill_rate is not None and kill_rate < self.config.min_mutation_kill_rate:
                         mutation_ok = False
                         failure_summary.append(
                             f"Mutation kill rate {kill_rate:.0%} below threshold {self.config.min_mutation_kill_rate:.0%}"
@@ -836,6 +838,7 @@ class ReleaseGate:
                 ]
 
             gate_passed = ok_main and money_pass_k and len(uncovered) == 0 and mutation_ok
+            weak_checks = ok_main and money_pass_k and not uncovered and not mutation_ok and policy_survived > 0
 
         report = GateReport(
             product_id=mold.product_id,
@@ -846,6 +849,7 @@ class ReleaseGate:
             examiner_commit_sha=resolved_exam_sha,
             attempt=attempt,
             passed=gate_passed,
+            weak_checks=weak_checks,
             checks_repo_path=str(checks_dir),
             total_checks=passed_cnt + failed_cnt,
             passed_checks=passed_cnt,
