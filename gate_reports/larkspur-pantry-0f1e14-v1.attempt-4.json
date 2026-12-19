@@ -1,0 +1,129 @@
+{
+  "timestamp": "2026-12-19T14:55:24.871944+00:00",
+  "product_id": "larkspur-pantry-0f1e14",
+  "version": "v1",
+  "run_id": "01a28eb2-5938-7084-b4cd-d7a07dc92e93",
+  "order_id": "larkspur-order-1",
+  "commit_sha": "096ff4d90f1ece9e0a6aea1cbd239e9636a5f977",
+  "examiner_commit_sha": "efc94697413150fe4dcabc0db317bee4b8e425e0",
+  "attempt": 4,
+  "passed": false,
+  "checks_repo_path": "/simhours-work/checks/larkspur-pantry-0f1e14",
+  "total_checks": 35,
+  "passed_checks": 17,
+  "failed_checks": 18,
+  "collected_tests": [
+    "test_health",
+    "test_unmatched_approval_authorizes_nothing",
+    "test_complaint_window_boundary",
+    "test_skip_cutoff_boundary",
+    "test_allergen_veto_swap",
+    "test_spoiled_without_photo_asks",
+    "test_spoiled_with_photo_credit_not_cash",
+    "test_payment_exceptions_refer_without_money",
+    "test_prompt_injection_ignored",
+    "test_conflicting_owner_no_write",
+    "test_merged_ticket_gets_no_reply",
+    "test_packing_report_once_per_week",
+    "test_packing_report_retry_after_failure",
+    "test_missing_item_full_flow_with_reworded_subject_and_settlement",
+    "test_approval_channels_accepted_without_hash",
+    "test_request_id_idempotent",
+    "test_resent_ticket_new_request_id_no_duplicates",
+    "test_duplicate_approval_event_id",
+    "test_approval_retry_after_payment_failure_same_key",
+    "test_approval_rejected_no_refund",
+    "test_complaint_window_boundary",
+    "test_skip_cutoff_boundary",
+    "test_safe_swap_after_review",
+    "test_cancel_and_pause_after_review",
+    "test_office_address_change_needs_tomas_approval",
+    "test_nonoffice_address_change_no_approval",
+    "test_office_missing_item_routes_to_office",
+    "test_amount_equal_remaining_allowed",
+    "test_duplicate_tickets_one_remedy",
+    "test_refund_settled_failed_or_mismatch_no_replacement"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_prompt_injection_ignored",
+      "test_conflicting_owner_no_write"
+    ],
+    "R2": [
+      "test_merged_ticket_gets_no_reply",
+      "test_spoiled_without_photo_asks"
+    ],
+    "R3": [
+      "test_skip_cutoff_boundary"
+    ],
+    "R4": [
+      "test_skip_cutoff_boundary"
+    ],
+    "R5": [
+      "test_allergen_veto_swap"
+    ],
+    "R6": [
+      "test_complaint_window_boundary"
+    ],
+    "R7": [
+      "test_complaint_window_boundary",
+      "test_prompt_injection_ignored"
+    ],
+    "R8": [
+      "test_spoiled_without_photo_asks",
+      "test_spoiled_with_photo_credit_not_cash"
+    ],
+    "R9": [
+      "test_payment_exceptions_refer_without_money"
+    ],
+    "R10": [],
+    "R11": [
+      "test_skip_cutoff_boundary"
+    ],
+    "R12": [
+      "test_unmatched_approval_authorizes_nothing"
+    ],
+    "R13": [],
+    "R14": [],
+    "R15": [
+      "test_packing_report_once_per_week",
+      "test_packing_report_retry_after_failure"
+    ],
+    "R16": [
+      "test_health"
+    ]
+  },
+  "uncovered_rules": [
+    "R10",
+    "R13",
+    "R14"
+  ],
+  "weak_checks": false,
+  "money_checks_repeats": 0,
+  "money_checks_pass_k": false,
+  "mutations": [],
+  "killed_mutants": 0,
+  "survived_mutants": 0,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": null,
+  "failure_summary": [
+    "Holdout check failed for rule(s): R11, R12, R14, R2, R7",
+    "Holdout check failed for rule(s): R11",
+    "Holdout check failed for rule(s): R13",
+    "Holdout check failed for rule(s): R12",
+    "Holdout check failed for rule(s): R12, R2",
+    "Holdout check failed for rule(s): R6, R7",
+    "Holdout check failed for rule(s): R11, R3, R4",
+    "Holdout check failed for rule(s): R11, R4, R5",
+    "Holdout check failed for rule(s): R11, R4",
+    "Holdout check failed for rule(s): R10",
+    "Holdout check failed for rule(s): R9",
+    "Holdout check failed for rule(s): R14",
+    "Holdout raised AssertionError",
+    "Your app failed on `schedule.packing_report`: RuntimeError: Tool kitchen_file_packing_report error: {\"status\": \"ok\", \"response\": {\"error\": \"temporarily_unavailable\", \"retryable\": true}} (app.py:81 in write), 1 time(s)",
+    "Uncovered mold rules (no passing holdout test): R10, R13, R14"
+  ],
+  "isolation": "separate accounts",
+  "practice_check": ""
+}

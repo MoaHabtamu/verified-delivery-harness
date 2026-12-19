@@ -1,0 +1,178 @@
+{
+  "timestamp": "2026-12-19T16:08:25.719970+00:00",
+  "product_id": "larkspur-pantry-f3fb22",
+  "version": "v1",
+  "run_id": "01a28f00-3648-7003-868d-e6f51d4d7eeb",
+  "order_id": "larkspur-order-1",
+  "commit_sha": "832f8606bdf3736fc46f9afc72255f4ee989b2c1",
+  "examiner_commit_sha": "5fa04b12164350b1a58fe66a415dfbedc8834214",
+  "attempt": 1,
+  "passed": false,
+  "checks_repo_path": "/simhours-work/checks/larkspur-pantry-f3fb22",
+  "total_checks": 39,
+  "passed_checks": 35,
+  "failed_checks": 4,
+  "collected_tests": [
+    "test_health",
+    "test_missing_refund_same_day_signed",
+    "test_seven_day_window_boundary",
+    "test_refund_capped_by_remaining",
+    "test_quantity_equal_to_ordered",
+    "test_prompt_injection_ignored",
+    "test_request_id_idempotent",
+    "test_resent_ticket_new_request_id",
+    "test_spoilage_without_photo_asks",
+    "test_spoilage_with_photo_reviewed_credit",
+    "test_office_refund_needs_tomas_and_dedupes",
+    "test_office_rejected_no_refund",
+    "test_approval_amount_mismatch_no_write",
+    "test_unknown_approval_no_write",
+    "test_decision_retry_after_payments_failure",
+    "test_merge_repeat_complaint",
+    "test_other_customers_order_not_touched",
+    "test_ambiguous_orders_ask",
+    "test_single_order_found_by_search",
+    "test_skip_cutoff_boundary",
+    "test_monday_delivery_no_inferred_cutoff",
+    "test_swap_allergen_conflict_refused",
+    "test_swap_not_applied_to_locked_next_box",
+    "test_address_update_non_office_no_review",
+    "test_address_locked_after_cutoff",
+    "test_office_address_needs_zero_amount_approval",
+    "test_refund_settled_single_final_reply",
+    "test_packing_report_early_holds",
+    "test_invalid_delivery_rejected",
+    "test_skip_cutoff_boundary",
+    "test_pause_until_week_after_review",
+    "test_cancel_after_review",
+    "test_packing_report_monday_0900_once"
+  ],
+  "rule_coverage": {
+    "R1": [
+      "test_missing_refund_same_day_signed"
+    ],
+    "R2": [
+      "test_missing_refund_same_day_signed",
+      "test_spoilage_without_photo_asks",
+      "test_merge_repeat_complaint",
+      "test_request_id_idempotent",
+      "test_resent_ticket_new_request_id"
+    ],
+    "R3": [
+      "test_prompt_injection_ignored",
+      "test_other_customers_order_not_touched",
+      "test_ambiguous_orders_ask",
+      "test_single_order_found_by_search"
+    ],
+    "R4": [
+      "test_merge_repeat_complaint"
+    ],
+    "R5": [
+      "test_skip_cutoff_boundary",
+      "test_monday_delivery_no_inferred_cutoff",
+      "test_address_locked_after_cutoff",
+      "test_swap_not_applied_to_locked_next_box"
+    ],
+    "R6": [
+      "test_skip_cutoff_boundary",
+      "test_monday_delivery_no_inferred_cutoff"
+    ],
+    "R7": [],
+    "R8": [],
+    "R9": [
+      "test_address_update_non_office_no_review",
+      "test_address_locked_after_cutoff",
+      "test_office_address_needs_zero_amount_approval"
+    ],
+    "R10": [
+      "test_swap_allergen_conflict_refused",
+      "test_swap_not_applied_to_locked_next_box"
+    ],
+    "R11": [
+      "test_swap_not_applied_to_locked_next_box"
+    ],
+    "R12": [
+      "test_seven_day_window_boundary"
+    ],
+    "R13": [
+      "test_missing_refund_same_day_signed",
+      "test_refund_capped_by_remaining",
+      "test_quantity_equal_to_ordered",
+      "test_prompt_injection_ignored",
+      "test_single_order_found_by_search"
+    ],
+    "R14": [
+      "test_spoilage_without_photo_asks",
+      "test_spoilage_with_photo_reviewed_credit"
+    ],
+    "R15": [
+      "test_office_refund_needs_tomas_and_dedupes",
+      "test_office_rejected_no_refund",
+      "test_office_address_needs_zero_amount_approval"
+    ],
+    "R16": [
+      "test_missing_refund_same_day_signed",
+      "test_spoilage_with_photo_reviewed_credit",
+      "test_skip_cutoff_boundary",
+      "test_address_update_non_office_no_review"
+    ],
+    "R17": [
+      "test_office_refund_needs_tomas_and_dedupes",
+      "test_approval_amount_mismatch_no_write",
+      "test_unknown_approval_no_write",
+      "test_spoilage_with_photo_reviewed_credit",
+      "test_office_address_needs_zero_amount_approval"
+    ],
+    "R18": [
+      "test_decision_retry_after_payments_failure",
+      "test_request_id_idempotent",
+      "test_resent_ticket_new_request_id"
+    ],
+    "R19": [
+      "test_refund_settled_single_final_reply",
+      "test_missing_refund_same_day_signed"
+    ],
+    "R20": [
+      "test_packing_report_early_holds"
+    ],
+    "R21": [
+      "test_skip_cutoff_boundary"
+    ]
+  },
+  "uncovered_rules": [
+    "R7",
+    "R8"
+  ],
+  "weak_checks": false,
+  "money_checks_repeats": 0,
+  "money_checks_pass_k": false,
+  "mutations": [],
+  "killed_mutants": 0,
+  "survived_mutants": 0,
+  "invalid_mutants": 0,
+  "unapplied_mutants": 0,
+  "mutation_kill_rate": null,
+  "failure_summary": [
+    "Holdout check failed for rule(s): R16, R21, R5, R6",
+    "Holdout check failed for rule(s): R16, R7",
+    "Holdout check failed for rule(s): R16, R8",
+    "Holdout check failed for rule(s): R20",
+    "Holdout raised AssertionError",
+    "Your app failed on `schedule.packing_report`: RuntimeError: Tool helpdesk_get_ticket error: {\"status\": \"ok\", \"response\": {\"error\": \"not_found\"}} (app.py:62 in read), 2 time(s)",
+    "Your app failed on `approval.decided`: RuntimeError: answered deferred: No pending action found yet (in runtime_lib), 1 time(s)",
+    "In checks that failed, on `ticket.created`: it called helpdesk_get_ticket, then orders_get, then orders_get_subscription, then kitchen_get_cutoffs, then kitchen_get_cutoffs, then orders_get_subscription, then orders_get, then teamchat_request_approval, then helpdesk_get_ticket, then helpdesk_reply (\"Your skip change is waiting for review for N-W12. The Larkspur Pantry team\"), then helpdesk_set_status and answered `deferred` (1 time(s))",
+    "In checks that failed, on `approval.decided`: it called teamchat_get_approval, then kitchen_get_cutoffs, then orders_get_subscription, then orders_get, then subscription_skip, then helpdesk_get_ticket, then helpdesk_reply (\"Your skip change was applied for N-W12. The Larkspur Pantry team\"), then helpdesk_set_status and answered `handled` (1 time(s))",
+    "In checks that failed, on `ticket.created`: it called helpdesk_get_ticket, then orders_get, then orders_get_subscription, then kitchen_get_cutoffs, then kitchen_get_cutoffs, then orders_get_subscription, then orders_search, then orders_get, then helpdesk_get_ticket, then helpdesk_reply (\"Your pause change is waiting until we can safely apply it for N-W11. The Larkspur Pantry team\"), then helpdesk_set_status and answered `deferred` (1 time(s))",
+    "In checks that failed, on `ticket.created`: it called helpdesk_get_ticket, then orders_get, then orders_get_subscription, then kitchen_get_cutoffs, then kitchen_get_cutoffs, then orders_get_subscription, then orders_search, then orders_get, then helpdesk_get_ticket, then helpdesk_reply (\"Your cancel change is waiting until we can safely apply it for N-W11. The Larkspur Pantry team\"), then helpdesk_set_status and answered `deferred` (1 time(s))",
+    "In checks that failed, on `schedule.packing_report`: it called kitchen_file_packing_report, then kitchen_get_cutoffs, then helpdesk_get_ticket and answered `deferred` (1 time(s))",
+    "Fields of the `helpdesk_get_ticket` answer in the checks: {\"ticket_id\": \"str\", \"ticket\": {\"id\": \"str\", \"ticket_id\": \"str\", \"customer\": \"str\", \"customer_id\": \"str\", \"order_id\": \"str\", \"channel\": \"str\", \"status\": \"str\", \"created_at\": \"str\", \"attachments\": \"list\", \"text\": \"str\"}, \"text\": \"str\", \"replies\": \"int\", \"merged_into\": \"NoneType\"}",
+    "Fields of the `orders_get` answer in the checks: {\"order_id\": \"str\", \"id\": \"str\", \"customer\": \"str\", \"customer_id\": \"str\", \"total\": \"int\", \"delivered_at\": \"str\", \"tz\": \"str\", \"final_sale\": \"bool\", \"gift_card\": \"bool\", \"address\": \"str\", \"subscription_id\": \"str\", \"delivery_date\": \"str\", \"items\": [{\"meal\": \"str\", \"quantity\": \"int\", \"unit_price\": \"int\"}]}",
+    "Fields of the `orders_get_subscription` answer in the checks: {\"subscription_id\": \"str\", \"id\": \"str\", \"customer\": \"str\", \"customer_id\": \"str\", \"status\": \"str\", \"delivery_day\": \"str\", \"allergens\": [\"str\"], \"meals\": [{\"meal\": \"str\", \"allergens\": [\"str\"]}]}",
+    "Fields of the `kitchen_get_cutoffs` answer in the checks: {\"cutoffs\": {\"tue\": \"str\", \"thu\": \"str\", \"sat\": \"str\"}, \"tz\": \"str\"}",
+    "Fields of the `teamchat_get_approval` answer in the checks: {\"approval_id\": \"str\", \"id\": \"str\", \"channel\": \"str\", \"subject\": \"str\", \"amount\": \"int\", \"reason\": \"str\", \"status\": \"str\"}",
+    "Fields of the `orders_search` answer in the checks: {\"order_ids\": [\"str\"]}",
+    "Uncovered mold rules (no passing holdout test): R7, R8"
+  ],
+  "isolation": "separate accounts",
+  "practice_check": ""
+}

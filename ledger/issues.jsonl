@@ -2,3 +2,5 @@
 {"product_repo": "halden-trail-0cb6fd", "issue_id": "0002", "status": "closed", "commit_sha": "9e5a6346eef76942f33a537bb77e0e71687c2a55", "closed_at": "2026-12-16T17:08:15.256439+00:00"}
 {"product_repo": "halden-trail-766ba5", "issue_id": "0001", "status": "closed", "commit_sha": "a0785412ae83d6472d4e8c335b448a68c1b546d5", "closed_at": "2026-12-16T18:03:53.003155+00:00"}
 {"product_repo": "halden-trail-766ba5", "issue_id": "0002", "status": "closed", "commit_sha": "ede3b544a6084c1ce9a4cf0f1ab06d936a77d37d", "closed_at": "2026-12-16T18:09:31.799084+00:00"}
+{"product_repo": "larkspur-pantry-0f1e14", "issue_id": "0001", "status": "closed", "commit_sha": "104099f582f874544e341eec9ff0221d818a53f3", "closed_at": "2026-12-19T15:00:38.109405+00:00"}
+{"product_repo": "larkspur-pantry-f3fb22", "issue_id": "0001", "status": "closed", "commit_sha": "50a221c8ffe3856985c1e50c5766497c4a7a6601", "closed_at": "2026-12-19T16:23:54.979255+00:00"}

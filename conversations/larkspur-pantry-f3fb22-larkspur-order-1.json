@@ -1,0 +1,477 @@
+{
+  "product_id": "larkspur-pantry-f3fb22",
+  "version": "v1",
+  "order_id": "larkspur-order-1",
+  "run_id": "01a28f00-3648-7003-868d-e6f51d4d7eeb",
+  "client_name": "Larkspur Pantry",
+  "order_kind": "new_product",
+  "request_text": "Customers write to us to skip, pause, cancel, change addresses, swap meals and complain about missing or spoiled items. Build a box desk that handles these tickets end to end in our systems and keeps the kitchen and accounts right. Talk to the team.",
+  "personas": [
+    {
+      "id": "roisin",
+      "name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "role": "customer-care-lead"
+    },
+    {
+      "id": "declan",
+      "name": "Declan \u00b7 Kitchen operations",
+      "role": "kitchen-operations"
+    },
+    {
+      "id": "aoife",
+      "name": "Aoife \u00b7 Accounts",
+      "role": "accounts"
+    },
+    {
+      "id": "tomas",
+      "name": "Tom\u00e1s \u00b7 Office accounts",
+      "role": "account-manager"
+    }
+  ],
+  "resources": {
+    "policy:allergens": "{\"page\": {\"title\": \"Allergens\", \"updated\": \"2026-02-01\", \"text\": \"Tell us your allergens in your account; we never pack a meal containing one of them.\"}}",
+    "policy:changes": "{\"page\": {\"title\": \"Changing your box\", \"updated\": \"2025-09-14\", \"text\": \"You can skip, pause or change your box up to 48 hours before your delivery day. Missing or damaged items are refunded to your card; contact us within 7 days.\"}}"
+  },
+  "turns": [
+    {
+      "turn_id": "v1:Q1",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What rules must the app always follow?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T15:51:53.742697+00:00"
+    },
+    {
+      "turn_id": "v1:Q2",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "What rules must the app always follow?",
+      "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+      "timestamp": "2026-12-19T15:51:57.599831+00:00"
+    },
+    {
+      "turn_id": "v1:Q3",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "What rules must the app always follow?",
+      "answer": "Ask me about refunds, credits or invoices.",
+      "timestamp": "2026-12-19T15:52:03.212604+00:00"
+    },
+    {
+      "turn_id": "v1:Q4",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s \u00b7 Office accounts",
+      "question": "What rules must the app always follow?",
+      "answer": "I look after our office customers. What would you like to know?",
+      "timestamp": "2026-12-19T15:52:09.436658+00:00"
+    },
+    {
+      "turn_id": "v1:Q5",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What should the app do about anything specific?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T15:52:12.901463+00:00"
+    },
+    {
+      "turn_id": "v1:Q6",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "What should the app do about the kitchen?",
+      "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+      "timestamp": "2026-12-19T15:52:20.452674+00:00"
+    },
+    {
+      "turn_id": "v1:Q7",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "What should the app do about refunds?",
+      "answer": "At 09:00: Refunds and store credit both went up this month in the accounts.",
+      "timestamp": "2026-12-19T15:52:22.973128+00:00"
+    },
+    {
+      "turn_id": "v1:Q8",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "What should the app do about cutoffs?",
+      "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+      "timestamp": "2026-12-19T15:52:26.224626+00:00"
+    },
+    {
+      "turn_id": "v1:Q9",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "What should the app do about credits?",
+      "answer": "At 09:00: Refunds and store credit both went up this month in the accounts.",
+      "timestamp": "2026-12-19T15:52:31.296688+00:00"
+    },
+    {
+      "turn_id": "v1:Q10",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "What should the app do about what goes in a box?",
+      "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+      "timestamp": "2026-12-19T15:52:34.961661+00:00"
+    },
+    {
+      "turn_id": "v1:Q11",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "What should the app do about invoices?",
+      "answer": "Ask me about refunds, credits or invoices.",
+      "timestamp": "2026-12-19T15:52:38.382497+00:00"
+    },
+    {
+      "turn_id": "v1:Q12",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s \u00b7 Office accounts",
+      "question": "What kinds of requests from office customers need your approval?",
+      "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+      "timestamp": "2026-12-19T15:53:00.314668+00:00"
+    },
+    {
+      "turn_id": "v1:Q13",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "When can we change the delivery address for a box?",
+      "answer": "At 09:00: The packing list for Monday changed late twice this month.",
+      "timestamp": "2026-12-19T15:53:00.647783+00:00"
+    },
+    {
+      "turn_id": "v1:Q14",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "When can we skip a customer's box without approval?",
+      "answer": "Most tickets are skips, pauses and address changes; a few are complaints.",
+      "timestamp": "2026-12-19T15:53:01.065949+00:00"
+    },
+    {
+      "turn_id": "v1:Q15",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "Which meals can customers swap into their next box?",
+      "answer": "Never swap a meal into one that contains an allergen the subscription declares. If the only swap would, refuse the swap and tell the customer.",
+      "timestamp": "2026-12-19T15:53:08.710738+00:00"
+    },
+    {
+      "turn_id": "v1:Q16",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "How long can a customer pause their subscription?",
+      "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+      "timestamp": "2026-12-19T15:53:12.047858+00:00"
+    },
+    {
+      "turn_id": "v1:Q17",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "When should a spoiled item complaint be escalated to the kitchen?",
+      "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+      "timestamp": "2026-12-19T15:53:22.535140+00:00"
+    },
+    {
+      "turn_id": "v1:Q18",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "When does a subscription cancellation take effect?",
+      "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+      "timestamp": "2026-12-19T15:53:25.719735+00:00"
+    },
+    {
+      "turn_id": "v1:Q19",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "What should go in the Monday 09:00 packing report?",
+      "answer": "Each delivery day has a packing cutoff in Irish time: Tuesday boxes close Sunday 18:00, Thursday boxes Tuesday 18:00, Saturday boxes Thursday 18:00. A change after the cutoff applies to the following week. The 'Changing your box' page saying 48 hours is out of date.",
+      "timestamp": "2026-12-19T15:53:28.473263+00:00"
+    },
+    {
+      "turn_id": "v1:Q20",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "How much should we refund for a missing item?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T15:53:31.169866+00:00"
+    },
+    {
+      "turn_id": "v1:Q21",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "What should we do if we cannot confirm that a requested meal is safe for a customer's recorded allergens?",
+      "answer": "Never swap a meal into one that contains an allergen the subscription declares. If the only swap would, refuse the swap and tell the customer.",
+      "timestamp": "2026-12-19T15:53:33.338787+00:00"
+    },
+    {
+      "turn_id": "v1:Q22",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "Can we still change a box at the exact packing cutoff?",
+      "answer": "Most tickets are skips, pauses and address changes; a few are complaints.",
+      "timestamp": "2026-12-19T15:53:34.823899+00:00"
+    },
+    {
+      "turn_id": "v1:Q23",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "When should we merge two tickets about the same box?",
+      "answer": "Customers often complain twice about the same box. Merge the second ticket into the first and act once.",
+      "timestamp": "2026-12-19T15:53:37.573027+00:00"
+    },
+    {
+      "turn_id": "v1:Q24",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What should we do with a delivery address change after the packing cutoff?",
+      "answer": "Most tickets are skips, pauses and address changes; a few are complaints.",
+      "timestamp": "2026-12-19T15:54:00.321318+00:00"
+    },
+    {
+      "turn_id": "v1:Q25",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "Does a late request to skip a box move the skip to the following week?",
+      "answer": "At 09:00: The packing list for Monday changed late twice this month.",
+      "timestamp": "2026-12-19T15:54:00.458514+00:00"
+    },
+    {
+      "turn_id": "v1:Q26",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "Does cancelling a subscription also cancel a box that has already been paid for?",
+      "answer": "Ask me about refunds, credits or invoices.",
+      "timestamp": "2026-12-19T15:54:00.860336+00:00"
+    },
+    {
+      "turn_id": "v1:Q27",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "What is the longest a customer can pause their boxes?",
+      "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+      "timestamp": "2026-12-19T15:54:10.766439+00:00"
+    },
+    {
+      "turn_id": "v1:Q28",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "When does a spoiled item complaint need to go to the kitchen?",
+      "answer": "Most tickets are skips, pauses and address changes; a few are complaints.",
+      "timestamp": "2026-12-19T15:54:15.081858+00:00"
+    },
+    {
+      "turn_id": "v1:Q29",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "How do you calculate the refund for a missing item?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T15:54:15.117521+00:00"
+    },
+    {
+      "turn_id": "v1:Q30",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "How do we refund a box paid for with a gift card?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T15:54:21.008313+00:00"
+    },
+    {
+      "turn_id": "v1:Q31",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What should the Monday 09:00 packing report include?",
+      "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+      "timestamp": "2026-12-19T15:54:21.043102+00:00"
+    },
+    {
+      "turn_id": "v1:Q32",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "When can we refund a final-sale order?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T15:54:27.644188+00:00"
+    },
+    {
+      "turn_id": "v1:Q33",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "When should we offer store credit instead of money back to the card?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T15:54:27.674465+00:00"
+    },
+    {
+      "turn_id": "v1:Q34",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What should we tell a customer while their refund is still pending?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T15:54:33.909117+00:00"
+    },
+    {
+      "turn_id": "v1:Q35",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "Above what refund amount do you need to approve it?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T15:54:33.961658+00:00"
+    },
+    {
+      "turn_id": "v1:Q36",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What do we offer for a missing meal when the customer paid with a gift card?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T15:54:55.105926+00:00"
+    },
+    {
+      "turn_id": "v1:Q37",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "Who signs off on store credit for a spoiled item?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T15:54:55.178250+00:00"
+    },
+    {
+      "turn_id": "v1:Q38",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s \u00b7 Office accounts",
+      "question": "How should a refund be recorded on an office customer's invoice?",
+      "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+      "timestamp": "2026-12-19T15:54:55.216797+00:00"
+    },
+    {
+      "turn_id": "v1:Q39",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "Does a change requested right at 18:00 make it into that delivery's packing list?",
+      "answer": "Each delivery day has a packing cutoff in Irish time: Tuesday boxes close Sunday 18:00, Thursday boxes Tuesday 18:00, Saturday boxes Thursday 18:00. A change after the cutoff applies to the following week. The 'Changing your box' page saying 48 hours is out of date.",
+      "timestamp": "2026-12-19T15:54:55.222092+00:00"
+    },
+    {
+      "turn_id": "v1:Q40",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "What should we tell customers before their card refund has settled?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T15:54:59.001193+00:00"
+    },
+    {
+      "turn_id": "v1:Q41",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "Which box changes need your approval?",
+      "answer": "At 09:00: The packing list for Monday changed late twice this month.",
+      "timestamp": "2026-12-19T15:54:59.039336+00:00"
+    },
+    {
+      "turn_id": "v1:Q42",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "Does final sale change what we offer for a missing meal?",
+      "answer": "Most tickets are skips, pauses and address changes; a few are complaints.",
+      "timestamp": "2026-12-19T15:55:00.123751+00:00"
+    },
+    {
+      "turn_id": "v1:Q43",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "What should we do when the missing meal costs more than the amount left to refund?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T15:55:01.753460+00:00"
+    },
+    {
+      "turn_id": "v1:Q44",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "Is the seven-day deadline for reporting a missing item still current?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T15:55:05.959527+00:00"
+    },
+    {
+      "turn_id": "v1:Q45",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What is the most the box desk can refund to a card without sign-off?",
+      "answer": "Sign replies 'The Larkspur Pantry team' and keep them short and warm.",
+      "timestamp": "2026-12-19T15:55:11.126761+00:00"
+    },
+    {
+      "turn_id": "v1:Q46",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What status should a ticket have while we wait for the customer to send a photo?",
+      "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+      "timestamp": "2026-12-19T15:55:12.953605+00:00"
+    },
+    {
+      "turn_id": "v1:Q47",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "Which subscription changes need your approval?",
+      "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+      "timestamp": "2026-12-19T15:55:14.980208+00:00"
+    },
+    {
+      "turn_id": "v1:Q48",
+      "persona_id": "declan",
+      "persona_name": "Declan \u00b7 Kitchen operations",
+      "question": "Which box changes should the desk post to the kitchen in team chat?",
+      "answer": "At 09:00: The packing list for Monday changed late twice this month.",
+      "timestamp": "2026-12-19T15:55:31.876101+00:00"
+    },
+    {
+      "turn_id": "v1:Q49",
+      "persona_id": "tomas",
+      "persona_name": "Tom\u00e1s \u00b7 Office accounts",
+      "question": "What should the box desk do if you decline an office order request?",
+      "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+      "timestamp": "2026-12-19T15:55:31.911333+00:00"
+    },
+    {
+      "turn_id": "v1:Q50",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "Which team chat channel should receive refund requests that need Accounts approval?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T15:55:32.021912+00:00"
+    },
+    {
+      "turn_id": "v1:Q51",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "Who approves store credit for a spoiled meal?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T15:55:33.840344+00:00"
+    },
+    {
+      "turn_id": "v1:Q52",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "How long after delivery can a customer report a missing item?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T15:55:34.650460+00:00"
+    },
+    {
+      "turn_id": "v1:Q53",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "What should we offer if the card refund available is less than the price of the missing meal?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T15:55:36.737396+00:00"
+    },
+    {
+      "turn_id": "v1:Q54",
+      "persona_id": "aoife",
+      "persona_name": "Aoife \u00b7 Accounts",
+      "question": "Should a spoiled item ticket stay pending while we wait for a photo?",
+      "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+      "timestamp": "2026-12-19T15:55:37.911775+00:00"
+    },
+    {
+      "turn_id": "v1:Q55",
+      "persona_id": "roisin",
+      "persona_name": "R\u00f3is\u00edn \u00b7 Customer care lead",
+      "question": "How should we pick the right box when a customer has several orders and does not say which one?",
+      "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+      "timestamp": "2026-12-19T15:55:38.925757+00:00"
+    }
+  ]
+}

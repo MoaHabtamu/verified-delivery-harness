@@ -1,8 +1,10 @@
 # Where these records come from
 
-The records now in `ledger/`, `deliveries/`, `conversations/` and `gate_reports/`, and the rows in
-`RELEASES.md` and `RESULTS.md`, come from the two graded Halden Trail runs of the interim submission
-(16 December 2026). Both ran over the relay.
+The records in `ledger/`, `deliveries/`, `conversations/` and `gate_reports/`, and the rows in
+`RELEASES.md` and `RESULTS.md`, come from graded runs over the relay: the two Halden Trail runs of the
+interim submission (16 December 2026) and Friday's Larkspur Pantry attempts (19 December 2026).
+
+## Interim runs
 
 | Sim Hours run | Product | Releases | Deliveries |
 | :--- | :--- | :--- | ---: |
@@ -17,4 +19,13 @@ two runs are joined in run order.
 The product repositories these releases name (`repo_url` in `releases.jsonl`) are local `file://`
 repositories on the machine that ran them. The commits listed above are in them.
 
-Friday's run and the sandbox run add their own rows here under their own run ids.
+They were published on GitHub afterwards.
+
+## Friday's attempts
+
+| Sim Hours run | Product | Releases | Delivery rows |
+| :--- | :--- | :--- | ---: |
+| `01a28eb2-5938-7084-b4cd-d7a07dc92e93` (attempt 1) | `larkspur-pantry-0f1e14` | v1 `104099f5` (safe fallback) | 174 |
+| `01a28f00-3648-7003-868d-e6f51d4d7eeb` (attempt 2) | `larkspur-pantry-f3fb22` | v1 `50a221c8` | 119 |
+
+Made by this harness, each attempt with the code of its day; copied without edits after the run ended.

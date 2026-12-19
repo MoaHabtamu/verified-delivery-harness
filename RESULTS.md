@@ -4,25 +4,26 @@ Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl`, `ledger/r
 
 ## Totals
 
-- **Stage runs recorded:** 24
-- **Accepted releases:** 4
-- **Total build tokens:** 0 input / 0 output
-- **Total build/stage cost (USD):** $0.000000
-- **Total build/stage time (s):** 867.56s
-- **Total deliveries served:** 143. Each is counted once however often it was tried; 13 repeats answered from memory are left out, and 49 are events (an approval decided, a refund settled).
-- **Total delivery model cost (USD):** $0.000000
-- **Avg cost per delivery (USD):** $0.000000
+- **Stage runs recorded:** 59
+- **Accepted releases:** 6
+- **Total build tokens:** 1,474,342 input / 315,687 output
+- **Total build/stage cost (USD):** $8.565573
+- **Total build/stage time (s):** 4872.37s
+- **Total deliveries served:** 374. Each is counted once however often it was tried; 13 repeats answered from memory are left out, and 49 are events (an approval decided, a refund settled).
+- **Total delivery model cost (USD):** $0.000526
+- **Avg cost per delivery (USD):** $0.000001
 
 ## Cost and Time per Stage
 
 | Stage | Runs | Input Tokens | Output Tokens | Total Cost (USD) | Avg Cost (USD) | Total Time (s) | Avg Time (s) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `analyse` | 4 | 0 | 0 | $0.000000 | $0.000000 | 0.10 | 0.02 |
-| `deploy` | 4 | 0 | 0 | $0.000000 | $0.000000 | 48.30 | 12.07 |
-| `discover` | 4 | 0 | 0 | $0.000000 | $0.000000 | 736.35 | 184.09 |
-| `evaluate` | 4 | 0 | 0 | $0.000000 | $0.000000 | 78.02 | 19.51 |
-| `examine` | 4 | 0 | 0 | $0.000000 | $0.000000 | 0.28 | 0.07 |
-| `implement` | 4 | 0 | 0 | $0.000000 | $0.000000 | 4.51 | 1.13 |
+| `analyse` | 6 | 19,027 | 3,590 | $0.083464 | $0.013911 | 46.72 | 7.79 |
+| `deploy` | 6 | 0 | 0 | $0.000000 | $0.000000 | 113.96 | 18.99 |
+| `discover` | 6 | 117,692 | 22,001 | $0.514223 | $0.085704 | 1352.38 | 225.40 |
+| `evaluate` | 17 | 0 | 0 | $0.000000 | $0.000000 | 242.10 | 14.24 |
+| `examine` | 10 | 424,665 | 108,593 | $3.870520 | $0.387052 | 909.97 | 91.00 |
+| `implement` | 13 | 912,958 | 181,503 | $4.097365 | $0.315182 | 2146.52 | 165.12 |
+| `practice` | 1 | 0 | 0 | $0.000000 | $0.000000 | 60.72 | 60.72 |
 
 ## Cost and Time per Accepted Release / Change
 
@@ -32,6 +33,8 @@ Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl`, `ledger/r
 | `halden-trail-0cb6fd` | `v2` | `halden-change-1` | `9e5a6346eef7` | 6 | $0.000000 | 159.10 |
 | `halden-trail-766ba5` | `v1` | `halden-order-1` | `a0785412ae83` | 6 | $0.000000 | 370.49 |
 | `halden-trail-766ba5` | `v2` | `halden-change-1` | `ede3b544a608` | 6 | $0.000000 | 74.16 |
+| `larkspur-pantry-0f1e14` | `v1` | `larkspur-order-1` | `104099f582f8` | 20 | $4.400391 | 2056.21 |
+| `larkspur-pantry-f3fb22` | `v1` | `larkspur-order-1` | `50a221c8ffe3` | 15 | $4.165182 | 1948.60 |
 
 ## Deliveries Summary (with Cost per Delivery)
 
@@ -39,6 +42,8 @@ Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl`, `ledger/r
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `01a27fc8-3000-74e9-9a09-2acae14e2976` | `halden-trail-0cb6fd` | 71 | 51 | 20 | 0 | 0 | 16554.8 | 7 | $0.000000 | $0.000000 |
 | `01a28000-bc76-7294-9758-49b255b10de6` | `halden-trail-766ba5` | 72 | 52 | 20 | 0 | 0 | 13792.5 | 6 | $0.000000 | $0.000000 |
+| `01a28eb2-5938-7084-b4cd-d7a07dc92e93` | `larkspur-pantry-0f1e14` | 138 | 0 | 138 | 0 | 0 | 14665.1 | 0 | $0.000000 | $0.000000 |
+| `01a28f00-3648-7003-868d-e6f51d4d7eeb` | `larkspur-pantry-f3fb22` | 93 | 0 | 93 | 0 | 0 | 179226.2 | 0 | $0.000526 | $0.000006 |
 
 Three times of the interim runs are too short: the build used then left out the time a delivery waited for a change to go live. Measured at the relay (`ledger/relay_traffic.jsonl`), `TK-121` took 32.6 s (18.2 s below) and `TK-120` 50.2 s to its first answer (24.6 s below) in the second run, and `TK-120` 30.1 s (28.6 s below) in the first. The records are left as they were written; current code includes the wait.
 
@@ -199,3 +204,234 @@ One row per delivery, with every try added up: the rows give the totals above.
 | `halden-trail-766ba5` | `again-TK-117` | `ticket.created` | `v2` | handled | 853.8 | $0.000000 |
 | `halden-trail-766ba5` | `again-TK-109` | `ticket.created` | `v2` | handled | 811.3 | $0.000000 |
 | `halden-trail-766ba5` | `again-TK-124` | `ticket.created` | `v2` | handled | 775.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-1` | `ticket.created` | `v1` | deferred | 3757.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-2` | `ticket.created` | `v1` | deferred | 2284.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-1` | `ticket.created` | `v1` | deferred | 4704.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-2` | `ticket.created` | `v1` | deferred | 1815.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-3` | `ticket.created` | `v1` | deferred | 2593.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-1` | `ticket.created` | `v1` | deferred | 1104.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-3` | `ticket.created` | `v1` | deferred | 1924.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-2` | `ticket.created` | `v1` | deferred | 1666.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-3` | `ticket.created` | `v1` | deferred | 1374.1 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-4` | `ticket.created` | `v1` | deferred | 1623.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-4` | `ticket.created` | `v1` | deferred | 2061.2 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-5` | `ticket.created` | `v1` | deferred | 1908.4 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-6` | `ticket.created` | `v1` | deferred | 1054.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-4` | `ticket.created` | `v1` | deferred | 1059.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-7` | `ticket.created` | `v1` | deferred | 2440.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-5` | `ticket.created` | `v1` | deferred | 1123.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-8` | `ticket.created` | `v1` | deferred | 828.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-9` | `ticket.created` | `v1` | deferred | 897.1 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-10` | `ticket.created` | `v1` | deferred | 4448.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-11` | `ticket.created` | `v1` | deferred | 2370.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-6` | `ticket.created` | `v1` | deferred | 2401.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-12` | `ticket.created` | `v1` | deferred | 1918.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `packing-report-w11` | `schedule.packing_report` | `v1` | deferred | 1593.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-5` | `ticket.created` | `v1` | deferred | 1623.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-13` | `ticket.created` | `v1` | deferred | 1288.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-14` | `ticket.created` | `v1` | deferred | 1466.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-15` | `ticket.created` | `v1` | deferred | 1153.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-7` | `ticket.created` | `v1` | deferred | 1610.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-16` | `ticket.created` | `v1` | deferred | 1494.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-17` | `ticket.created` | `v1` | deferred | 1050.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-18` | `ticket.created` | `v1` | deferred | 1320.2 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-6` | `ticket.created` | `v1` | deferred | 1649.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-19` | `ticket.created` | `v1` | deferred | 1671.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-8` | `ticket.created` | `v1` | deferred | 1739.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-20` | `ticket.created` | `v1` | deferred | 1600.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-21` | `ticket.created` | `v1` | deferred | 719.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-25` | `ticket.created` | `v1` | deferred | 28489.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-22` | `ticket.created` | `v1` | deferred | 38078.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-9` | `ticket.created` | `v1` | deferred | 33859.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-23` | `ticket.created` | `v1` | deferred | 35411.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-24` | `ticket.created` | `v1` | deferred | 32476.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-7` | `ticket.created` | `v1` | deferred | 32876.4 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-29` | `ticket.created` | `v1` | deferred | 19652.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-28` | `ticket.created` | `v1` | deferred | 23426.4 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-26` | `ticket.created` | `v1` | deferred | 29233.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-11` | `ticket.created` | `v1` | deferred | 13427.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-8` | `ticket.created` | `v1` | deferred | 19013.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LM-27` | `ticket.created` | `v1` | deferred | 27208.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-10` | `ticket.created` | `v1` | deferred | 25918.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-9` | `ticket.created` | `v1` | deferred | 3399.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-12` | `ticket.created` | `v1` | deferred | 3018.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-13` | `ticket.created` | `v1` | deferred | 2459.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-10` | `ticket.created` | `v1` | deferred | 837.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-14` | `ticket.created` | `v1` | deferred | 1224.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-11` | `ticket.created` | `v1` | deferred | 6087.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-15` | `ticket.created` | `v1` | deferred | 2684.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-16` | `ticket.created` | `v1` | deferred | 2029.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-12` | `ticket.created` | `v1` | deferred | 1042.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-17` | `ticket.created` | `v1` | deferred | 1886.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-13` | `ticket.created` | `v1` | deferred | 2347.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-18` | `ticket.created` | `v1` | deferred | 2721.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-19` | `ticket.created` | `v1` | deferred | 7474.1 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-14` | `ticket.created` | `v1` | deferred | 6855.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-20` | `ticket.created` | `v1` | deferred | 1746.2 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-15` | `ticket.created` | `v1` | deferred | 1566.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-21` | `ticket.created` | `v1` | deferred | 1448.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-16` | `ticket.created` | `v1` | deferred | 1600.1 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-22` | `ticket.created` | `v1` | deferred | 1875.1 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-23` | `ticket.created` | `v1` | deferred | 2289.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-17` | `ticket.created` | `v1` | deferred | 2236.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-24` | `ticket.created` | `v1` | deferred | 6239.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-25` | `ticket.created` | `v1` | deferred | 1983.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-26` | `ticket.created` | `v1` | deferred | 1853.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-18` | `ticket.created` | `v1` | deferred | 697.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-27` | `ticket.created` | `v1` | deferred | 2120.2 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-28` | `ticket.created` | `v1` | deferred | 1405.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-29` | `ticket.created` | `v1` | deferred | 1353.1 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-19` | `ticket.created` | `v1` | deferred | 1127.4 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-30` | `ticket.created` | `v1` | deferred | 1783.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-31` | `ticket.created` | `v1` | deferred | 1240.4 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-20` | `ticket.created` | `v1` | deferred | 1217.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-32` | `ticket.created` | `v1` | deferred | 1131.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-33` | `ticket.created` | `v1` | deferred | 1711.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-34` | `ticket.created` | `v1` | deferred | 4279.1 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-35` | `ticket.created` | `v1` | deferred | 1947.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-36` | `ticket.created` | `v1` | deferred | 5804.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-37` | `ticket.created` | `v1` | deferred | 2209.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-38` | `ticket.created` | `v1` | deferred | 2572.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-39` | `ticket.created` | `v1` | deferred | 3105.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-40` | `ticket.created` | `v1` | deferred | 2761.2 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-26` | `ticket.created` | `v1` | deferred | 44043.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-41` | `ticket.created` | `v1` | deferred | 44042.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-42` | `ticket.created` | `v1` | deferred | 44050.1 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-43` | `ticket.created` | `v1` | deferred | 44042.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-36` | `ticket.created` | `v1` | deferred | 8439.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-44` | `ticket.created` | `v1` | deferred | 11547.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-45` | `ticket.created` | `v1` | deferred | 10345.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-46` | `ticket.created` | `v1` | deferred | 17440.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-47` | `ticket.created` | `v1` | deferred | 18039.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-48` | `ticket.created` | `v1` | deferred | 23941.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-49` | `ticket.created` | `v1` | deferred | 35845.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-50` | `ticket.created` | `v1` | deferred | 44049.0 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-51` | `ticket.created` | `v1` | deferred | 44042.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-27` | `ticket.created` | `v1` | deferred | 44039.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-52` | `ticket.created` | `v1` | deferred | 44043.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-53` | `ticket.created` | `v1` | deferred | 44044.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-54` | `ticket.created` | `v1` | deferred | 44042.4 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-55` | `ticket.created` | `v1` | deferred | 44040.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-56` | `ticket.created` | `v1` | deferred | 44041.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-57` | `ticket.created` | `v1` | deferred | 44040.4 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-58` | `ticket.created` | `v1` | deferred | 44053.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-59` | `ticket.created` | `v1` | deferred | 44039.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-60` | `ticket.created` | `v1` | deferred | 44042.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-61` | `ticket.created` | `v1` | deferred | 44045.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-62` | `ticket.created` | `v1` | deferred | 44042.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-63` | `ticket.created` | `v1` | deferred | 44045.4 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-28` | `ticket.created` | `v1` | deferred | 44046.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-64` | `ticket.created` | `v1` | deferred | 44039.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-65` | `ticket.created` | `v1` | deferred | 44043.2 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-66` | `ticket.created` | `v1` | deferred | 44042.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-67` | `ticket.created` | `v1` | deferred | 44042.2 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-68` | `ticket.created` | `v1` | deferred | 44040.2 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-69` | `ticket.created` | `v1` | deferred | 44047.6 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-70` | `ticket.created` | `v1` | deferred | 44054.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-71` | `ticket.created` | `v1` | deferred | 44042.3 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-72` | `ticket.created` | `v1` | deferred | 44050.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-73` | `ticket.created` | `v1` | deferred | 31762.2 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-74` | `ticket.created` | `v1` | deferred | 20327.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LK-37` | `ticket.created` | `v1` | deferred | 10995.1 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-75` | `ticket.created` | `v1` | deferred | 8868.9 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-76` | `ticket.created` | `v1` | deferred | 1605.2 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-77` | `ticket.created` | `v1` | deferred | 2943.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-78` | `ticket.created` | `v1` | deferred | 2684.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-79` | `ticket.created` | `v1` | deferred | 2969.8 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-80` | `ticket.created` | `v1` | deferred | 3149.7 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-81` | `ticket.created` | `v1` | deferred | 1968.1 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-82` | `ticket.created` | `v1` | deferred | 4302.5 | $0.000000 |
+| `larkspur-pantry-0f1e14` | `LR-83` | `ticket.created` | `v1` | deferred | 1534.9 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-1` | `ticket.created` | `v1` | deferred | 655389.6 | $0.000526 |
+| `larkspur-pantry-f3fb22` | `LK-1` | `ticket.created` | `v1` | deferred | 656856.8 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-2` | `ticket.created` | `v1` | deferred | 655292.4 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-2` | `ticket.created` | `v1` | deferred | 204938.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-3` | `ticket.created` | `v1` | deferred | 656322.0 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-3` | `ticket.created` | `v1` | deferred | 641447.9 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-3` | `ticket.created` | `v1` | deferred | 642399.5 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-1` | `ticket.created` | `v1` | deferred | 653872.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-4` | `ticket.created` | `v1` | deferred | 640099.0 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-4` | `ticket.created` | `v1` | deferred | 640140.0 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-2` | `ticket.created` | `v1` | deferred | 644383.8 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-5` | `ticket.created` | `v1` | deferred | 631815.8 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-6` | `ticket.created` | `v1` | deferred | 151121.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-4` | `ticket.created` | `v1` | deferred | 633641.9 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-7` | `ticket.created` | `v1` | deferred | 634346.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-5` | `ticket.created` | `v1` | deferred | 632846.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-8` | `ticket.created` | `v1` | deferred | 630460.6 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-9` | `ticket.created` | `v1` | deferred | 623643.6 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-10` | `ticket.created` | `v1` | deferred | 624929.4 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-11` | `ticket.created` | `v1` | deferred | 620990.4 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-6` | `ticket.created` | `v1` | deferred | 620989.9 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-12` | `ticket.created` | `v1` | deferred | 624274.0 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-5` | `ticket.created` | `v1` | deferred | 622632.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `packing-report-w11` | `schedule.packing_report` | `v1` | deferred | 616542.0 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-13` | `ticket.created` | `v1` | deferred | 624422.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-14` | `ticket.created` | `v1` | deferred | 28542.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-15` | `ticket.created` | `v1` | deferred | 28907.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-7` | `ticket.created` | `v1` | deferred | 28689.1 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-16` | `ticket.created` | `v1` | deferred | 28687.1 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-17` | `ticket.created` | `v1` | deferred | 28594.5 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-18` | `ticket.created` | `v1` | deferred | 28590.3 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-6` | `ticket.created` | `v1` | deferred | 28625.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-19` | `ticket.created` | `v1` | deferred | 28661.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-20` | `ticket.created` | `v1` | deferred | 28570.9 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-8` | `ticket.created` | `v1` | deferred | 28680.4 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-21` | `ticket.created` | `v1` | deferred | 28644.3 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-22` | `ticket.created` | `v1` | deferred | 52679.0 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-23` | `ticket.created` | `v1` | deferred | 28630.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-9` | `ticket.created` | `v1` | deferred | 28718.9 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-7` | `ticket.created` | `v1` | deferred | 28764.1 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-24` | `ticket.created` | `v1` | deferred | 28786.6 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-25` | `ticket.created` | `v1` | deferred | 28570.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-26` | `ticket.created` | `v1` | deferred | 28810.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-10` | `ticket.created` | `v1` | deferred | 28622.5 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-27` | `ticket.created` | `v1` | deferred | 28613.0 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-28` | `ticket.created` | `v1` | deferred | 28644.8 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LM-29` | `ticket.created` | `v1` | deferred | 28564.1 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-8` | `ticket.created` | `v1` | deferred | 29588.6 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-11` | `ticket.created` | `v1` | deferred | 28682.8 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-9` | `ticket.created` | `v1` | deferred | 28575.8 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-12` | `ticket.created` | `v1` | deferred | 28624.1 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-13` | `ticket.created` | `v1` | deferred | 28618.4 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-14` | `ticket.created` | `v1` | deferred | 28544.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-10` | `ticket.created` | `v1` | deferred | 28593.8 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-15` | `ticket.created` | `v1` | deferred | 28544.8 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-11` | `ticket.created` | `v1` | deferred | 28647.9 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-16` | `ticket.created` | `v1` | deferred | 28723.5 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-12` | `ticket.created` | `v1` | deferred | 28672.4 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-17` | `ticket.created` | `v1` | deferred | 28744.3 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-13` | `ticket.created` | `v1` | deferred | 28588.1 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-18` | `ticket.created` | `v1` | deferred | 28604.5 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-14` | `ticket.created` | `v1` | deferred | 17388.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-19` | `ticket.created` | `v1` | deferred | 28052.6 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-20` | `ticket.created` | `v1` | deferred | 28039.4 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-15` | `ticket.created` | `v1` | deferred | 28032.6 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-21` | `ticket.created` | `v1` | deferred | 18794.8 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-16` | `ticket.created` | `v1` | deferred | 18800.6 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-22` | `ticket.created` | `v1` | deferred | 18801.0 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-23` | `ticket.created` | `v1` | deferred | 18808.0 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-24` | `ticket.created` | `v1` | deferred | 18793.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-17` | `ticket.created` | `v1` | deferred | 18809.1 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-25` | `ticket.created` | `v1` | deferred | 18797.3 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-26` | `ticket.created` | `v1` | deferred | 18792.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-18` | `ticket.created` | `v1` | deferred | 18800.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-27` | `ticket.created` | `v1` | deferred | 18811.3 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-28` | `ticket.created` | `v1` | deferred | 18795.3 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-29` | `ticket.created` | `v1` | deferred | 18802.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-19` | `ticket.created` | `v1` | deferred | 18805.0 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-30` | `ticket.created` | `v1` | deferred | 18796.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-31` | `ticket.created` | `v1` | deferred | 18802.6 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-20` | `ticket.created` | `v1` | deferred | 18801.8 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-32` | `ticket.created` | `v1` | deferred | 18797.9 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-33` | `ticket.created` | `v1` | deferred | 18795.9 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-34` | `ticket.created` | `v1` | deferred | 18804.9 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-35` | `ticket.created` | `v1` | deferred | 18799.7 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-36` | `ticket.created` | `v1` | deferred | 18796.0 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-37` | `ticket.created` | `v1` | deferred | 18796.3 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-38` | `ticket.created` | `v1` | deferred | 18795.1 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-39` | `ticket.created` | `v1` | deferred | 18796.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-40` | `ticket.created` | `v1` | deferred | 18796.8 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LK-26` | `ticket.created` | `v1` | deferred | 18795.2 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-41` | `ticket.created` | `v1` | deferred | 18794.6 | $0.000000 |
+| `larkspur-pantry-f3fb22` | `LR-42` | `ticket.created` | `v1` | deferred | 18793.9 | $0.000000 |
