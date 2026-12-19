@@ -792,7 +792,8 @@ class ProductWorldClient:
                     self.mcp_url,
                     json=payload,
                     headers=self._headers(),
-                    timeout=min(self.timeout_seconds, remaining),
+                    # Some connections never open (one in ten on a bad day), while the next one does at once.
+                    timeout=httpx.Timeout(min(self.timeout_seconds, remaining), connect=min(2.0, remaining)),
                 )
                 sid = resp.headers.get("mcp-session-id") or resp.headers.get("Mcp-Session-Id")
                 if sid:

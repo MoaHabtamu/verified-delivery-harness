@@ -63,6 +63,9 @@ def contract_endpoints(endpoints: dict[str, str] | None) -> dict[str, str]:
     }
 
 
+CONNECT_S = 2.0  # some connections to Sim Hours never open (one in ten, measured 19 Dec), while the next one does at once
+
+
 class WorldMCPClient:
     """Resilient MCP Streamable-HTTP client for Sim Hours World endpoints."""
 
@@ -125,6 +128,16 @@ class WorldMCPClient:
             return {}
         return resp.json()
 
+    async def _post(self, client: httpx.AsyncClient, payload: dict[str, Any], timeout_s: float) -> httpx.Response:
+        """Post once. A connection that never opened sent nothing, so it is safe to open another, even for a call that is never retried."""
+        timeout = httpx.Timeout(timeout_s, connect=min(CONNECT_S, timeout_s))
+        for _ in range(3):
+            try:
+                return await client.post(self.mcp_url, json=payload, headers=self._headers(), timeout=timeout)
+            except httpx.ConnectTimeout:
+                continue
+        return await client.post(self.mcp_url, json=payload, headers=self._headers(), timeout=timeout)
+
     async def _rpc(
         self,
         method: str,
@@ -148,7 +161,7 @@ class WorldMCPClient:
             for attempt in range(attempts):
                 try:
                     used = self._session_id
-                    resp = await client.post(self.mcp_url, json=payload, headers=self._headers(), timeout=req_timeout)
+                    resp = await self._post(client, payload, req_timeout)
                     if resp.status_code == 404 and used and method != "initialize" and not is_notification:
                         # The session ended, so nothing ran: open a new one and send again, even a call that is never
                         # retried. Of several calls that find this at once, only the first drops the old session.
@@ -156,7 +169,7 @@ class WorldMCPClient:
                             self._session_id = None
                             self._initialized = False
                         await self.ensure_initialized()
-                        resp = await client.post(self.mcp_url, json=payload, headers=self._headers(), timeout=req_timeout)
+                        resp = await self._post(client, payload, req_timeout)
                     if sid := resp.headers.get("mcp-session-id"):
                         self._session_id = sid
 
