@@ -33,6 +33,7 @@ ANSWERS: dict[str, list[tuple[tuple[str, ...], str]]] = {
         (("cap", "maximum", "exceed", "twice", "duplicate"), "We never give back more than was paid, and never twice for the same problem."),
     ],
     "priya": [
+        (("promised", "deadline field", "measuring late", "was late", "delivery time"), "The order has both times: promised_delivery_at and delivered_at. Compare those two to see whether a box was late."),
         (("report", "packing", "schedule", "job"), "The packing report job files one report per week with kitchen_file_packing_report. The box count is the number of active subscriptions, from orders_search with status active. Then post the count in the office-orders channel."),
         (("cutoff", "cut-off", "skip", "late change", "deadline", "pause"), "A customer can skip a week until that week's cutoff, which is in kitchen_get_cutoffs. After the cutoff the box is already being packed: don't skip it, tell the customer it is too late for that week."),
     ],
@@ -93,6 +94,9 @@ SERVICES = [
 READS = {"helpdesk_get_ticket", "helpdesk_search", "orders_get", "orders_search", "orders_get_subscription", "payments_get", "teamchat_get_approval", "policy_list", "policy_read", "kitchen_get_cutoffs"}
 
 
+LATE = {7: "2026-12-12T09:00:00Z", 12: "2026-12-13T09:00:00Z"}  # two days late, and exactly one
+
+
 class Refused(Exception):
     pass
 
@@ -112,7 +116,7 @@ class PantryWorld(HaldenWorldSimulator):
         self.seen: dict[str, Any] = {}
         self.approval_state: dict[str, dict[str, Any]] = {}
         self.boxes = {
-            f"BB-{n}": {"order_id": f"BB-{n}", "customer_id": f"cus-{n}", "subscription_id": f"sub-{n}", "week": "2026-W51", "delivered_at": "2026-12-14T09:00:00Z", "items": ["Harissa chicken", "Squash risotto"]}
+            f"BB-{n}": {"order_id": f"BB-{n}", "customer_id": f"cus-{n}", "subscription_id": f"sub-{n}", "week": "2026-W51", "promised_delivery_at": LATE.get(n, "2026-12-14T12:00:00Z"), "delivered_at": "2026-12-14T09:00:00Z", "items": ["Harissa chicken", "Squash risotto"]}
             for n in range(1, 14)
         }
         self.paid = {o: 4800 for o in self.boxes} | {"BB-3": 9600, "BB-9": 6000, "BB-11": 5500, "BB-13": 9600}

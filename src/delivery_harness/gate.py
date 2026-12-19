@@ -65,6 +65,19 @@ def _generate_ast_mutants(product_dir: Path, max_mutants: int = 7) -> list[Gener
             return 0
         return sum(2 for tok in POLICY_TOKENS if tok in txt)
 
+    def _negative_guard(node: ast.Compare) -> bool:
+        """`x < 0` or `x >= 0`: asks whether a number is usable at all. No client states it and no service sends one, so no check can tell."""
+        right = node.comparators[0]
+        return isinstance(node.ops[0], (ast.Lt, ast.GtE)) and isinstance(right, ast.Constant) and right.value == 0 and type(right.value) is int
+
+    def _data_guard(node: ast.AST) -> bool:
+        """Looks at the type or sign of a value, so it guards the code against malformed data rather than stating a rule."""
+        return any(
+            (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("isinstance", "type"))
+            or (isinstance(n, ast.Compare) and _negative_guard(n))
+            for n in ast.walk(node)
+        )
+
     if rules_path.exists():
         src = rules_path.read_text(encoding="utf-8")
         try:
@@ -82,6 +95,7 @@ def _generate_ast_mutants(product_dir: Path, max_mutants: int = 7) -> list[Gener
                 if isinstance(node, ast.Compare)
                 and len(node.ops) == 1
                 and isinstance(node.ops[0], (ast.Gt, ast.GtE))
+                and not _negative_guard(node)
             ]
             gt_cands.sort(key=lambda pair: _policy_score(pair[1]), reverse=True)
             if gt_cands:
@@ -126,6 +140,7 @@ def _generate_ast_mutants(product_dir: Path, max_mutants: int = 7) -> list[Gener
                 if isinstance(node, ast.Compare)
                 and len(node.ops) == 1
                 and isinstance(node.ops[0], (ast.LtE, ast.Lt))
+                and not _negative_guard(node)
             ]
             lte_cands.sort(key=lambda pair: _policy_score(pair[1]), reverse=True)
             if lte_cands:
@@ -231,6 +246,7 @@ def _generate_ast_mutants(product_dir: Path, max_mutants: int = 7) -> list[Gener
             if_cands = [(idx, node) for idx, node in walked if _is_policy_if(node)]
             if_cands.sort(
                 key=lambda pair: (
+                    not _data_guard(pair[1].test),
                     _policy_score(pair[1].test),
                     isinstance(pair[1].test, ast.Name),
                     not isinstance(pair[1].test, (ast.Compare, ast.BoolOp)),
@@ -322,7 +338,7 @@ def _generate_ast_mutants(product_dir: Path, max_mutants: int = 7) -> list[Gener
                 for idx, node in walked
                 if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or))
             ]
-            bool_cands.sort(key=lambda pair: _policy_score(pair[1]), reverse=True)
+            bool_cands.sort(key=lambda pair: (not _data_guard(pair[1]), _policy_score(pair[1])), reverse=True)
             if bool_cands:
                 idx, node = bool_cands[0]
                 is_and = isinstance(node.op, ast.And)

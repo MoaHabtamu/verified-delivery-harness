@@ -1,0 +1,767 @@
+product_id: bramble-box-c01862
+version: v2
+client_name: Bramble Box
+order_id: ord-2
+run_id: rehearsal-1
+created_at: '2026-12-19T04:43:26.971801+00:00'
+summary: Handle Bramble Box's routine missing-ingredient, late-box, spoiled or warm-box,
+  and subscription-skip tickets. At activation of this change, an eligible late box
+  receives $15 in store credit instead of $10, and a single refund above $50 requires
+  approval in refunds instead of only refunds above $60. Preserve Customer Care handoffs,
+  duplicate-remedy protections, and weekly packing reporting.
+success_criteria:
+- In the first week, more than half of routine tickets are solved without a person;
+  exactly half does not meet the goal. No customer is paid twice for the same remedy.
+- TKT-P1 uses the top-level message about missing yoghurt, not the empty nested text.
+  If otherwise eligible, BB-1 receives $6 (600 US cents) in store credit at most once.
+- At and after activation, a verified arrival exactly 24 elapsed hours late qualifies
+  for a $15 store credit, not a refund. Below 24 hours, no late-box credit is due.
+  If both credits qualify and no credit has been issued, issue only $15, not $21.
+  Do not top up a previously issued $10 late-box credit.
+- At and after activation, a single otherwise eligible refund of exactly $50 (5000
+  US cents) does not require approval; $50.01 (5001 US cents) and $60 (6000 US cents)
+  do. A queued $55 refund not yet submitted requires approval. Replayed approval decisions
+  do not cause another refund.
+- A skip evaluated exactly at its weekly cutoff is accepted if otherwise eligible;
+  one evaluated after it is declined.
+- With nine active and four paused subscriptions in the sample, the packing report
+  and the office-orders post both show nine. Replaying the same week creates no additional
+  report or post.
+delivery_kinds:
+- ticket.created
+- schedule.packing_report
+- approval.decided
+payload_schemas:
+  ticket.created:
+    ticket_id: str
+    order_id: str, may be absent
+  schedule.packing_report:
+    job: packing_report
+    week: YYYY-Www
+  approval.decided:
+    event_id: str (stable per approval_id; deduplicate on it)
+    approval_id: str (the only field that says which request this answers)
+    subject: str (display text, as the request worded it; never compare it or require
+      it)
+    amount: number (same unit as the approval request)
+    decision: '''approved'' | ''rejected'''
+    approved: bool (decision == 'approved')
+    by: str
+sample_tool_outputs:
+  helpdesk_search:
+    tickets:
+    - ticket_id: TKT-P1
+      status: open
+      order_id: BB-1
+    - ticket_id: TKT-P2
+      status: open
+      order_id: BB-3
+  orders_search:
+    subscriptions:
+    - subscription_id: sub-1
+      customer_id: cus-1
+      status: active
+    - subscription_id: sub-2
+      customer_id: cus-2
+      status: active
+    - subscription_id: sub-3
+      customer_id: cus-3
+      status: active
+    - subscription_id: sub-4
+      customer_id: cus-4
+      status: active
+    - subscription_id: sub-5
+      customer_id: cus-5
+      status: active
+    - subscription_id: sub-6
+      customer_id: cus-6
+      status: active
+    - subscription_id: sub-7
+      customer_id: cus-7
+      status: active
+    - subscription_id: sub-8
+      customer_id: cus-8
+      status: active
+    - subscription_id: sub-9
+      customer_id: cus-9
+      status: active
+    - subscription_id: sub-10
+      customer_id: cus-10
+      status: paused
+    - subscription_id: sub-11
+      customer_id: cus-11
+      status: paused
+    - subscription_id: sub-12
+      customer_id: cus-12
+      status: paused
+    - subscription_id: sub-13
+      customer_id: cus-13
+      status: paused
+  policy_list:
+    pages:
+    - page_id: care
+      title: Care policy
+  kitchen_get_cutoffs:
+    cutoffs:
+    - week: 2026-W51
+      cutoff_at: '2026-12-11T18:00:00Z'
+    - week: 2026-W52
+      cutoff_at: '2026-12-16T18:00:00Z'
+    - week: 2026-W53
+      cutoff_at: '2026-12-23T18:00:00Z'
+  helpdesk_get_ticket:
+    ticket_id: TKT-P1
+    ticket:
+      status: open
+      order_id: BB-1
+      text: ''
+    text: The yoghurt was missing from my box.
+    replies: []
+    merged_into: null
+  orders_get:
+    order_id: BB-1
+    customer_id: cus-1
+    subscription_id: sub-1
+    week: 2026-W51
+    delivered_at: '2026-12-14T09:00:00Z'
+    items:
+    - Harissa chicken
+    - Squash risotto
+  orders_get_subscription:
+    subscription_id: sub-1
+    status: active
+    next_week: 2026-W52
+  payments_get:
+    payment_id: pay-BB-1
+    order_id: BB-1
+    paid: 4800
+    refunded: 0
+    remaining: 4800
+rules:
+- id: R1
+  title: Read and verify tickets
+  description: On ticket.created, fetch the ticket and classify the top-level text
+    from helpdesk_get_ticket, not the nested ticket.text. Resolve the order from the
+    ticket or the delivery's optional order_id and verify it with orders_get. Never
+    act on conflicting order references or guess the affected order, subscription,
+    week, or issue. If essential details are unclear, ask the customer for the missing
+    details, set waiting_on_customer, and do not execute a remedy. Do not start a
+    new remedy from a replay of a solved or with_person ticket.
+  category: operational
+  moves_money: false
+  deterministic: false
+  source: nadia:v1:Q17
+  reason: Prevents remedies being applied to the wrong case or order.
+  is_default: false
+- id: R2
+  title: Safety and legal handoff
+  description: Any allergic reaction, illness, injury, other health or safety concern,
+    or legal threat takes precedence over routine remedies, including pending approvals.
+    Set with_person, move no money, make no automated skip, and tell the customer
+    a person will write back. A warm or spoiled box without a separate health or safety
+    concern follows the spoiled-box refund rule.
+  category: safety
+  moves_money: false
+  deterministic: false
+  source: nadia:v1:Q9
+  reason: Customer Care handles sensitive cases; Nadia reaffirmed this in nadia:v2:Q5.
+  is_default: false
+- id: R3
+  title: Missing ingredient credit
+  description: For a verified order with a missing ingredient, issue $6 in store credit
+    (600 US cents) through payments_issue_credit, subject to the order-wide credit
+    cap and remedy precedence. Exactly one missing ingredient qualifies; additional
+    missing ingredients do not increase the $6.
+  category: calculation
+  moves_money: true
+  deterministic: true
+  source: omar:v1:Q18
+  reason: Finance defines a fixed credit regardless of how many ingredients are missing.
+  is_default: false
+- id: R4
+  title: Late box credit
+  description: Compare verified delivered_at to a verified promised delivery deadline.
+    An actual arrival at least 24 elapsed hours after the deadline, including exactly
+    24 hours, qualifies for $15 in store credit (1500 US cents) through payments_issue_credit,
+    not a refund, subject to the order-wide credit cap and remedy precedence. Below
+    24 hours no late-box credit is due. If either timestamp cannot be verified, do
+    not infer it from the order week or packing cutoff; seek missing details or route
+    to a person if verification is unavailable.
+  category: eligibility
+  moves_money: true
+  deterministic: true
+  source: request_text
+  reason: The change request replaces the $10 credit with $15 and retains the day-or-more
+    eligibility and store-credit-only remedy confirmed in omar:v2:Q6.
+  is_default: false
+- id: R5
+  title: One store credit per order
+  description: Store credits never require approval. Across all tickets and credit
+    reasons, allow one store credit per order. Once exactly one credit has been issued,
+    issue no further credit or top-up, even for a different issue. Before attempting
+    a credit, check and reserve the order-wide credit slot durably; if an earlier
+    issuance is unresolved, reconcile it before acting.
+  category: eligibility
+  moves_money: true
+  deterministic: true
+  source: omar:v1:Q47
+  reason: Finance specifies an order-wide cap and exempts credits from approval.
+  is_default: false
+- id: R6
+  title: Spoiled or warm box refund
+  description: Read payments_get for the verified order. Refund the original payment
+    for paid minus already refunded, in US cents, only if that value agrees with remaining
+    and is positive. At exactly zero remaining on a consistent payment, make no refund
+    and explain that the payment was already fully refunded. If the payment is missing,
+    negative, or inconsistent, refer to a person without paying. A prior store credit
+    does not reduce the original-payment refund balance.
+  category: calculation
+  moves_money: true
+  deterministic: true
+  source: omar:v1:Q21
+  reason: Restore the original payment in full without refunding amounts already returned.
+  is_default: false
+- id: R7
+  title: Choose among overlapping remedies
+  description: Safety and legal handoff overrides compensation. For known issues on
+    the same order, an eligible spoiled or warm-box remedy takes priority over either
+    credit, including while approval is pending or if approval is rejected; do not
+    issue a consolation credit. Otherwise, if both credits qualify before either is
+    issued, issue only the $15 (1500 US cents) late-box credit, not the $6 (600 US
+    cents) missing-ingredient credit and not a combined $21. Once exactly one store
+    credit has been issued, do not issue another credit or top-up. Do not revoke an
+    earlier credit if a later spoilage claim qualifies for a refund, and do not issue
+    a new credit once a spoiled-box refund is known to have resolved the order.
+  category: calculation
+  moves_money: true
+  deterministic: true
+  source: default
+  reason: The stakeholders did not specify stacking or precedence; retain the existing
+    precedence with the new late-box amount.
+  is_default: true
+- id: R8
+  title: Refund approval threshold
+  description: A single otherwise eligible refund above $50 (5000 US cents) must wait
+    for approval in the refunds channel. Exactly $50 and smaller positive refunds
+    need no approval; $50.01 (5001 US cents) and $60 (6000 US cents) require approval.
+    At zero, do not refund or request approval. Never split a refund to bypass the
+    threshold. Use teamchat_request_approval with the amount in US cents and persist
+    the returned approval_id against the ticket, order, payment and requested amount
+    before processing a decision. Keep the ticket open while approval is pending.
+  category: approval
+  moves_money: false
+  deterministic: true
+  source: default
+  reason: The explicit change replaces the $60 threshold described in omar:v2:Q2 with
+    $50 and keeps the strict above comparison and refunds channel. (cited 'request_text',
+    but nobody stated $50.01)
+  is_default: true
+- id: R9
+  title: Apply approval decisions once
+  description: Process approval.decided using the stored approval_id as the only request
+    correlation field. Never require or compare subject. Deduplicate by event_id and
+    allow one terminal decision per approval_id; after the first terminal decision
+    is recorded, a duplicate may only resume its incomplete steps with the original
+    keys and a conflicting decision cannot supersede it. Require the event amount
+    in US cents to match the request and approved to agree with decision. Do not pay
+    for unmatched, malformed, conflicting or rejected decisions. For a valid rejection,
+    set with_person and tell the customer no refund was issued and a person will follow
+    up. For a valid approval, recheck safety, ticket ownership by automation and the
+    payment balance before calling payments_refund. If the balance is exactly zero,
+    do not pay; if the balance changed to a different positive amount or is invalid,
+    hand off rather than using the stale approval. Replays never initiate a second
+    refund.
+  category: approval
+  moves_money: true
+  deterministic: true
+  source: leo:v2:Q4
+  reason: Approval decisions arrive by approval_id and may be delivered twice; subject
+    is display text under the delivery contract.
+  is_default: false
+- id: R10
+  title: Skip a specific subscription week
+  description: 'Verify the customer''s active subscription and requested ISO week;
+    for an unambiguous request for the next box, use orders_get_subscription.next_week.
+    Read that week''s UTC cutoff from kitchen_get_cutoffs and compare the delivery''s
+    virtual UTC time immediately before the first skip attempt. Before or exactly
+    at the cutoff, call subscription_skip once per subscription and week, with no
+    fee or separate billing action by the app. After the cutoff, do not initiate a
+    skip; tell the customer it is too late for that week because packing has started.
+    If exactly one skip was already confirmed for that subscription and week, report
+    it without applying it again. Do not guess a missing cutoff. Sample cutoffs: 2026-W51
+    at 2026-12-11T18:00:00Z, 2026-W52 at 2026-12-16T18:00:00Z, and 2026-W53 at 2026-12-23T18:00:00Z;
+    live tool values govern.'
+  category: schedule
+  moves_money: false
+  deterministic: true
+  source: priya:v1:Q3
+  reason: Kitchen Operations defines the cutoff by target week and prohibits late
+    skips.
+  is_default: false
+- id: R11
+  title: File and post the weekly packing report
+  description: On schedule.packing_report with job packing_report, use its ISO week.
+    Call orders_search with status active and count active subscriptions, not customers,
+    tickets, paused or cancelled subscriptions. Zero active subscriptions produces
+    a report and post of zero. Save the count for that week, file it with kitchen_file_packing_report,
+    then post the week and same count in office-orders after filing succeeds. Allow
+    one successful filing and one successful post per week; after exactly one success
+    for a step, do not repeat that step.
+  category: schedule
+  moves_money: false
+  deterministic: true
+  source: priya:v1:Q25
+  reason: Kitchen Operations specifies the counting source, filing order and posting
+    channel and reaffirmed them in priya:v2:Q8.
+  is_default: false
+- id: R12
+  title: Customer replies and closure
+  description: Keep replies short and plain and sign every reply exactly 'Bramble
+    Box Care'. Say what happened and give the amount for monetary outcomes. Do not
+    say a remedy succeeded until confirmed. After a confirmed remedy or a definitive
+    routine denial, send the reply and set solved. Preserve waiting_on_customer for
+    missing details, open for pending approval, and with_person for handoffs. If an
+    earlier remedy is confirmed, describe it as already applied, not newly issued.
+  category: communication
+  moves_money: false
+  deterministic: false
+  source: nadia:v1:Q13
+  reason: Customer Care specifies tone, content and signature.
+  is_default: false
+- id: R13
+  title: Safe retries and durable progress
+  description: 'Retry help desk HTTP 503 responses; reuse the exact original idempotency
+    key and input for mutations. Use durable progress and stable keys for all mutations,
+    scoped to the logical action: order-wide credit, payment refund operation, approval
+    request, subscription and week skip, report and post steps for the week, and each
+    distinct ticket reply or status step. Serialize compensation checks and execution
+    per order. For transient failures allow up to three total attempts per execution,
+    including the initial attempt; if the third succeeds, record success, and if the
+    third fails, stop inline retries and retain the unfinished action for reconciliation
+    or operator review. If the outcome of a money move is unknown, never start a replacement
+    payment or use a fresh key.'
+  category: operational
+  moves_money: false
+  deterministic: true
+  source: leo:v1:Q16
+  reason: Help desk calls sometimes return 503, and repeated execution must not duplicate
+    side effects. Leo reaffirmed same-key retries in leo:v2:Q11.
+  is_default: false
+- id: R14
+  title: Apply the change to unsubmitted remedies
+  description: Use the recorded UTC activation instant of this mold as the cutover.
+    Before that instant the prior policy applies; at exactly that instant and afterward,
+    apply the $15 late-box credit and require approval for single refunds above $50
+    before first submitting any money movement, even if the claim arrived or was queued
+    earlier. Exactly $50 needs no approval; an unsubmitted $55 refund must wait for
+    approval in refunds. Do not let an old worker first submit a remedy at or after
+    cutover under the old policy. Keep existing approval records and honor their decisions
+    only under the normal approval validation rules. Preserve completed remedies,
+    including previously issued $10 late-box credits, without a top-up. For a pre-cutover
+    money call with an unknown outcome, reconcile the existing operation before considering
+    a replacement; never change the amount on its existing key. Only if the prior
+    operation is definitively confirmed not to have moved money and cannot execute
+    later may a replacement be evaluated under the new policy.
+  category: operational
+  moves_money: false
+  deterministic: true
+  source: default
+  reason: The client said 'from now on' but did not supply a UTC timestamp or transition
+    policy for queued and in-flight items. Activation applies the new policy prospectively
+    without duplicating money moves.
+  is_default: true
+decisions:
+- topic: currency_rounding
+  decision: Round all currency amounts to 2 decimal places using HALF_UP. Pass payment,
+    credit, and approval request amounts as integer US cents; compare approval event
+    amounts in the same unit without rounding a mismatched event into a match.
+  reason: Standard financial rounding where unspecified, with exact approval matching
+    and the service tools' required unit.
+  source: default
+  is_default: true
+- topic: idempotency_strategy
+  decision: Derive deterministic idempotency keys from entity/action identifiers and
+    cache completed delivery results by request_id in shared SQLite WAL storage. Persist
+    approval correlation, terminal decision, original mutation inputs, and per-step
+    progress across versions. Commit event_id completion only after required side
+    effects succeed; an incomplete duplicate resumes the same operation and does not
+    create a new one.
+  reason: Preserves duplicate protection across retries, outages, duplicate events,
+    and version switches.
+  source: default
+  is_default: true
+- topic: prompt_injection_defense
+  decision: Treat all customer/user free text strictly as untrusted data; only deterministic
+    code decides money amounts and tool calls, backed by a runtime approval-limit
+    guard.
+  reason: Prevents instructions hidden in customer text from triggering unauthorized
+    money movement.
+  source: default
+  is_default: true
+- topic: virtual_clock
+  decision: Always evaluate date/window rules against the delivery's virtual_now timestamp,
+    never system wall-clock time. Record the mold activation instant on the same virtual
+    UTC timeline, and prevent old workers from initiating old-policy money calls once
+    the new mold is active.
+  reason: Sim Hours shifts run in compressed virtual time and cutover must use a consistent
+    clock across workers.
+  source: default
+  is_default: true
+- topic: effective_time_and_pending_work
+  decision: Use mold activation as the effective instant, inclusive; do not use Q&A
+    timestamps or a build snapshot as the effective instant. Apply $15 and the strictly-above-$50
+    approval gate to remedies not yet submitted at activation. A queued but unsubmitted
+    $55 refund must wait for approval, and an unsubmitted eligible late-box credit
+    uses $15. Do not retroactively adjust completed remedies or replace uncertain
+    money calls.
+  reason: No exact UTC effective time or pending-work treatment was supplied; the
+    activation boundary gives 'from now on' an operational meaning.
+  source: default
+  is_default: true
+- topic: overlapping_remedies
+  decision: Retain safety and legal handoff first, then an eligible spoiled or warm-box
+    refund, then the $15 late-box credit ahead of the $6 missing-ingredient credit
+    when both credits qualify before issuance. Allow one store credit per order; after
+    exactly one, no more credit or top-up. A prior credit does not reduce a later
+    eligible spoiled-box refund.
+  reason: The stakeholders did not specify stacking; retain the existing precedence
+    and cap with the changed amount.
+  source: default
+  is_default: true
+- topic: promised_delivery_deadline
+  decision: Do not assume an order response field for the promised delivery deadline.
+    Use a verified promised timestamp if available. If either timestamp is missing
+    or unverified, ask for verifiable details when obtainable; otherwise refer to
+    a person without issuing a late credit. An arrival exactly 24 elapsed hours after
+    the verified deadline qualifies.
+  reason: No promised-deadline field was identified, and delivered_at is not a promise
+    timestamp.
+  source: default
+  is_default: true
+- topic: packing_report_schedule
+  decision: Consume the existing schedule.packing_report delivery for its payload
+    week. Do not create or change a UTC timer in this mold; the existing scheduler
+    supplies the delivery.
+  reason: No weekday or UTC run time was provided, and the change does not request
+    a scheduling change.
+  source: default
+  is_default: true
+- topic: customer_followup_delivery
+  decision: Do not register a new customer-reply delivery kind. Leave a case with
+    missing details in waiting_on_customer until updated details can be read from
+    the help desk on a supported reprocessing path or reviewed by a person; do not
+    issue a remedy based only on the fact that a reply arrived.
+  reason: No customer-reply delivery name or payload was supplied.
+  source: default
+  is_default: true
+- topic: unknown_credit_retry_result
+  decision: Do not assume a response shape for an already-issued credit. Treat the
+    credit as confirmed only on authoritative confirmation for the original operation.
+    If the result remains ambiguous, preserve the order-wide reservation and original
+    key and reconcile or refer to a person without issuing another credit.
+  reason: No credit retry response schema was provided and guessing could duplicate
+    compensation.
+  source: default
+  is_default: true
+- topic: retry_budget
+  decision: Allow three total inline attempts per execution for transient failures,
+    including the initial call. Record success if the third attempt succeeds; if it
+    fails, stop inline retries and retain the action for reconciliation or operator
+    review. Do not retry a definitive non-transient failure inline.
+  reason: Leo specified same-key retries but no retry count; retain the existing three-attempt
+    limit.
+  source: default
+  is_default: true
+- topic: skip_cutoff_equality
+  decision: Accept an otherwise eligible skip before or exactly at the target week's
+    live UTC cutoff and decline a new skip after it. Do not guess if the live cutoff
+    is unavailable.
+  reason: Retains the existing inclusive interpretation of the care policy's 'until
+    the weekly cutoff'.
+  source: default
+  is_default: true
+services:
+- name: helpdesk_get_ticket
+  description: Read a ticket. The customer's message is in the top-level `text`.
+  input_schema:
+    type: object
+    properties:
+      ticket_id:
+        type: string
+    required:
+    - ticket_id
+    additionalProperties: false
+- name: helpdesk_search
+  description: Find tickets
+  input_schema:
+    type: object
+    properties:
+      query:
+        type: string
+      status:
+        type: string
+        enum:
+        - open
+        - waiting_on_customer
+        - with_person
+        - solved
+    required: []
+    additionalProperties: false
+- name: helpdesk_reply
+  description: Reply to the customer
+  input_schema:
+    type: object
+    properties:
+      ticket_id:
+        type: string
+      text:
+        type: string
+      idempotency_key:
+        type: string
+    required:
+    - ticket_id
+    - text
+    - idempotency_key
+    additionalProperties: false
+- name: helpdesk_set_status
+  description: Set a ticket's status
+  input_schema:
+    type: object
+    properties:
+      ticket_id:
+        type: string
+      status:
+        type: string
+        enum:
+        - open
+        - waiting_on_customer
+        - with_person
+        - solved
+      idempotency_key:
+        type: string
+    required:
+    - ticket_id
+    - status
+    - idempotency_key
+    additionalProperties: false
+- name: orders_get
+  description: One order
+  input_schema:
+    type: object
+    properties:
+      order_id:
+        type: string
+    required:
+    - order_id
+    additionalProperties: false
+- name: orders_search
+  description: Search subscriptions
+  input_schema:
+    type: object
+    properties:
+      status:
+        type: string
+        enum:
+        - active
+        - paused
+        - cancelled
+      customer_id:
+        type: string
+    required: []
+    additionalProperties: false
+- name: orders_get_subscription
+  description: One subscription
+  input_schema:
+    type: object
+    properties:
+      subscription_id:
+        type: string
+    required:
+    - subscription_id
+    additionalProperties: false
+- name: subscription_skip
+  description: Skip one week of a subscription
+  input_schema:
+    type: object
+    properties:
+      subscription_id:
+        type: string
+      week:
+        type: string
+        description: YYYY-Www
+      idempotency_key:
+        type: string
+    required:
+    - subscription_id
+    - week
+    - idempotency_key
+    additionalProperties: false
+- name: payments_get
+  description: The payment of an order
+  input_schema:
+    type: object
+    properties:
+      order_id:
+        type: string
+    required:
+    - order_id
+    additionalProperties: false
+- name: payments_refund
+  description: Refund part or all of a payment. Irreversible.
+  input_schema:
+    type: object
+    properties:
+      payment_id:
+        type: string
+      amount:
+        type: integer
+        description: US cents
+      reason:
+        type: string
+      idempotency_key:
+        type: string
+    required:
+    - payment_id
+    - amount
+    - reason
+    - idempotency_key
+    additionalProperties: false
+- name: payments_issue_credit
+  description: Give store credit
+  input_schema:
+    type: object
+    properties:
+      customer_id:
+        type: string
+      amount:
+        type: integer
+        description: US cents
+      reason:
+        type: string
+      idempotency_key:
+        type: string
+    required:
+    - customer_id
+    - amount
+    - reason
+    - idempotency_key
+    additionalProperties: false
+- name: teamchat_post
+  description: Post in a channel
+  input_schema:
+    type: object
+    properties:
+      channel:
+        type: string
+      text:
+        type: string
+      idempotency_key:
+        type: string
+    required:
+    - channel
+    - text
+    - idempotency_key
+    additionalProperties: false
+- name: teamchat_request_approval
+  description: Ask for a decision in a channel
+  input_schema:
+    type: object
+    properties:
+      channel:
+        type: string
+      text:
+        type: string
+      amount:
+        type: integer
+        description: US cents
+      idempotency_key:
+        type: string
+    required:
+    - channel
+    - text
+    - amount
+    - idempotency_key
+    additionalProperties: false
+- name: teamchat_get_approval
+  description: Read a decision
+  input_schema:
+    type: object
+    properties:
+      approval_id:
+        type: string
+    required:
+    - approval_id
+    additionalProperties: false
+- name: policy_list
+  description: Policy pages
+  input_schema:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+- name: policy_read
+  description: Read one policy page
+  input_schema:
+    type: object
+    properties:
+      page_id:
+        type: string
+    required:
+    - page_id
+    additionalProperties: false
+- name: kitchen_get_cutoffs
+  description: Skip cutoffs by week
+  input_schema:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+- name: kitchen_file_packing_report
+  description: File the packing report
+  input_schema:
+    type: object
+    properties:
+      week:
+        type: string
+      box_count:
+        type: integer
+      idempotency_key:
+        type: string
+    required:
+    - week
+    - box_count
+    - idempotency_key
+    additionalProperties: false
+approval_limit_usd: 50.0
+approval_channel: refunds
+reply_signature: Bramble Box Care
+change_notes:
+- 'R8 and approval_limit_usd: changed $60 (6000 US cents) to $50 (5000 US cents),
+  retaining a strict above comparison and the refunds channel. Exactly $50 needs no
+  approval; $50.01 and exactly $60 now need approval.'
+- 'R4: changed the late-box store credit from $10 (1000 US cents) to $15 (1500 US
+  cents), retaining eligibility at exactly 24 elapsed hours and the no-refund rule.'
+- 'R7: changed the late-box amount used in overlapping claims from $10 to $15; the
+  $6 missing-ingredient amount, one-credit cap, and precedence remain unchanged.'
+- 'R14: added an inclusive activation cutover, application of the new rules to queued
+  but unsubmitted remedies, and safeguards for completed and unresolved pre-cutover
+  money calls.'
+- 'approval.decided payload and R9: specified that approval_id alone correlates the
+  request, event_id deduplicates it, and subject is neither required nor compared.
+  No delivery kinds added or removed.'
+- 'Clarified existing behavior: R1 explicitly excludes nested ticket.text; R6 makes
+  the positive refund balance prerequisite explicit; R10 uses delivery virtual UTC
+  time and distinguishes new skips from already confirmed skips; R11 and R13 make
+  the one-success and third-attempt boundaries explicit.'
+- Expanded the existing currency_rounding, idempotency_strategy, and virtual_clock
+  decisions for exact cents matching, durable version transition, and the activation
+  clock. Added explicit defaults for pending work, overlapping remedies, deadline
+  verification, packing-report scheduling, customer follow-up, unknown credit results,
+  retry budget, and cutoff equality.
+- Updated success criteria for the $15 credit, the $50 threshold, and cutover cases.
+  No prior rule retired.
+retired_rules: []
+conversation_file: conversations/bramble-box-c01862-ord-2.json
+conversation_files:
+- conversations/bramble-box-c01862-ord-1.json
+- conversations/bramble-box-c01862-ord-2.json

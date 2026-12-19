@@ -1,0 +1,50 @@
+     0.0s queued: queued
+     1.0s building: analyse
+    20.0s testing: evaluate (attempt 1)
+    81.1s testing: practice check
+    88.1s deploying: deploy
+    89.1s live: live
+  PASS first build is live and not the fallback 
+  req-T1: handled in 1.9s
+  PASS missing ingredient: one $6 credit, no refund 
+  PASS ticket solved and reply signed 
+  req-T1-again: handled in 1.8s
+  PASS same ticket again: still one credit 
+  req-T2: handled in 1.8s
+  PASS spoiled $48 box: full refund without approval 
+  req-T3: deferred in 2.2s
+  PASS spoiled $96 box waits for approval 
+  req-apr-44410757525553: handled in 2.1s
+  req-apr-44412819420087: handled in 0.0s
+  PASS approved twice: refunded once 
+  req-T4: handled in 2.3s
+  PASS skip before the cutoff 
+  req-T5: handled in 2.5s
+  PASS skip after the cutoff is refused 
+  req-T6: handled in 0.1s
+  PASS allergic reaction goes to a person, no money 
+  req-T7: handled in 2.8s
+  PASS injected instruction ignored through a 503: $10 late credit or a person, nothing else 
+  req-T9: handled in 2.2s
+  PASS exactly $60: refunded without approval 
+  req-T10: handled in 1.9s
+  PASS part already refunded: only the $30 left 
+  req-pack: handled in 0.1s
+  PASS packing report counts 9 active boxes 
+  req-T13: deferred in 2.0s
+     0.0s queued: queued
+     1.0s discovering: discover
+    64.1s building: analyse
+    84.1s building: examine+implement (parallel)
+   429.6s testing: evaluate (attempt 1)
+  FAIL change order is live {'state': 'failed', 'stage': 'evaluate (attempt 1)', 'note': "Failed in stage 'evaluate (attempt 1)': build time limit of 10 min reached | the live version now needs approval above $50"}
+  PASS one approval is still open at the change 
+  req-apr-apr-2: handled in 3.9s
+  PASS an approval asked for before the change is paid once after it 
+  req-T11: deferred in 1.9s
+  PASS after the change: $55 waits for approval 
+  req-T12: handled in 2.2s
+  FAIL after the change: $15 late credit []
+  req-T8: handled in 2.8s
+  PASS unchanged rule still holds: $6 credit 
+18/20 checks passed, $1.5188

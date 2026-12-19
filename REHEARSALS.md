@@ -17,8 +17,26 @@ answer shapes follow the published contract guide. Records are in `rehearsals/`,
 | 10 | 18:23 | as 9 | Stopped by hand after two attempts, 16 and then 18 of 19 checks; the last failure was a wrong check | $0.01 |
 | 11 | 18:42 | GLM 5.3 free / the same | Stopped by hand after one attempt, 5 of 25 checks, to fix the runtime | $0.00 |
 | 12 | 18:52 | as 11, GLM 5.3 flash as the spare | Safe fallback released after 710 s. One attempt, 5 of 24 checks; the free model was then rate limited through all three repairs, and the $0.01 budget did not cover the spare for long | $0.00 |
+| 13 | 03:38 on 19 Dec | GPT Sol / Claude Opus, in the container | Safe fallback released after 1799 s. Four attempts; the second to fourth passed all 45 checks, but these caught 3 of the 7 planted bugs where 4 were needed | $3.49 |
 
 In rehearsals 1 to 4 a stage that was cut off left no row, so the real spend was higher than the rows add up to. Since then it leaves one.
+
+### Replays of rehearsal 13
+
+To save credit, the second build of rehearsal 13 was run again from its saved mold, code and checks. In replays 1 to 3 the gate, release and shift were real, and in 2 and 3
+the models wrote the change order afresh. Replays 4 and 5 also took the change's mold, code and checks from replays 3 and 2, so they show that the change those
+models wrote can be released and works, not how long models take to write one. No full rehearsal has run since the fixes below. Records are in `rehearsals/13/replays/`.
+
+| Replay | Change order | Shift checks | Spend |
+| :--- | :--- | :--- | ---: |
+| 1 | Not run | 14 of 15: an approved refund was never paid | $0.02 |
+| 2 | Passed 49 of 49 checks about 6 s after the 10 minute limit, and was thrown away | 18 of 20 | $1.52 |
+| 3 | Passed 49 of 49 checks after 374 s, but these caught 2 of 6 bugs planted in the rules; mending them ran past the limit | 18 of 20 | $1.54 |
+| 4 | That of replay 3, live after 62 s of checks | 20 of 20 | under $0.01 |
+| 5 | That of replay 2, live after 62 s of checks | 20 of 20 | under $0.01 |
+
+Before replays 4 and 5 the mock client's orders were given a promised delivery time, and one of its people an answer about it. Without it the app could not tell whether a box was late and
+handed those tickets to a person, so the same two changes got 19 of 20.
 
 ## What they showed
 
@@ -43,6 +61,10 @@ In rehearsals 1 to 4 a stage that was cut off left no row, so the real spend was
 | 12: one line called a method the runtime's extractor does not have, so every ticket failed. 5 of 24 checks passed; with that line corrected by hand, 22 of 24 did (`fixed-call.patch`, `checks-with-fixed-call.txt`). The gate had reported the error to the builder | Builder instructions |
 | 12: the app put `approved_override` among the tool's arguments, so the runtime refused a refund the client had approved. With this fixed in the runtime as well, 23 of 24 checks passed (`checks-with-fixed-runtime.txt`). The last failure: the app did not understand "next week" | `runtime_lib.call_tool` takes the flag from either place; the approval must still be on record |
 | 11: the mold did not say whether a skip exactly at the cutoff is in time, and the app and the check disagreed | Discovery settles every limit's boundary in the rule |
+| 13: three builds that passed every check were refused, because the bug planted in the runtime always survives and counted against them | Only bugs planted in the client's rules count; checks that miss too many are mended without another build |
+| 13, replay 1: the app refused an approval whose `subject` was not the one it had sent. The mock sent a fixed word there, which the real service does not | Approvals are matched by `approval_id`, stated to both models; the mock echoes the request |
+| 13, replay 2: a change was thrown away seconds after it passed, and both models had written whole files again to change a few lines (a repair of 107 s and $0.46 changed two) | A gate run started in time may finish; changes and repairs are answered with edits |
+| 13, replay 3: two of the six rule bugs were planted in `number < 0`, which no client rule states and no check can see | `gate._generate_ast_mutants` leaves such lines out |
 
 ## Changes of model
 

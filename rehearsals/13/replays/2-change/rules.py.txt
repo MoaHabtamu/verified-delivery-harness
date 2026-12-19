@@ -1,0 +1,296 @@
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP, localcontext
+from typing import Literal
+
+POLICY_CONFIG = {
+    "missing_credit_cents": 600, "late_credit_cents": 1500, "legacy_late_credit_cents": 1000,
+    "late_after": timedelta(hours=24), "credits_per_order": 1,
+    "approval_limit_cents": 5000, "legacy_approval_limit_cents": 6000, "approval_channel": "refunds",
+    "skip_fee_cents": 0, "report_job": "packing_report", "report_channel": "office-orders",
+    "signature": "Bramble Box Care", "max_attempts": 3, "first_week": timedelta(days=7),
+    "safety_signals": ("allergy", "illness", "injury", "health", "safety", "legal"),
+}
+
+
+@dataclass(frozen=True)
+class Decision:
+    action: str
+    status: Literal["open", "waiting_on_customer", "with_person", "solved"] | None = None
+    reply: str | None = None
+    cents: int | None = None
+    reason: str | None = None
+    approved_override: bool = False
+
+
+def dollars(cents):
+    amount = Decimal(cents)
+    with localcontext() as ctx:
+        ctx.prec = max(ctx.prec, len(amount.as_tuple().digits) + 2)
+        return (amount / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+def exact_cents(value):
+    if type(value) not in (int, float, Decimal):
+        return None
+    number = Decimal(str(value)) if type(value) is float else Decimal(value)
+    return int(number) if number.is_finite() and number >= 0 and number == number.to_integral_value() else None
+
+def identifier(value):
+    return isinstance(value, str) and bool(value.strip())
+
+def utc(value):
+    try:
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if isinstance(value, datetime) and value.utcoffset() is not None:
+            return value.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+def valid_week(week):
+    if not isinstance(week, str) or not re.fullmatch(r"[0-9]{4}-W[0-9]{2}", week):
+        return False
+    try:
+        date.fromisocalendar(int(week[:4]), int(week[-2:]), 1)
+        return True
+    except ValueError:
+        return False
+
+def policy_value(key, virtual_now=None, activation_at=None):
+    # Without a transition configured this deployment uses v2.
+    if activation_at is not None:
+        now, activation = utc(virtual_now), utc(activation_at)
+        if now is None or activation is None:
+            raise ValueError("Activation requires timezone-aware timestamps")
+        if now < activation:
+            key = f"legacy_{key}"
+    return POLICY_CONFIG[key]
+
+def reply(status, text, *, action="reply", cents=None, reason=None):
+    return Decision(action, status, f"{text}\n\n{POLICY_CONFIG['signature']}", cents, reason)
+
+def handoff(text="We couldn’t verify the details needed to help."):
+    return reply("with_person", f"{text} Someone from Customer Care will write back.")
+
+def needs_handoff(signals):
+    return any((signals or {}).get(key) is True for key in POLICY_CONFIG["safety_signals"])
+
+def automation_owns(status):
+    return status in ("open", "waiting_on_customer")
+
+def resolve_order(ticket_order, delivery_order):
+    refs = [ref for ref in (ticket_order, delivery_order) if ref is not None]
+    if not refs or not all(map(identifier, refs)) or len(set(refs)) != 1:
+        return reply("waiting_on_customer", "Which order is this about? Please send its order number.")
+    return refs[0]
+
+def payment_balance(order_id, payment):
+    if (not identifier(order_id) or not isinstance(payment, Mapping)
+            or payment.get("order_id") != order_id or not identifier(payment.get("payment_id"))):
+        return None
+    paid, refunded, remaining = (exact_cents(payment.get(k)) for k in ("paid", "refunded", "remaining"))
+    return remaining if None not in (paid, refunded, remaining) and paid - refunded == remaining else None
+
+def requires_approval(cents, virtual_now=None, activation_at=None):
+    return cents > policy_value("approval_limit_cents", virtual_now, activation_at)
+
+def approval_matches(record, *, ticket_id, order_id, payment_id, operation_id, cents):
+    if not isinstance(record, Mapping):
+        return False
+    terminal = record.get("terminal")
+    ids = dict(ticket_id=ticket_id, order_id=order_id, payment_id=payment_id, operation_id=operation_id)
+    return (identifier(record.get("approval_id")) and all(map(identifier, ids.values()))
+            and all(record.get(k) == v for k, v in ids.items())
+            and exact_cents(record.get("amount")) == cents
+            and isinstance(terminal, (tuple, list)) and len(terminal) == 2
+            and identifier(terminal[0]) and terminal[1] == "approved")
+
+def refund_decision(order_id, payment, *, status, signals, ticket_id=None, operation_id=None,
+                    approval=None, virtual_now=None, activation_at=None):
+    """Authorize first submission using fresh records under order serialization."""
+    if needs_handoff(signals):
+        return handoff("We’re sorry to hear about your concern.")
+    if not automation_owns(status):
+        return Decision("noop")
+    balance = payment_balance(order_id, payment)
+    if balance is None:
+        return handoff("We couldn’t verify the original payment.")
+    if balance == 0:
+        return reply("solved", "Your original payment has already been fully refunded.")
+    if approval is not None and not approval_matches(
+            approval, ticket_id=ticket_id, order_id=order_id, payment_id=payment["payment_id"],
+            operation_id=operation_id, cents=balance):
+        return handoff("We couldn’t use the approval for this refund. No refund was issued.")
+    over_limit = requires_approval(balance, virtual_now, activation_at)
+    if over_limit and approval is None:
+        return reply("open", f"Your ${dollars(balance):.2f} refund needs approval before we can issue it.",
+                     action="request_approval", cents=balance, reason="spoiled")
+    return Decision("refund", cents=balance, reason="spoiled", approved_override=over_limit)
+
+def confirmed_remedy(kind, cents=None, *, prior=False):
+    amount = exact_cents(cents)
+    if kind == "skip":
+        text = "Your box for that week was already skipped." if prior else "We skipped your box for that week."
+    elif kind in ("credit", "refund") and amount:
+        label = f"${dollars(amount):.2f} " + ("store credit" if kind == "credit" else "refund")
+        text = f"Your {label} was already applied." if prior else f"We issued a {label}."
+    else:
+        return handoff()
+    return reply("solved", text)
+
+def compensation(*, signals, status, order_id, order, missing=False, late=False, spoiled=False,
+                 payment=None, promised_at=None, credit_cents=None, unresolved=False, spoilage_state=None,
+                 refund_cents=None, ambiguous=False, evidence_obtainable=False, **refund_context):
+    """Use verified timestamps and order-wide history; reserve the credit slot before submitting."""
+    if needs_handoff(signals):
+        return handoff("We’re sorry to hear about your concern.")
+    if unresolved:
+        return Decision("reconcile")
+    if not automation_owns(status):
+        return Decision("noop")
+    if ambiguous:
+        return reply("waiting_on_customer", "Please tell us what went wrong with your box.")
+    if not identifier(order_id) or not isinstance(order, Mapping) or order.get("order_id") != order_id:
+        return handoff()
+    if spoilage_state == "resolved":
+        return (confirmed_remedy("refund", refund_cents, prior=True) if refund_cents is not None else
+                reply("solved", "Your original payment has already been fully refunded."))
+    if spoilage_state == "pending":
+        return Decision("await_approval", "open")
+    if spoilage_state == "rejected":
+        return handoff("No refund was issued.")
+    if spoiled:
+        return refund_decision(order_id, payment, status=status, signals=signals, **refund_context)
+    if credit_cents is not None and (missing or late):
+        return confirmed_remedy("credit", credit_cents, prior=True)
+    reason = "missing" if missing else None
+    if late:
+        arrived, deadline = utc(order.get("delivered_at")), utc(promised_at)
+        if arrived is None or deadline is None:
+            if evidence_obtainable:
+                return reply("waiting_on_customer", "Please send any details showing the promised and actual delivery times.")
+            return handoff("We couldn’t verify the delivery times.")
+        if arrived - deadline >= POLICY_CONFIG["late_after"]:
+            reason = "late"
+    if reason and identifier(order.get("customer_id")):
+        cents = (policy_value("late_credit_cents", refund_context.get("virtual_now"),
+                              refund_context.get("activation_at")) if reason == "late" else
+                 POLICY_CONFIG["missing_credit_cents"])
+        return Decision("credit", cents=cents, reason=reason)
+    if reason:
+        return handoff()
+    if late:
+        return reply("solved", "The delivery was less than 24 hours late, so no store credit is due.")
+    return reply("waiting_on_customer", "Please tell us what went wrong with your box.")
+
+def approval_record(result, *, ticket_id, order_id, payment_id, operation_id, cents, subject=None):
+    approval_id = result.get("approval_id") if isinstance(result, Mapping) else None
+    amount = exact_cents(cents)
+    if not amount or not all(map(identifier, (approval_id, ticket_id, order_id, payment_id, operation_id))):
+        raise ValueError("Invalid refund approval record")
+    return dict(approval_id=approval_id, ticket_id=ticket_id, order_id=order_id,
+                payment_id=payment_id, operation_id=operation_id, amount=amount, subject=subject)
+
+def approval_decision(event, record):
+    """Persist only an accepted terminal choice atomically; acceptance is not event completion."""
+    if not isinstance(event, Mapping):
+        return Decision("reject_event")
+    choice, cents = event.get("decision"), exact_cents(event.get("amount"))
+    if (choice not in ("approved", "rejected") or event.get("approved") is not (choice == "approved")
+            or not cents or not all(identifier(event.get(k)) for k in ("event_id", "approval_id"))):
+        return Decision("reject_event")
+    if record is None:
+        return Decision("defer")
+    terminal = (event["event_id"], choice)
+    if (not isinstance(record, Mapping) or event["approval_id"] != record.get("approval_id")
+            or cents != exact_cents(record.get("amount"))
+            or record.get("terminal") not in (None, terminal, list(terminal))):
+        return Decision("reject_event")
+    return Decision("accept_approval", cents=cents, reason=choice)
+
+def continue_approval(record, *, ticket_id, order_id, operation_id, payment, signals, status,
+                      virtual_now=None, activation_at=None):
+    if needs_handoff(signals):
+        return handoff("We’re sorry to hear about your concern.")
+    if not automation_owns(status):
+        return Decision("noop")
+    terminal = record.get("terminal")
+    if (ticket_id, order_id, operation_id) != tuple(record.get(k) for k in ("ticket_id", "order_id", "operation_id")):
+        return handoff()
+    if terminal and terminal[1] == "rejected":
+        return handoff("No refund was issued.")
+    if record.get("refund_started"):
+        return Decision("reconcile")
+    if not isinstance(payment, Mapping) or payment.get("payment_id") != record.get("payment_id"):
+        return handoff("We couldn’t verify the original payment.")
+    return refund_decision(order_id, payment, status=status, signals=signals, ticket_id=ticket_id,
+                           operation_id=operation_id, approval=record, virtual_now=virtual_now, activation_at=activation_at)
+
+def skip_week(requested, next_box, subscription):
+    week = subscription.get("next_week") if requested is None and next_box is True and isinstance(subscription, Mapping) else requested
+    return week if valid_week(week) and not (requested is not None and next_box is True) else None
+
+def skip_decision(*, signals, status, subscription, subscription_id, week, cutoff,
+                  virtual_now, confirmed=False, started=False):
+    """Caller verifies customer ownership and supplies the live cutoff for the target week."""
+    if needs_handoff(signals):
+        return handoff("We’re sorry to hear about your concern.")
+    if started and not confirmed:
+        return Decision("reconcile")
+    if not automation_owns(status):
+        return Decision("noop")
+    if not valid_week(week):
+        return reply("waiting_on_customer", "Which delivery week would you like to skip?")
+    if not identifier(subscription_id) or not isinstance(subscription, Mapping) or subscription.get("subscription_id") != subscription_id:
+        return handoff()
+    if confirmed:
+        return confirmed_remedy("skip", prior=True)
+    if subscription.get("status") in ("paused", "cancelled"):
+        return reply("solved", "Your subscription isn’t active, so we didn’t apply a skip.")
+    now, deadline = utc(virtual_now), utc(cutoff)
+    if subscription.get("status") != "active" or now is None or deadline is None:
+        return handoff("We couldn’t verify that this delivery can be skipped.")
+    if now > deadline:
+        return reply("solved", "It’s too late to skip that week because packing has started.")
+    return Decision("skip", cents=POLICY_CONFIG["skip_fee_cents"])
+
+def packing_step(job, week, *, saved_count=None, filed=False, posted=False):
+    if job != POLICY_CONFIG["report_job"]:
+        return Decision("handoff_job")
+    if not valid_week(week):
+        return Decision("reject_event")
+    if saved_count is None:
+        return Decision("count_active" if not (filed or posted) else "handoff_job")
+    if type(saved_count) is not int or saved_count < 0 or (posted and not filed):
+        return Decision("handoff_job")
+    return Decision("noop" if posted else "post_report" if filed else "file_report")
+
+def active_subscription_count(rows):
+    ids = {row.get("subscription_id") for row in rows if row.get("status") == "active"}
+    if not all(map(identifier, ids)):
+        raise ValueError("Active subscription has no ID")
+    return len(ids)
+
+def can_retry(attempts, *, transient, obsolete_money_call=False):
+    """Retry only with original inputs/key; reconcile obsolete or uncertain money before replacement."""
+    return transient is True and not obsolete_money_call and 0 <= attempts < POLICY_CONFIG["max_attempts"]
+
+def obsolete_money_call(kind, cents, *, reason=None, approved_at_submission=False,
+                        virtual_now=None, activation_at=None):
+    if kind == "credit" and reason == "late":
+        return cents != policy_value("late_credit_cents", virtual_now, activation_at)
+    return kind == "refund" and requires_approval(cents, virtual_now, activation_at) and approved_at_submission is not True
+
+def credit_outcome(*, explicitly_applied):
+    return Decision("confirmed" if explicitly_applied is True else "reconcile")
+
+def in_first_week(opened_at, launch_at):
+    opened, launch = utc(opened_at), utc(launch_at)
+    return opened is not None and launch is not None and timedelta(0) <= opened - launch < POLICY_CONFIG["first_week"]
+
+def meets_first_week_goal(routine_ticket_ids, auto_solved_ticket_ids):
+    routine = set(routine_ticket_ids)
+    return 2 * len(routine.intersection(auto_solved_ticket_ids)) > len(routine)

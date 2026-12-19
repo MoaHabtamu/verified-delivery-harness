@@ -117,10 +117,10 @@ export HARNESS_EXAMINER_MODEL="anthropic/claude-opus-5.5"
 ```
 
 The live app gives each model call 6 s, then reads the ticket with its own patterns. Before a run that counts, time about ten extraction calls
-with the model in `HARNESS_EXTRACTOR_MODEL`; this one has not been timed. If several come near 6 s, choose a faster model.
+with the model in `HARNESS_EXTRACTOR_MODEL`; this one took 1.4 to 3.6 s on 19 December. If several come near 6 s, choose a faster model.
 
 This cheaper set is for trying the harness out, not for a run that counts: rehearsals 9 and 10 in `REHEARSALS.md` used it and were stopped
-without a release. The only set that has released a product is rehearsal 5's, with `z-ai/glm-5.3-flash` as the builder, and that product passed
+without a release. The only set that has released a product in a full rehearsal is rehearsal 5's, with `z-ai/glm-5.3-flash` as the builder, and that product passed
 11 of 18 shift checks. `:floor` asks OpenRouter for the cheapest host:
 
 ```bash
