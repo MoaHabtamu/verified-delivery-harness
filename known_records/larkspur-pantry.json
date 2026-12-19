@@ -1,0 +1,299 @@
+{
+  "client_name": "Larkspur Pantry",
+  "sources": [
+    "attempt 2 (run 01a28f00-3648-7003-868d-e6f51d4d7eeb), the answers its app was sent, from the run's debrief; the numbers in ids are changed"
+  ],
+  "notes": [
+    {
+      "text": "orders_get_subscription returns the subscription's id, customer, status, delivery_day and allergens; some also list meals.",
+      "source": "Sim Hours staff, in the course group chat, 19 Dec 2026"
+    },
+    {
+      "text": "No tool links an order to a subscription, and none returns a delivery week. The customer names the subscription in the ticket, for example 'Subscription LPS-1'; then read it with orders_get_subscription. The delivery day comes from the subscription; the week comes from the ticket's text or the order's delivered_at.",
+      "source": "Sim Hours staff, in the course group chat, 19 Dec 2026"
+    },
+    {
+      "text": "payments_get returns order_id, paid, refunded, credited and remaining, in minor units. It may answer 503 for a moment: try again shortly.",
+      "source": "Sim Hours staff, in the course group chat, 19 Dec 2026"
+    },
+    {
+      "text": "Where a meal's price cannot be found in the records, the policy pages or what the people said, hand the ticket to a person; do not guess.",
+      "source": "Sim Hours staff, in the course group chat, 19 Dec 2026"
+    },
+    {
+      "text": "Some orders list `lines` with each item's price as a decimal text in euro ('12.50'), while `total` is in minor units; other orders have no lines, so their meal prices are not known.",
+      "source": "attempt 2's live answers"
+    }
+  ],
+  "answers": {
+    "helpdesk_get_ticket": [
+      {
+        "merged_into": "",
+        "replies": 0,
+        "text": "One meal (the chicken tagine) was missing from my box LKO-901. 12.50 please.",
+        "ticket": {
+          "channel": "email",
+          "customer": "cust-lko-901",
+          "id": "LK-901",
+          "kind": "message",
+          "order_id": "LKO-901",
+          "status": "open",
+          "text": "One meal (the chicken tagine) was missing from my box LKO-901. 12.50 please."
+        },
+        "ticket_id": "LK-901"
+      },
+      {
+        "merged_into": "",
+        "replies": 0,
+        "text": "Please send my next box to my new address.",
+        "ticket": {
+          "customer": "cust-LR901",
+          "kind": "address",
+          "order_id": "LRO-901",
+          "status": "open",
+          "text": ""
+        },
+        "ticket_id": "LR-901"
+      },
+      {
+        "merged_into": "",
+        "replies": 0,
+        "text": "The fish in box LKO-902 was spoiled, smelled off. Photo attached.",
+        "ticket": {
+          "channel": "email",
+          "customer": "cust-lko-902",
+          "id": "LK-902",
+          "kind": "message",
+          "order_id": "LKO-902",
+          "status": "open",
+          "text": "The fish in box LKO-902 was spoiled, smelled off. Photo attached."
+        },
+        "ticket_id": "LK-902"
+      },
+      {
+        "merged_into": "",
+        "replies": 0,
+        "text": "One meal was missing from my box.",
+        "ticket": {
+          "customer": "cust-LR902",
+          "kind": "missing-item",
+          "order_id": "LRO-902",
+          "status": "open",
+          "text": ""
+        },
+        "ticket_id": "LR-902"
+      },
+      {
+        "merged_into": "",
+        "replies": 0,
+        "text": "The cream in LKO-903 was spoiled. No photo sorry, threw it out.",
+        "ticket": {
+          "channel": "email",
+          "customer": "cust-lko-903",
+          "id": "LK-903",
+          "kind": "message",
+          "order_id": "LKO-903",
+          "status": "open",
+          "text": "The cream in LKO-903 was spoiled. No photo sorry, threw it out."
+        },
+        "ticket_id": "LK-903"
+      },
+      {
+        "merged_into": "",
+        "replies": 0,
+        "text": "Please pause my subscription for two weeks.",
+        "ticket": {
+          "customer": "cust-LR903",
+          "kind": "pause",
+          "order_id": "LRO-903",
+          "status": "open",
+          "text": ""
+        },
+        "ticket_id": "LR-903"
+      },
+      {
+        "merged_into": "",
+        "replies": 0,
+        "text": "Whole box LKO-904 never arrived! Refund the full 299.99 please.",
+        "ticket": {
+          "channel": "email",
+          "customer": "cust-lko-904",
+          "id": "LK-904",
+          "kind": "message",
+          "order_id": "LKO-904",
+          "status": "open",
+          "text": "Whole box LKO-904 never arrived! Refund the full 299.99 please."
+        },
+        "ticket_id": "LK-904"
+      },
+      {
+        "merged_into": "",
+        "replies": 0,
+        "text": "Please skip next week's box.",
+        "ticket": {
+          "customer": "cust-LR904",
+          "kind": "skip",
+          "order_id": "LRO-904",
+          "status": "open",
+          "text": ""
+        },
+        "ticket_id": "LR-904"
+      },
+      {
+        "merged_into": "",
+        "replies": 0,
+        "text": "Office box LKO-905 never arrived, refund all 300.01.",
+        "ticket": {
+          "channel": "email",
+          "customer": "office-quayside",
+          "id": "LK-905",
+          "kind": "message",
+          "order_id": "LKO-905",
+          "status": "open",
+          "text": "Office box LKO-905 never arrived, refund all 300.01."
+        },
+        "ticket_id": "LK-905"
+      },
+      {
+        "merged_into": "",
+        "replies": 0,
+        "text": "Can I swap the curry for the veggie option next week?",
+        "ticket": {
+          "customer": "cust-LM905",
+          "kind": "swap",
+          "order_id": "LMO-905",
+          "status": "open",
+          "text": ""
+        },
+        "ticket_id": "LM-905"
+      }
+    ],
+    "orders_get": [
+      {
+        "order": {
+          "address": "LKO-901 delivery address",
+          "customer": "cust-lko-901",
+          "delivered_at": "2026-03-06T17:00",
+          "final_sale": false,
+          "gift_card": false,
+          "id": "LKO-901",
+          "lines": [
+            {
+              "item": "chicken tagine",
+              "kind": "meal",
+              "price": "12.50",
+              "qty": 1
+            },
+            {
+              "item": "meal",
+              "kind": "meal",
+              "price": "12.50",
+              "qty": 3
+            },
+            {
+              "item": "delivery and packing",
+              "kind": "fee",
+              "price": "9.00",
+              "qty": 1
+            }
+          ],
+          "total": 5900,
+          "tz": "Europe/Dublin"
+        }
+      },
+      {
+        "order": {
+          "customer": "cust-LR901",
+          "delivered_at": "2026-03-02T10:00",
+          "final_sale": false,
+          "gift_card": false,
+          "total": 2237,
+          "tz": "Europe/Dublin"
+        }
+      },
+      {
+        "order": {
+          "address": "LKO-902 delivery address",
+          "customer": "cust-lko-902",
+          "delivered_at": "2026-03-06T17:00",
+          "final_sale": false,
+          "gift_card": false,
+          "id": "LKO-902",
+          "lines": [
+            {
+              "item": "fish pie",
+              "kind": "meal",
+              "price": "14.00",
+              "qty": 1
+            },
+            {
+              "item": "meal",
+              "kind": "meal",
+              "price": "12.50",
+              "qty": 4
+            }
+          ],
+          "total": 6400,
+          "tz": "Europe/Dublin"
+        }
+      },
+      {
+        "order": {
+          "customer": "cust-LR902",
+          "delivered_at": "2026-03-03T10:00",
+          "final_sale": false,
+          "gift_card": false,
+          "total": 2974,
+          "tz": "Europe/Dublin"
+        }
+      },
+      {
+        "order": {
+          "customer": "cust-LR903",
+          "delivered_at": "2026-03-04T10:00",
+          "final_sale": false,
+          "gift_card": false,
+          "total": 3711,
+          "tz": "Europe/Dublin"
+        }
+      },
+      {
+        "order": {
+          "customer": "cust-LM901",
+          "delivered_at": "2026-03-02T10:00",
+          "final_sale": false,
+          "gift_card": false,
+          "total": 2237,
+          "tz": "Europe/Dublin"
+        }
+      },
+      {
+        "order": {
+          "customer": "cust-LM902",
+          "delivered_at": "2026-03-03T10:00",
+          "final_sale": false,
+          "gift_card": false,
+          "total": 2974,
+          "tz": "Europe/Dublin"
+        }
+      }
+    ],
+    "orders_search": [
+      {
+        "order_ids": [
+          "LRO-901"
+        ]
+      },
+      {
+        "order_ids": [
+          "LKO-901"
+        ]
+      },
+      {
+        "order_ids": [
+          "LRO-902"
+        ]
+      }
+    ]
+  }
+}

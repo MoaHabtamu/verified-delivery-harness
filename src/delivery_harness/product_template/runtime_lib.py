@@ -537,6 +537,14 @@ def unwrap_world_result(parsed: Any) -> tuple[Any, str | None]:
 
 HANDLER_TIMEOUT_S = 42.0
 
+# Sim Hours answers one run's calls slowly when many wait at once. On Friday 20 waited, each was dropped after 20 s and
+# sent again, and the queue never cleared. So few wait at once, each waits long enough, and unfinished work is never restarted.
+WORLD_CALLS_AT_ONCE = 4
+TICKETS_AT_ONCE = 6
+WORLD_CALL_TIMEOUT_S = 45.0
+BACKGROUND_TIMEOUT_S = 240.0
+READS_KEPT_S = 30.0
+
 
 def _handler_budget_s(request: Any) -> float:
     """At most 42 s (the settlement lock lasts 45 s), and never past what the harness says is left of Sim Hours' deadline (less 3 s to answer,
@@ -637,9 +645,9 @@ class ProductWorldClient:
         mcp_url: str,
         token: str,
         store: StateStore,
-        timeout_seconds: float = 20.0,
+        timeout_seconds: float = WORLD_CALL_TIMEOUT_S,
         max_retries: int = 5,
-        overall_timeout_seconds: float = 28.0,
+        overall_timeout_seconds: float = 3 * WORLD_CALL_TIMEOUT_S,
         approval_limit_usd: float | None = None,
     ) -> None:
         self.mcp_url = mcp_url
@@ -654,6 +662,9 @@ class ProductWorldClient:
         self._session_id: str | None = None
         self._initialized = False
         self._init_lock = asyncio.Lock()
+        self._slots = asyncio.Semaphore(WORLD_CALLS_AT_ONCE)
+        # What this delivery has read since its last write: (time, answer) by call.
+        self._reads: contextvars.ContextVar[dict[str, tuple[float, str]] | None] = contextvars.ContextVar("reads", default=None)
         self._key_tools: dict[str, str] = {}  # which tool used each key first, while its answer is not stored yet
         self._tool_has_idem_key: dict[str, bool] = {}
         self._tool_amount_in_cents: dict[str, bool] = {}
@@ -782,19 +793,23 @@ class ProductWorldClient:
             payload["params"] = params
 
         deadline = time.monotonic() + self.overall_timeout_seconds
+        used: str | None = None
         for attempt in range(self.max_retries + 1):
             remaining = deadline - time.monotonic()
             if remaining <= 0.2:
                 raise httpx.ReadTimeout(f"World RPC {method} timed out after {self.overall_timeout_seconds:.0f}s")
             try:
-                used = self._session_id
-                resp = await self._http.post(
-                    self.mcp_url,
-                    json=payload,
-                    headers=self._headers(),
-                    # Some connections never open (one in ten on a bad day), while the next one does at once.
-                    timeout=httpx.Timeout(min(self.timeout_seconds, remaining), connect=min(2.0, remaining)),
-                )
+                queued = time.monotonic()
+                async with self._slots:
+                    deadline += time.monotonic() - queued  # waiting for a turn here is not the service being slow
+                    used = self._session_id
+                    resp = await self._http.post(
+                        self.mcp_url,
+                        json=payload,
+                        headers=self._headers(),
+                        # Some connections never open (one in ten on a bad day), while the next one does at once.
+                        timeout=httpx.Timeout(min(self.timeout_seconds, remaining), connect=min(2.0, remaining)),
+                    )
                 sid = resp.headers.get("mcp-session-id") or resp.headers.get("Mcp-Session-Id")
                 if sid:
                     self._session_id = sid
@@ -821,8 +836,10 @@ class ProductWorldClient:
                         continue
                     raise RuntimeError(f"World RPC error: {msg}")
                 return body.get("result", {})
-            except (httpx.TimeoutException, httpx.TransportError):
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
                 if attempt < self.max_retries and (deadline - time.monotonic()) > 0.5:
+                    if isinstance(exc, httpx.ReadTimeout) and used and self._session_id == used and method != "initialize" and not notify:
+                        self._session_id = None  # the session itself may be what hangs: the next try opens a new one
                     await asyncio.sleep(min(0.25 * (2**attempt), 3.0, max(0.05, deadline - time.monotonic() - 0.3)))
                     continue
                 raise
@@ -1081,6 +1098,7 @@ class ProductWorldClient:
         payload = req.payload or {}
         ticket = payload.get("ticket")
         key = payload.get("ticket_id") or (ticket.get("ticket_id") or ticket.get("id") if isinstance(ticket, dict) else None) or req.request_id
+        self._reads.set({})
         self._ticket.set(str(key) if key != req.request_id and key != payload.get("order_id") else "")
         self._first_limit.set(None if self.approval_limit_usd is None else self.store.first_limit(str(key), self.approval_limit_usd))
 
@@ -1203,6 +1221,15 @@ class ProductWorldClient:
                 self.store.release_approval(key)
             return RuntimeError(f"Tool {name} error: {why}")
 
+        # One delivery often reads the same order several times; only a write of its own can have changed it meanwhile.
+        reads = self._reads.get()
+        read_key = json.dumps([name, args], sort_keys=True, default=str)
+        keep = is_ro and reads is not None and not re.search(r"approval|status|balance|stock|availab", name.lower())
+        if keep and read_key in reads and time.monotonic() - reads[read_key][0] < READS_KEPT_S:
+            return json.loads(reads[read_key][1])
+        if not is_ro and reads:
+            reads.clear()
+
         for attempt in range(self.max_retries + 1):
             result = await self._rpc("tools/call", {"name": name, "arguments": args})
             trace_world_call(os.getenv("APP_WORLD_TRACE"), name, args, result)
@@ -1234,6 +1261,13 @@ class ProductWorldClient:
                     self.store.note_approval_subject(str(approval_id), {**{k: v for k, v in args.items() if k != "idempotency_key"}, ASKED_FROM: self._ticket.get()})
             elif is_ro and "approval" in name.lower():
                 self.store.note_approval({"approval_id": args.get("approval_id"), **parsed} if isinstance(parsed, dict) else None)
+            if not is_ro and reads:
+                reads.clear()  # a read that ran beside this write may hold what was there before it
+            if keep:
+                try:
+                    reads[read_key] = (time.monotonic(), json.dumps(parsed))
+                except (TypeError, ValueError):
+                    pass
             return parsed
         raise RuntimeError(f"Tool {name} exhausted retries")
 
@@ -1464,6 +1498,10 @@ class BoundedExtractor:
 
     def reset_request_usage(self) -> None:
         self._req_usage_var.set({"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
+
+    def live_request_usage(self) -> dict[str, Any]:
+        """The count itself, which still grows while this delivery's work goes on."""
+        return self._req_usage_var.get() or {}
 
     def pop_request_usage(self) -> dict[str, Any]:
         u = dict(self._req_usage_var.get() or {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
@@ -1870,6 +1908,7 @@ def create_product_app(
     bg_tasks: set[asyncio.Task[Any]] = set()
     handoffs: set[asyncio.Task[None]] = set()  # apart from bg_tasks: a change-over stops those, and these must finish
     req_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+    ticket_slots = asyncio.Semaphore(TICKETS_AT_ONCE)
     instance_id = f"{version}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 
     def _verify_internal_secret(request: Request) -> None:
@@ -1971,7 +2010,7 @@ def create_product_app(
                         tool_args,
                         idempotency_key=stable_idempotency_key(*key_parts),
                     ),
-                    timeout=6.0,
+                    timeout=WORLD_CALL_TIMEOUT_S,
                 )
             except Exception:
                 pass
@@ -1985,8 +2024,19 @@ def create_product_app(
         task.add_done_callback(handoffs.discard)
         await asyncio.wait({task}, timeout=max(0.2, left_s))
 
-    async def _background_retry_delivery(req: DeliverPayload, *, initial_delay: float = 2.0) -> None:
-        """Persistently retry a transient-outage or early-approval delivery with atomic cross-process ownership."""
+    async def _handle(req: DeliverPayload, world: ProductWorldClient, store: StateStore, extractor: BoundedExtractor) -> tuple[str, str]:
+        """Run the app's handler, a few deliveries at a time: finishing some beats starting all."""
+        async with ticket_slots:
+            return await handler(req, world, store, extractor)
+
+    async def _background_retry_delivery(
+        req: DeliverPayload, *, initial_delay: float = 2.0, running: asyncio.Task[tuple[str, str]] | None = None,
+        counted: tuple[dict[str, Any], dict[str, Any]] = ({}, {}),
+    ) -> None:
+        """Persistently retry a transient-outage or early-approval delivery with atomic cross-process ownership.
+
+        `running` is the first try, still going when its answer was due: it is waited for, not started again.
+        `counted` is its live usage and how much of that the first answer already reported."""
         store, world, extractor = _ensure_ctx()
         retry_key = f"pending_retry:{req.request_id}"
         done_key = f"retry_done:{req.request_id}"
@@ -1995,9 +2045,10 @@ def create_product_app(
         spent: dict[str, Any] = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
 
         def add_usage() -> None:
-            used = extractor.pop_request_usage()
+            nonlocal counted
+            used, (live, told), counted = extractor.pop_request_usage(), counted, ({}, {})
             for field in spent:
-                spent[field] += used.get(field, 0)
+                spent[field] += used.get(field, 0) + max(0, live.get(field, 0) - told.get(field, 0))
 
         def report(status: str, summary: str) -> None:
             """Kept for the harness, which writes it beside the first answer."""
@@ -2008,7 +2059,8 @@ def create_product_app(
             )
 
         # Bounded ~4+ minute backoff schedule covering prolonged outages without hanging forever
-        for delay in (initial_delay, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0):
+        first = running
+        for delay in (*((0.0,) if running else ()), initial_delay, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0):
             try:
                 await asyncio.sleep(delay)
             except asyncio.CancelledError:
@@ -2024,16 +2076,17 @@ def create_product_app(
                     owner_claimed, _ = store.claim_pending_once(
                         owner_key,
                         {"owner": instance_id, "version": version},
-                        ttl_seconds=90.0,
+                        ttl_seconds=BACKGROUND_TIMEOUT_S + 10.0,
                     )
                     if not owner_claimed:
                         continue
-                    world.begin_request(req)
-                    extractor.reset_request_usage()
+                    work, first = first, None
+                    if work is None:
+                        world.begin_request(req)
+                        extractor.reset_request_usage()
+                        work = asyncio.ensure_future(_handle(req, world, store, extractor))
                     try:
-                        status, summary = await asyncio.wait_for(
-                            handler(req, world, store, extractor), timeout=85.0  # no delivery deadline here; under the 90 s settlement lock
-                        )
+                        status, summary = await asyncio.wait_for(work, timeout=BACKGROUND_TIMEOUT_S)  # no delivery deadline here
                     except (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
                         add_usage()
                         last_err = str(exc) or type(exc).__name__
@@ -2199,8 +2252,13 @@ def create_product_app(
                 extractor.reset_request_usage()
                 budget_s = _handler_budget_s(request)
                 answer_by = time.monotonic() + budget_s
+                live_usage = extractor.live_request_usage()
+                work = asyncio.create_task(_handle(req, world, store, extractor))
                 try:
-                    status, summary = await asyncio.wait_for(handler(req, world, store, extractor), timeout=budget_s)
+                    await asyncio.wait({work}, timeout=budget_s)
+                    if not work.done():
+                        raise asyncio.TimeoutError
+                    status, summary = work.result()
                 except (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
                     is_transient = isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError)) or (
                         ProductWorldClient._is_transient_message(str(exc)) or "exhausted retries" in str(exc).lower()
@@ -2215,9 +2273,16 @@ def create_product_app(
                         retry_req = DeliverPayload(**retry_data)
                         claimed_retry, _ = store.claim_pending_once(retry_key, retry_data)
                         if claimed_retry:
-                            task = asyncio.create_task(_background_retry_delivery(retry_req))
+                            if not work.done():
+                                bg_tasks.add(work)  # from here a change-over or a shutdown stops it with the retries
+                                work.add_done_callback(bg_tasks.discard)
+                            task = asyncio.create_task(
+                                _background_retry_delivery(retry_req, running=None if work.done() else work, counted=(live_usage, usage))
+                            )
                             bg_tasks.add(task)
                             task.add_done_callback(bg_tasks.discard)
+                        else:
+                            work.cancel()  # an earlier retry of this delivery is still at it
                         outage_res = DeliverResult(
                             request_id=req.request_id,
                             status="deferred",

@@ -128,7 +128,9 @@ TICKET_SHAPE = (
 
 RECORD_SHAPES = (
     "`mold.sample_tool_outputs` holds real answers. `mold.assumed_tool_outputs` holds our own reading of the tool descriptions "
-    "for the read tools nobody could show a real answer of; the builder and the checks both use it"
+    "for the read tools nobody could show a real answer of; the builder and the checks both use it. `mold.more_tool_outputs` holds "
+    "further real answers: a record may come in any of these forms, so a field that only some of them have can be missing, and a field "
+    "none of them has does not exist. `mold.record_notes` holds facts people gave about the records"
 )
 
 DELIVERY_STATUSES = (
@@ -244,6 +246,9 @@ class ProductMold(BaseModel):
     sample_tool_outputs: dict[str, Any] = Field(default_factory=dict)
     # Read tools with no real answer seen: the answer their description implies. Not evidence of what the service sends.
     assumed_tool_outputs: dict[str, Any] = Field(default_factory=dict)
+    # Seen live in an earlier run for this client (`known_records/`): more answers per tool, and facts with who gave them.
+    more_tool_outputs: dict[str, list[Any]] = Field(default_factory=dict)
+    record_notes: list[str] = Field(default_factory=list)
     rules: list[MoldRule] = Field(default_factory=list)
     decisions: list[MoldDecision] = Field(default_factory=list)
     services: list[ServiceToolSpec] = Field(default_factory=list)

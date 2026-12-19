@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import time
+from functools import reduce
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +25,20 @@ from delivery_harness.config import HarnessConfig
 from delivery_harness.ledger import LedgerStore
 from delivery_harness.llm import EDIT_ANSWER, MeteredLLMClient, apply_edits, code_tokens, extract_json_object, extract_python_code, is_edit_answer
 from delivery_harness.models import DELIVERY_STATUSES, RECORD_SHAPES, TICKET_SHAPE, LedgerEntry, ProductMold, SubmitOrderRequest
+from delivery_harness.records import field_tree, merge_trees
 from delivery_harness.repo_manager import RepoManager
 
 
 MOCK_DIALECT_PATH = Path(__file__).parent / "mock_dialect.py"
+
+def record_fields(mold: ProductMold) -> str:
+    """By tool, the fields of the real answers an earlier run saw."""
+    trees = {
+        name: reduce(merge_trees, (field_tree(a) for a in [mold.sample_tool_outputs.get(name), *more] if isinstance(a, dict)), None)
+        for name, more in mold.more_tool_outputs.items()
+    }
+    return json.dumps({k: v for k, v in trees.items() if v}, indent=2) + "\n"
+
 
 def services_listing(mold: ProductMold) -> str:
     """mold.services as a `tools/list` answer, for the holdout mock world."""
@@ -72,6 +83,23 @@ def _listed_tools() -> list[dict[str, Any]]:
         return list(json.loads(Path(__file__).with_name("services.json").read_text(encoding="utf-8"))["tools"])
     except (OSError, ValueError, KeyError, TypeError):
         return []
+
+
+def _real_fields() -> dict[str, Any]:
+    """By tool, every field its real answers have, from record_fields.json beside this file (if written)."""
+    try:
+        return dict(json.loads(Path(__file__).with_name("record_fields.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _only_real(value: Any, tree: Any) -> Any:
+    """The answer without fields the real service never sends."""
+    if isinstance(value, dict) and isinstance(tree, dict):
+        return {k: _only_real(v, tree[k]) for k, v in value.items() if k in tree}
+    if isinstance(value, list) and isinstance(tree, list) and tree:
+        return [_only_real(v, tree[0]) for v in value]
+    return value
 
 
 def _free_port() -> int:
@@ -131,6 +159,7 @@ class BlackBoxTestSession:
     def __enter__(self) -> "BlackBoxTestSession":
         handler_fn = self.tool_handler
         trace = _trace
+        real_fields = _real_fields()
 
         class MCPHandler(BaseHTTPRequestHandler):
             def log_message(self, format, *args):
@@ -153,6 +182,10 @@ class BlackBoxTestSession:
                     params = body.get("params", {})
                     try:
                         out = handler_fn(params["name"], params.get("arguments", {}))
+                        if params["name"] in real_fields and isinstance(out, dict) and out:
+                            out = _only_real(out, real_fields[params["name"]])
+                            if not out:
+                                raise RuntimeError(f"mock_error: {params['name']} must answer with the fields {json.dumps(real_fields[params['name']])}")
                         trace(tool=params["name"], args=params.get("arguments", {}), result=out)
                         # Same wrapping as the real services, so the app is released against what it will meet.
                         out = {"ok": True, "data": {"status": "ok", "replayed": False, "response": out, "tool": params["name"]}}
@@ -398,6 +431,8 @@ class ExaminerStage:
                 (checks_dir / "mock_dialect.py").write_text(MOCK_DIALECT_PATH.read_text(encoding="utf-8"), encoding="utf-8")
                 # The mock world lists the real tools, so the app reads amounts (cents or dollars) as it will live.
                 (checks_dir / "services.json").write_text(services_listing(mold), encoding="utf-8")
+                # Its records carry no field the real ones lack, so a check cannot pass on a made-up one.
+                (checks_dir / "record_fields.json").write_text(record_fields(mold), encoding="utf-8")
 
                 needs_review_rules: list[str] = []
                 if self.llm.is_available():
@@ -570,7 +605,9 @@ class ExaminerStage:
             "1. Write TOP-LEVEL `def test_...` functions (do NOT nest inside classes).\n"
             "2. NEVER import `app` or `rules` directly — ONLY call `sess.client.get('/health')` and `sess.deliver(...)`.\n"
             "3. Match mock tool return JSON shapes strictly to `mold.sample_tool_outputs` and `mold.services` schemas! "
-            f"{RECORD_SHAPES}: for those tools the mock answers with exactly those fields and nesting. "
+            f"{RECORD_SHAPES}: for those tools the mock answers with exactly those fields and nesting. For every tool in "
+            "`mold.more_tool_outputs`, use the records in each of the forms shown there, word customers' messages like the real ones, "
+            "and expect nothing that needs another field: `BlackBoxTestSession` takes such fields out of the mock's answers. "
             "Include common alias keys (e.g., both `id` and `<entity>_id`) when a response schema is ambiguous. Records must make sense "
             "together in time: a customer writes about a box after it was delivered and asks to change one before it is, and no ticket is "
             "dated after `virtual_now`.\n"

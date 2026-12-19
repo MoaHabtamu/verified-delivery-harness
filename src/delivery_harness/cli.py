@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import sys
+from pathlib import Path
 
 import uvicorn
 
@@ -98,6 +99,11 @@ def main(argv: list[str] | None = None) -> int:
     kill_p = sub.add_parser("kill-run", help="Activate the persisted SQLite budget kill switch for a run_id")
     kill_p.add_argument("--run-id", required=True)
 
+    learn_p = sub.add_parser("learn-records", help="Keep the record formats an earlier run's live app saw, for the next order of the same client")
+    learn_p.add_argument("run", help="That run's work folder, or its debrief saved as JSON")
+    learn_p.add_argument("--client", required=True, help="The client's name, as the order gives it")
+    learn_p.add_argument("--source", required=True, help="Which run this was")
+
     args = parser.parse_args(argv)
     cfg = HarnessConfig.from_env()
 
@@ -128,6 +134,12 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger("httpx").setLevel(logging.WARNING)
         _startup_warnings(cfg, serving_http=False)
         return asyncio.run(_run_relay(cfg))
+
+    if args.command == "learn-records":
+        from delivery_harness import records
+
+        print(f"Wrote {records.learn(Path(args.run), cfg.known_records_dir, args.client, args.source)}")
+        return 0
 
     if args.command == "report":
         ledger = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir)

@@ -178,7 +178,7 @@ tries = []
 
 async def handle(req, world, store, extractor):
     tries.append(1)
-    extractor._req_usage_var.set({"input_tokens": 10, "output_tokens": 1, "cost_usd": 0.01})
+    extractor._req_usage_var.get().update({"input_tokens": 10, "output_tokens": 1, "cost_usd": 0.01})  # in place, as the extractor counts
     if len(tries) < 3:
         raise RuntimeError("HTTP 503")
     if req.payload["ticket_id"] == "T-2":

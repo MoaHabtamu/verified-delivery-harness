@@ -101,6 +101,7 @@ class HarnessConfig:
     ledger_dir: Path = field(default_factory=lambda: Path.cwd() / "ledger")
     conversations_dir: Path = field(default_factory=lambda: Path.cwd() / "conversations")
     deliveries_dir: Path = field(default_factory=lambda: Path.cwd() / "deliveries")
+    known_records_dir: Path = field(default_factory=lambda: Path.cwd() / "known_records")  # see records.py
     gate_reports_dir: Path = field(default_factory=lambda: Path.cwd() / "gate_reports")
 
     # Git remote for product repos (in sandbox: SIMHOURS_GIT_REMOTE)
@@ -291,6 +292,7 @@ class HarnessConfig:
             state_dir=workdir / "state",
             tmp_dir=workdir / "tmp",
             ledger_dir=Path(os.getenv("HARNESS_LEDGER_DIR", str(evidence_root / "ledger"))).resolve(),
+            known_records_dir=Path(os.getenv("HARNESS_KNOWN_RECORDS_DIR", str(evidence_root / "known_records"))).resolve(),
             conversations_dir=Path(os.getenv("HARNESS_CONVERSATIONS_DIR", str(evidence_root / "conversations"))).resolve(),
             deliveries_dir=Path(os.getenv("HARNESS_DELIVERIES_DIR", str(evidence_root / "deliveries"))).resolve(),
             gate_reports_dir=Path(os.getenv("HARNESS_GATE_REPORTS_DIR", str(evidence_root / "gate_reports"))).resolve(),

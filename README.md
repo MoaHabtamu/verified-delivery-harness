@@ -81,6 +81,7 @@ done
 cp simhours-evidence/ledger/factory_calls-*.jsonl ledger/
 cp -r simhours-evidence/{deliveries,conversations,gate_reports} .
 delivery-harness report   # writes RELEASES.md and RESULTS.md again from the records
+delivery-harness learn-records <run folder or debrief.json> --client "<name>" --source "<which run>"   # real record formats for that client's next order
 ```
 
 The client's product repository is in `simhours-evidence/products/` and its checks repository in `simhours-evidence/checks/`. Publish both: every commit in `RELEASES.md` has to be found in a product repository a reader can open.

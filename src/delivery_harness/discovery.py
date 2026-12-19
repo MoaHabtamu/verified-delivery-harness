@@ -14,6 +14,7 @@ from typing import Any
 
 import yaml
 
+from delivery_harness import records
 from delivery_harness.config import HarnessConfig, StageRoute
 from delivery_harness.ledger import LedgerStore
 from delivery_harness.llm import (
@@ -540,6 +541,9 @@ class DiscoveryStage:
                         turns.append(ConversationTurn.model_validate(t_raw))
             except Exception:
                 pass
+        known_records = records.load(self.config.known_records_dir, order.client_name)
+        more_outputs: dict[str, list[Any]] = {}
+        record_notes: list[str] = []
         usage_acc: dict[str, Any] = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -620,6 +624,12 @@ class DiscoveryStage:
                 personas = _extract_personas(view_data)
                 suggested = _suggested_questions(view_data)
                 resources_text, sample_outputs = await self._probe_practice_context(world, service_tools, view_data=view_data)
+                # An earlier run for this client has seen real records; the practice copy often shows none.
+                names = {t.name for t in service_tools}
+                known = {k: v for k, v in known_records.get("answers", {}).items() if k in names}
+                sample_outputs.update({k: v[0] for k, v in known.items() if not _shows_record(sample_outputs.get(k))})
+                more_outputs = {k: [a for a in v if a != sample_outputs.get(k)] for k, v in known.items()}
+                record_notes = [f"{n['text']} (source: {n.get('source') or 'not recorded'})" for n in known_records.get("notes", [])]
                 if previous_mold is not None:  # for the same reason: keep the real answers read before
                     sample_outputs = {**previous_mold.sample_tool_outputs, **sample_outputs}
                 # Round 1: structured baseline questions (skip any exact (persona_id, question) already answered cleanly)
@@ -736,12 +746,15 @@ class DiscoveryStage:
                             "Each question must be one short sentence about ONE topic, naming it in the plain words the client uses: these "
                             "people recognise a topic by its words, answer a single topic per question, and a compound question loses the rest. "
                             "Cover breadth first. Every topic needs one question before any topic gets a second: each kind of request in "
-                            "request_text; each thing a service tool can do or flag (its name and description show them, such as a gift card, "
+                            "request_text; each thing customers ask for or claim in the real tickets of more_tool_outputs, if given, with the limits "
+                            "their amounts suggest; each thing a service tool can do or flag (its name and description show them, such as a gift card, "
                             "an allergen, a merge, a report); each scheduled job; each topic a person offered; each person's own role and what "
                             "they approve, from what amount and in which channel; special groups of customers; the same request sent twice; "
                             "how to write to customers. Ask the person whose role fits the topic best. An answer that dodged or was about "
                             "something else means that person does not know it or did not recognise the words: ask ONE other person in other "
-                            "words, then leave the topic. An answer you have already had, word for word, is all that person has on it. "
+                            "words, then leave the topic. An answer you have already had, word for word, is all that person has on it. Some words always "
+                            "bring the same answer back ('refund' may always bring the refund rule): to reach what lies behind it, ask without those "
+                            "words, about the case itself (something that never arrived, a large amount, who signs it off). "
                             "For a rule that pays, credits or charges, ask its amount or formula once if the answer lacks it, and the limit "
                             "above which a person must approve once of whoever approves money. "
                             "Set done=true when all personas' knowledge has been thoroughly uncovered."
@@ -754,6 +767,8 @@ class DiscoveryStage:
                                 "view": _without_catalogue(view_data),
                                 "resources": resources_text or None,
                                 "sample_tool_outputs": sample_outputs or None,
+                                "more_tool_outputs": more_outputs or None,
+                                "record_notes": record_notes or None,
                                 "service_tools": [t.model_dump() for t in service_tools],
                                 "personas": personas,
                                 "previous_mold": previous_mold.model_dump() if previous_mold else None,
@@ -850,6 +865,8 @@ class DiscoveryStage:
                         previous_mold=previous_mold,
                         conv_rel=conv_rel,
                         usage_acc=usage_acc,
+                        more_outputs=more_outputs,
+                        record_notes=record_notes,
                     )
                 else:
                     mold = self._synthesize_mold_deterministic(
@@ -863,6 +880,8 @@ class DiscoveryStage:
                         previous_mold=previous_mold,
                         conv_rel=conv_rel,
                     )
+                mold.more_tool_outputs = more_outputs  # an empty list says that the one sample answer is real
+                mold.record_notes = record_notes
 
                 self.ledger.record_stage(
                     LedgerEntry(
@@ -925,6 +944,8 @@ class DiscoveryStage:
         previous_mold: ProductMold | None,
         conv_rel: str,
         usage_acc: dict[str, Any] | None = None,
+        more_outputs: dict[str, list[Any]] | None = None,
+        record_notes: list[str] | None = None,
     ) -> ProductMold:
         allowed_cats = ", ".join(sorted(ALLOWED_RULE_CATEGORIES))
         system = (
@@ -952,11 +973,18 @@ class DiscoveryStage:
             "from its description: every field the description names, under the plainest name for it, and amounts in the unit it gives. Add a "
             "field the description does not name only where a rule cannot be applied without it (such as the price of one item, inside the list of "
             "items it belongs to). The builder and the checks will both rely on it, so keep the records consistent with each other, in ids and in time. "
-            "The answers of `helpdesk_get_ticket` have the shape {ticket_id, ticket: {...}, text, replies, merged_into}.\n"
+            "The answers of `helpdesk_get_ticket` have the shape {ticket_id, ticket: {...}, text, replies, merged_into}. Where "
+            "`more_tool_outputs` or `record_notes` are given, they are real records of this client and facts about them: follow them, "
+            "also in the rules, which may rely only on what these records and the customer's own words show (a photo, for example, may only "
+            "be mentioned in the text). Each form of record shown there is an ordinary case the rules must cover. They are examples: no rule, "
+            "criterion or decision may name one of their tickets, orders, customers or amounts, or say what to do for it.\n"
             "7. A rule must be one the app can carry out with these tools and records. Where a fact cannot be known from them, say in the rule what "
             "the app does instead. Keep a rule to what was said and its limits: each condition nobody asked for is a customer refused for nothing. "
             "So add no proof, review, confirmation or hand-over step that no person, page or tool description calls for, and where you must "
-            "choose, choose what gets the ordinary request done.\n"
+            "choose, choose what gets the ordinary request done. Ask for an approval only where a person or a page says who approves what, and "
+            "name only team chat channels they named: a made-up channel does not exist, and a request there waits for ever. A bare `(needs "
+            "review)` in a tool description names no approver: look for one in the answers, and if there is none, let the app use the tool under "
+            "the stated rules and record that as a default decision.\n"
             "Return ONLY a JSON object with keys: summary, success_criteria, delivery_kinds, payload_schemas, "
             "assumed_tool_outputs, rules, decisions, approval_limit_usd (numeric or null), approval_channel, reply_signature, change_notes, retired_rules."
         )
@@ -968,6 +996,8 @@ class DiscoveryStage:
                 "view": _without_catalogue(view_data),
                 "resources": resources_text or None,
                 "sample_tool_outputs": sample_outputs or None,
+                "more_tool_outputs": more_outputs or None,
+                "record_notes": record_notes or None,
                 "service_tools": [t.model_dump() for t in service_tools],
                 "conversation": [t.model_dump() for t in turns],
                 "previous_mold": previous_mold.model_dump() if previous_mold else None,
