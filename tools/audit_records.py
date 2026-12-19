@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Checks the harness's records against each other and writes AUDIT.md. Reads only files in this repository; needs no network and no model.
+
+    python tools/audit_records.py          # writes AUDIT.md; ends with an error if any record does not add up
+"""
+import collections, json, re, sys
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+FRIDAY_OPEN = datetime.fromisoformat("2026-12-18T06:00:00+00:00")
+
+
+def rows(path: str) -> list[dict]:
+    return [json.loads(line) for line in (ROOT / path).read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def audit() -> tuple[str, list[str]]:
+    bad: list[str] = []
+    out = ["# Audit of the records", "", "Written by `python tools/audit_records.py` from the files named in each section. Nothing here is typed by hand.", ""]
+
+    def check(ok: bool, text: str) -> str:
+        if not ok:
+            bad.append(text)
+        return "yes" if ok else "**NO**"
+
+    stages, releases, issues = rows("ledger/stages.jsonl"), rows("ledger/releases.jsonl"), rows("ledger/issues.jsonl")
+    commits = {(c["product_id"], c["commit_sha"]): c for c in rows("ledger/product_commits.jsonl")}
+    github = {(g["repo"].split("/")[1], g["issue"]): g for g in rows("ledger/github_issues.jsonl")}
+
+    out += ["## Each release, traced", "",
+            "`ledger/releases.jsonl` against the product repository's own commit message (`ledger/product_commits.jsonl`), the stage rows, the issue "
+            "ledger and the GitHub issue (`ledger/github_issues.jsonl`).", "",
+            "| Release | Commit | Commit names issue, run | Stage rows with this commit | Issue closed in ledger | GitHub issue opened by | Friday product released after it opened |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |"]
+    for r in releases:
+        name, sha = f"{r['product_id']} {r['version']}", r["commit_sha"]
+        c = commits.get((r["product_id"], sha), {})
+        mine = [s["stage"] for s in stages if s["commit_sha"] == sha and s["run_id"] == r["run_id"]]
+        closed = [i for i in issues if i["product_repo"] == r["product_id"] and i["commit_sha"] == sha and i["status"] == "closed"]
+        gh = github.get((r["product_id"], int(closed[0]["issue_id"]) if closed else 0), {})
+        ok_commit = c.get("run_id") == r["run_id"] and bool(closed) and c.get("issue", "").lstrip("#") == closed[0]["issue_id"]
+        late = "not a Friday product" if r["product_id"].startswith("halden") else check(datetime.fromisoformat(r["timestamp"]) > FRIDAY_OPEN and datetime.fromisoformat(c["committed_at"]) > FRIDAY_OPEN, f"{name}: dated before Friday opened")
+        out.append(f"| `{name}` | `{sha[:12]}` | {check(ok_commit, f'{name}: commit message does not match')} (#{closed[0]['issue_id'] if closed else '?'}) | "
+                   f"{check({'implement', 'evaluate', 'deploy'} <= set(mine), f'{name}: stage rows missing')} ({', '.join(dict.fromkeys(mine))}) | {check(len(closed) == 1, f'{name}: issue not closed')} | "
+                   f"{check(gh.get('account_type') == 'Bot', f'{name}: issue not opened by the app')} (`{gh.get('opened_by')}`) | {late} |")
+
+    results = (ROOT / "RESULTS.md").read_text(encoding="utf-8")
+    cost, secs = sum(s["cost_usd"] for s in stages), sum(s["duration_s"] for s in stages)
+    by_release = collections.defaultdict(lambda: [0.0, 0.0])
+    for s in stages:
+        by_release[(s["product_id"], s["version"])][0] += s["cost_usd"]
+        by_release[(s["product_id"], s["version"])][1] += s["duration_s"]
+    printed = re.findall(r"^\| `([\w-]+)` \| `(v\d)` \| `[\w-]+` \| `\w+` \| \d+ \| \$([\d.]+) \| ([\d.]+) \|$", results, re.M)
+    ok_rel = len(printed) == len(releases) and all(abs(by_release[(p, v)][0] - float(c)) < 1e-5 and abs(by_release[(p, v)][1] - float(t)) < 0.02 for p, v, c, t in printed)
+    rel_sum = sum(float(c) for _, _, c, _ in printed)
+    out += ["", "## Figures", "", "`RESULTS.md` against sums made here from `ledger/stages.jsonl` and `deliveries/`.", "",
+            "| Figure | From the records | Agrees with `RESULTS.md` |", "| :--- | ---: | :--- |",
+            f"| Cost of all stages | ${cost:.6f} | {check(f'${cost:.6f}' in results, 'total stage cost')} |",
+            f"| Time of all stages | {secs:.2f} s | {check(f'{secs:.2f}s' in results, 'total stage time')} |",
+            f"| Cost and time of each of the {len(printed)} releases | sum ${rel_sum:.6f} | {check(ok_rel and abs(rel_sum - cost) < 1e-4, 'release costs')} |"]
+
+    out += ["", "## Every delivery and the version that answered it", "",
+            "`deliveries/<run>.jsonl`. A ticket that arrives during a change is *held*: it gets a first answer (`deferred`, logged as `harness-hold`) and is "
+            "processed under `<request id>:after-change` once the new version is live.", "",
+            "| Run | Product | Rows by version | Held | Held, then processed by the new version | Held and never processed | Rows with no version | Still `deferred` in their last row |",
+            "| :--- | :--- | :--- | ---: | :--- | ---: | ---: | ---: |"]
+    dcost = 0.0
+    for f in sorted((ROOT / "deliveries").glob("*.jsonl")):
+        D = rows(f"deliveries/{f.name}")
+        dcost += sum(d.get("cost_usd") or 0 for d in D)
+        held = {d["request_id"] for d in D if d["served_by_version"] == "harness-hold"}
+        after = {d["request_id"].removesuffix(":after-change"): d["status"] for d in D if d["request_id"].endswith(":after-change") and d["served_by_version"].startswith("v")}
+        done, last = set(after), {d["request_id"].removesuffix(":after-change").removesuffix(":retry"): d["status"] for d in D}
+        how = ", ".join(f"{k} {v}" for k, v in sorted(collections.Counter(after[h] for h in held & done).items()))
+        none = sum(not d["served_by_version"] for d in D)
+        check(not (held - done) and not none, f"{f.name}: deliveries without a version")
+        out.append(f"| `{f.stem}` | `{D[0]['product_id']}` | {', '.join(f'{k} {v}' for k, v in sorted(collections.Counter(d['served_by_version'] or 'none' for d in D).items()))} | {len(held)} | {len(held & done)}{f" ({how})" if how else ""} | {len(held - done)} | {none} | {sum(v == "deferred" for v in last.values())} |")
+    out += ["", f"Model cost of all deliveries: ${dcost:.6f}; agrees with `RESULTS.md`: {check(f'${dcost:.6f}' in results, 'delivery cost')}."]
+
+    out += ["", "## Gate", "", "The report of each released commit in `gate_reports/`. Which check covers which rule is in its `rule_coverage`.", "",
+            "| Release | Checks passed | Rules with a passing check | Rules without | Money checks run | Planted bugs caught | Planted bugs missed |", "| :--- | ---: | ---: | :--- | ---: | ---: | :--- |"]
+    for r in releases:
+        base = ROOT / "gate_reports" / f"{r['product_id']}-{r['version']}"
+        fallback = Path(f"{base}.fallback.json")
+        g = json.loads((fallback if fallback.exists() else Path(f"{base}.json")).read_text(encoding="utf-8"))
+        name = f"{r['product_id']} {r['version']}"
+        check(g["commit_sha"] == r["commit_sha"] and g["passed"], f"{name}: gate report is of another commit or failed")
+        if fallback.exists():
+            out.append(f"| `{name}` (safe fallback) | {g['passed_checks']}/{g['total_checks']} | 0 | all: it hands every request to a person | - | - | - |")
+            continue
+        missed = [m["mutant_id"] for m in g["mutations"] if m["status"] == "survived"]
+        out.append(f"| `{name}` | {g['passed_checks']}/{g['total_checks']} | {len(g['rule_coverage'])} | {', '.join(g['uncovered_rules']) or 'none'} | {g['money_checks_repeats']} times | {g['killed_mutants']} of {g['killed_mutants'] + len(missed)} | {', '.join(missed) or 'none'} |")
+
+    out += ["", "## Molds", "", "`molds/`, each copied from the released commit. `is_default: true` marks what nobody said; `molds/README.md` lists what those marks miss.", "",
+            "| Mold | Rules | Marked as default | Decisions | Marked as default | Rules or decisions without a reason | Without a source | Cites an answer that is not in `conversations/` |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for r in releases:
+        m = yaml.safe_load((ROOT / "molds" / f"{r['product_id']}-{r['version']}.yaml").read_text(encoding="utf-8"))
+        turns = {t["turn_id"] for f in (ROOT / "conversations").glob(f"{r['product_id']}-*.json") for t in json.loads(f.read_text(encoding="utf-8"))["turns"]}
+        every = m["rules"] + m["decisions"]
+        lost = [e for e in every if any(q not in turns for q in re.findall(r"v\d:Q\d+", e["source"]))]
+        blank = [sum(not (e.get(k) or "").strip() for e in every) for k in ("reason", "source")]
+        check(not lost and not any(blank), f"{r['product_id']} {r['version']}: mold entries without reason, source or conversation")
+        out.append(f"| `{r['product_id']}-{r['version']}` | {len(m['rules'])} | {sum(e['is_default'] for e in m['rules'])} | {len(m['decisions'])} | {sum(e['is_default'] for e in m['decisions'])} | {blank[0]} | {blank[1]} | {len(lost)} |")
+    out += ["", "## Result", "", "Everything above adds up." if not bad else "Does not add up: " + "; ".join(bad), ""]
+    return "\n".join(out), bad
+
+
+if __name__ == "__main__":
+    text, problems = audit()
+    (ROOT / "AUDIT.md").write_text(text, encoding="utf-8")
+    sys.exit("\n".join(problems) if problems else None)

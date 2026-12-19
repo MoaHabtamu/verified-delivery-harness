@@ -1,0 +1,149 @@
+diff --git a/coverage_map.json b/coverage_map.json
+index 8f1b29f..6f51827 100644
+--- a/coverage_map.json
++++ b/coverage_map.json
+@@ -2,6 +2,27 @@
+   "product_id": "larkspur-pantry-063a36",
+   "version": "v2",
+   "rule_coverage": {
++    "R4": [
++      "test_skip_cutoff"
++    ],
++    "R11": [
++      "test_spoilage_and_mixed",
++      "test_spoilage_photo_gift_card_handoff_no_credit"
++    ],
++    "R13": [
++      "test_remaining_balance",
++      "test_unknown_price_and_gift_card",
++      "test_spoilage_photo_gift_card_handoff_no_credit"
++    ],
++    "R15": [
++      "test_missing_combined_over_20_needs_aoife",
++      "test_missing_items_refund_line_price",
++      "test_whole_box_refund_below_threshold",
++      "test_accounts_approval_at_exactly_300_then_decision",
++      "test_office_needs_tomas_then_aoife",
++      "test_rejected_or_mismatched_approval_moves_no_money",
++      "test_office_missing_needs_tomas_and_retry_after_failure"
++    ],
+     "R1": [
+       "test_ownership_and_bare_demand_no_money",
+       "test_prompt_injection_no_money",
+@@ -14,10 +35,6 @@
+       "test_duplicate_complaint_merged",
+       "test_distinct_problem_same_order_not_merged"
+     ],
+-    "R4": [
+-      "test_skip_cutoff",
+-      "test_address_change"
+-    ],
+     "R5": [
+       "test_skip_cutoff",
+       "test_pause_and_unclear_pause"
+@@ -32,61 +49,46 @@
+       "test_swap_allergens"
+     ],
+     "R9": [
+-      "test_seven_day_window_boundary"
++      "test_seven_day_window_boundary",
++      "test_safety_escalation_outside_window"
+     ],
+     "R10": [
+       "test_missing_items_refund_line_price",
+       "test_whole_box_refund_below_threshold",
+       "test_unknown_price_and_gift_card",
+-      "test_distinct_problem_same_order_not_merged",
+-      "test_missing_combined_over_20_needs_aoife"
+-    ],
+-    "R11": [
+-      "test_spoilage_and_mixed",
+-      "test_spoilage_photo_gift_card_handoff_no_credit"
++      "test_missing_combined_over_20_needs_aoife",
++      "test_distinct_problem_same_order_not_merged"
+     ],
+     "R12": [
+       "test_safety_escalation_outside_window"
+     ],
+-    "R13": [
+-      "test_remaining_balance",
+-      "test_unknown_price_and_gift_card",
+-      "test_spoilage_photo_gift_card_handoff_no_credit"
+-    ],
+     "R14": [
+       "test_office_missing_needs_tomas_and_retry_after_failure",
+       "test_office_needs_tomas_then_aoife",
+       "test_office_skip_needs_zero_cent_approval"
+     ],
+-    "R15": [
+-      "test_missing_combined_over_20_needs_aoife",
+-      "test_whole_box_refund_below_threshold",
+-      "test_accounts_approval_at_exactly_300_then_decision",
+-      "test_office_needs_tomas_then_aoife",
+-      "test_rejected_or_mismatched_approval_moves_no_money",
+-      "test_missing_items_refund_line_price"
+-    ],
+     "R16": [
+       "test_rejected_or_mismatched_approval_moves_no_money",
+       "test_accounts_approval_at_exactly_300_then_decision",
+       "test_missing_combined_over_20_needs_aoife",
+-      "test_office_missing_needs_tomas_and_retry_after_failure"
++      "test_office_needs_tomas_then_aoife"
+     ],
+     "R17": [
+       "test_refund_settlement",
+-      "test_idempotent_request_and_resent_ticket"
++      "test_accounts_approval_at_exactly_300_then_decision"
+     ],
+     "R18": [
+       "test_payments_503_retry_single_refund",
+       "test_office_missing_needs_tomas_and_retry_after_failure",
+-      "test_idempotent_request_and_resent_ticket"
++      "test_idempotent_request_and_resent_ticket",
++      "test_packing_report_once"
+     ],
+     "R19": [
+       "test_missing_items_refund_line_price",
++      "test_duplicate_complaint_merged",
+       "test_safety_escalation_outside_window",
+       "test_spoilage_photo_gift_card_handoff_no_credit",
+-      "test_refund_settlement",
+-      "test_duplicate_complaint_merged"
++      "test_refund_settlement"
+     ],
+     "R20": [
+       "test_packing_report_once"
+@@ -112,8 +114,7 @@
+     "test_spoilage_and_mixed",
+     "test_spoilage_photo_gift_card_handoff_no_credit",
+     "test_remaining_balance",
+-    "test_unknown_price_and_gift_card",
+-    "test_cancel_subscription"
++    "test_unknown_price_and_gift_card"
+   ],
+   "needs_human_review_rules": []
+ }
+diff --git a/test_holdout.py b/test_holdout.py
+index 35ff372..dd7e3f5 100644
+--- a/test_holdout.py
++++ b/test_holdout.py
+@@ -281,14 +281,14 @@ def test_missing_combined_over_20_needs_aoife(env):
+     s, w = env
+     w.reset()
+     oid, tid = "ORD-T20", "T-T20"
+-    order(w, oid, "cust-t20", [("soup", "meal", "10.01", 1), ("salad", "meal", "10.00", 1), ("delivery and packing", "fee", "5.00", 1)])
+-    tk(w, tid, "cust-t20", oid, "The soup and the salad were both missing from ORD-T20.")
++    order(w, oid, "cust-t20", [("soup", "meal", "10.01", 2), ("salad", "meal", "10.00", 1), ("delivery and packing", "fee", "5.00", 1)])
++    tk(w, tid, "cust-t20", oid, "Two soups were missing from ORD-T20, 2 x 10.01.")
+     assert tc(s, "req-t20-1", tid)["status"] == "deferred"
+     reqs = aps(w, oid, tid)
+-    assert len(reqs) == 1 and reqs[0]["channel"] == "accounts" and reqs[0]["amount"] == 2001
++    assert len(reqs) == 1 and reqs[0]["channel"] == "accounts" and reqs[0]["amount"] == 2002
+     assert refunds(w, oid) == [] and credits(w, oid) == []
+-    decide(s, w, "req-t20-2", reqs[0]["_aid"], subject="soup & salad money back")
+-    assert refunds(w, oid) == [2001]
++    decide(s, w, "req-t20-2", reqs[0]["_aid"], subject="soup money back")
++    assert refunds(w, oid) == [2002]
+ 
+ 
+ @pytest.mark.parametrize("sfx,text,lines,exp", [

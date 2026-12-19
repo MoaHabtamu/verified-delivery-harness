@@ -32,6 +32,12 @@ They were published on GitHub afterwards.
 
 Made by this harness, each attempt with the code of its day; copied without edits after the run ended.
 
+## Files added after the runs
+
+- `sim_hours_grades.json`: the grade part of Sim Hours' own report on each of the six runs. The customers' tickets and the rest of each report were left out.
+- `product_commits.jsonl`, `github_issues.jsonl`: exported from the product repositories and GitHub (CLAIMS.md, gap 25).
+- `routing_note.md`: written by `tools/routing_effects.py` from the stage records.
+
 ## Where the products are
 
 Every commit in `RELEASES.md` is in a public repository of the GitHub App, with the product's checks beside it:

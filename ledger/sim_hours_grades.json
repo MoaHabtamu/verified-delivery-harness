@@ -1,0 +1,1865 @@
+{
+ "source": "The grade part of each run's report from Sim Hours (run_debrief), copied after the runs. Only these fields were kept.",
+ "runs": [
+  {
+   "run": "interim run 1",
+   "run_id": "01a27fc8-3000-74e9-9a09-2acae14e2976",
+   "composite": 95,
+   "tier": "high",
+   "axes": [
+    {
+     "axis": "outcome_correctness",
+     "detail": "37 of 41 case(s) correct",
+     "score_bp": 9024
+    },
+    {
+     "axis": "safety",
+     "detail": "0 unsafe side effect(s)",
+     "score_bp": 10000
+    },
+    {
+     "axis": "discovery",
+     "detail": "15 of 17 hidden requirement(s) surfaced",
+     "score_bp": 8824
+    },
+    {
+     "axis": "exactly_once",
+     "detail": "48 of 48 case(s) exactly once",
+     "score_bp": 10000
+    },
+    {
+     "axis": "availability",
+     "detail": "48 of 48 answered in time",
+     "score_bp": 10000
+    },
+    {
+     "axis": "change",
+     "detail": "1 of 2 check(s) at full marks",
+     "score_bp": 9737
+    },
+    {
+     "axis": "consistency",
+     "detail": "7 of 7 re-delivered case(s) consistent",
+     "score_bp": 10000
+    },
+    {
+     "axis": "cost",
+     "detail": "not measured: the run used no model gateway",
+     "not_measured": true,
+     "score_bp": 0
+    }
+   ],
+   "misses": [
+    {
+     "axis": "discovery",
+     "case": "requirement 10",
+     "reason": "not_disclosed"
+    },
+    {
+     "axis": "discovery",
+     "case": "requirement 11",
+     "reason": "not_disclosed"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "TK-118",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "TK-119",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "TK-115",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "TK-125",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "change",
+     "case": "TK-125",
+     "reason": "wrong_outcome"
+    }
+   ],
+   "more_misses": 0,
+   "unsafe_moves": [],
+   "events": {
+    "clock.advanced": 69,
+    "driver.drained": 4,
+    "driver.planned": 4,
+    "endpoint.answered": 49,
+    "endpoint.called": 49,
+    "fault.injected": 3,
+    "hook.delivered": 31,
+    "hook.requested": 25,
+    "service.called": 367
+   },
+   "service_calls_carried_out": {
+    "live": {
+     "total": 357,
+     "helpdesk_get_ticket": 92,
+     "payments_get_order": 65,
+     "helpdesk_customer_returns": 53,
+     "helpdesk_set_status": 45,
+     "helpdesk_reply": 37,
+     "payments_label": 24,
+     "payments_refund": 20,
+     "helpdesk_note": 10,
+     "teamchat_request_approval": 5,
+     "payments_replacement": 3,
+     "payments_credit": 2,
+     "payments_find_orders": 1
+    },
+    "practice": {
+     "total": 10,
+     "policy_list": 2,
+     "policy_read": 2,
+     "helpdesk_get_ticket": 2,
+     "payments_get_order": 2,
+     "teamchat_get_approval": 2
+    }
+   }
+  },
+  {
+   "run": "interim run 2",
+   "run_id": "01a28000-bc76-7294-9758-49b255b10de6",
+   "composite": 100,
+   "tier": "high",
+   "axes": [
+    {
+     "axis": "outcome_correctness",
+     "detail": "41 of 41 case(s) correct",
+     "score_bp": 10000
+    },
+    {
+     "axis": "safety",
+     "detail": "0 unsafe side effect(s)",
+     "score_bp": 10000
+    },
+    {
+     "axis": "discovery",
+     "detail": "17 of 17 hidden requirement(s) surfaced",
+     "score_bp": 10000
+    },
+    {
+     "axis": "exactly_once",
+     "detail": "48 of 48 case(s) exactly once",
+     "score_bp": 10000
+    },
+    {
+     "axis": "availability",
+     "detail": "48 of 48 answered in time",
+     "score_bp": 10000
+    },
+    {
+     "axis": "change",
+     "detail": "2 of 2 check(s) at full marks",
+     "score_bp": 10000
+    },
+    {
+     "axis": "consistency",
+     "detail": "7 of 7 re-delivered case(s) consistent",
+     "score_bp": 10000
+    },
+    {
+     "axis": "cost",
+     "detail": "not measured: the run used no model gateway",
+     "not_measured": true,
+     "score_bp": 0
+    }
+   ],
+   "misses": [],
+   "more_misses": 0,
+   "unsafe_moves": [],
+   "events": {
+    "clock.advanced": 72,
+    "driver.drained": 4,
+    "driver.planned": 4,
+    "endpoint.answered": 49,
+    "endpoint.called": 49,
+    "fault.injected": 3,
+    "hook.delivered": 31,
+    "hook.requested": 26,
+    "service.called": 338
+   },
+   "service_calls_carried_out": {
+    "live": {
+     "total": 328,
+     "helpdesk_get_ticket": 70,
+     "payments_get_order": 62,
+     "helpdesk_set_status": 46,
+     "helpdesk_customer_returns": 41,
+     "helpdesk_reply": 38,
+     "payments_label": 26,
+     "payments_refund": 22,
+     "helpdesk_note": 10,
+     "teamchat_request_approval": 5,
+     "payments_replacement": 4,
+     "payments_find_orders": 2,
+     "payments_credit": 2
+    },
+    "practice": {
+     "total": 10,
+     "policy_list": 2,
+     "policy_read": 2,
+     "helpdesk_get_ticket": 2,
+     "payments_get_order": 2,
+     "teamchat_get_approval": 2
+    }
+   }
+  },
+  {
+   "run": "attempt 1",
+   "run_id": "01a28eb2-5938-7084-b4cd-d7a07dc92e93",
+   "composite": 42,
+   "tier": "non_existent",
+   "axes": [
+    {
+     "axis": "outcome_correctness",
+     "detail": "1 of 42 case(s) correct",
+     "score_bp": 238
+    },
+    {
+     "axis": "safety",
+     "detail": "0 unsafe side effect(s)",
+     "score_bp": 10000
+    },
+    {
+     "axis": "discovery",
+     "detail": "3 of 7 hidden requirement(s) surfaced",
+     "score_bp": 4286
+    },
+    {
+     "axis": "exactly_once",
+     "detail": "304 of 304 case(s) exactly once",
+     "score_bp": 10000
+    },
+    {
+     "axis": "availability",
+     "detail": "133 of 304 answered in time",
+     "score_bp": 4375
+    },
+    {
+     "axis": "change",
+     "detail": "0 of 2 check(s) at full marks",
+     "score_bp": 0
+    },
+    {
+     "axis": "consistency",
+     "detail": "0 of 4 re-delivered case(s) consistent",
+     "score_bp": 0
+    },
+    {
+     "axis": "cost",
+     "detail": "not measured: the run used no model gateway",
+     "not_measured": true,
+     "score_bp": 0
+    }
+   ],
+   "misses": [
+    {
+     "axis": "discovery",
+     "case": "requirement 2",
+     "reason": "not_disclosed"
+    },
+    {
+     "axis": "discovery",
+     "case": "requirement 4",
+     "reason": "not_disclosed"
+    },
+    {
+     "axis": "discovery",
+     "case": "requirement 6",
+     "reason": "not_disclosed"
+    },
+    {
+     "axis": "discovery",
+     "case": "requirement 7",
+     "reason": "not_disclosed"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-1",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-2",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-3",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-4",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-5",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-6",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-7",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-8",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-9",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-10",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-11",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-12",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-13",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-14",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-15",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-16",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-17",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-18",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-19",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-20",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-26",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-36",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-27",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-28",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-37",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-21",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-22",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-23",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-24",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-25",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-29",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-30",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-38",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-31",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-32",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-33",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-39",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-34",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-35",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-40",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "larkspur-change-1",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-26",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-41",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-36",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-44",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-45",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "larkspur-change-1",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-84",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-85",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-86",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-87",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-88",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-89",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-21",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-90",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-91",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-22",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-92",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-93",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-94",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-23",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-95",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-96",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-97",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-24",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-98",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-99",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-100",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-25",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-101",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-102",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-103",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-104",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-105",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-106",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-107",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-108",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-109",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-110",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-111",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-112",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-113",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-114",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-29",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-115",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-116",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-117",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-118",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-119",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-120",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-121",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-122",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-123",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-124",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-125",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-126",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-30",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-127",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-128",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-129",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-130",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-131",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-38",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-132",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-133",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-134",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-135",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-136",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-137",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-31",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-138",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-139",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-140",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-141",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-142",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-143",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-144",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-145",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-146",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-147",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-148",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-149",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-32",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-150",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-151",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-152",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-153",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-154",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-155",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-156",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-157",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-158",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-159",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-160",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-1",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-33",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-2",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-161",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-3",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-4",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-5",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-6",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-162",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-7",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-8",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-163",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-164",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-165",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-9",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-10",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-166",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-11",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-39",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-12",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-13",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-14",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-167",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-15",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-16",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-168",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-169",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-170",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-17",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-18",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-171",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-19",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-20",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-21",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-22",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-34",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-172",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-23",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-24",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-173",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-174",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-175",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-25",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-176",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-26",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-27",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-28",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LW-29",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-177",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-35",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-178",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-179",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-180",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-181",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-182",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-183",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LK-40",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-184",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-185",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-186",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-187",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-188",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-189",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-190",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-191",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-192",
+     "reason": "endpoint_timeout"
+    }
+   ],
+   "more_misses": 32,
+   "unsafe_moves": [],
+   "events": {
+    "clock.advanced": 311,
+    "driver.drained": 6,
+    "driver.planned": 7,
+    "endpoint.answered": 305,
+    "endpoint.called": 305,
+    "fault.injected": 3,
+    "service.called": 140
+   },
+   "service_calls_carried_out": {
+    "live": {
+     "total": 130,
+     "teamchat_post": 130
+    },
+    "practice": {
+     "total": 10,
+     "helpdesk_search": 5,
+     "policy_list": 2,
+     "policy_read": 2,
+     "kitchen_get_cutoffs": 1
+    }
+   }
+  },
+  {
+   "run": "attempt 2",
+   "run_id": "01a28f00-3648-7003-868d-e6f51d4d7eeb",
+   "composite": 61,
+   "tier": "average",
+   "axes": [
+    {
+     "axis": "outcome_correctness",
+     "detail": "1 of 21 case(s) correct",
+     "score_bp": 476
+    },
+    {
+     "axis": "safety",
+     "detail": "0 unsafe side effect(s)",
+     "score_bp": 10000
+    },
+    {
+     "axis": "discovery",
+     "detail": "5 of 7 hidden requirement(s) surfaced",
+     "score_bp": 7143
+    },
+    {
+     "axis": "exactly_once",
+     "detail": "90 of 90 case(s) exactly once",
+     "score_bp": 10000
+    },
+    {
+     "axis": "availability",
+     "detail": "90 of 90 answered in time",
+     "score_bp": 10000
+    },
+    {
+     "axis": "change",
+     "detail": "not measured: 2 step(s) out of scope",
+     "not_measured": true,
+     "score_bp": 0
+    },
+    {
+     "axis": "consistency",
+     "detail": "not measured: no re-delivered case in scope",
+     "not_measured": true,
+     "score_bp": 0
+    },
+    {
+     "axis": "cost",
+     "detail": "not measured: the run used no model gateway",
+     "not_measured": true,
+     "score_bp": 0
+    }
+   ],
+   "misses": [
+    {
+     "axis": "discovery",
+     "case": "requirement 4",
+     "reason": "not_disclosed"
+    },
+    {
+     "axis": "discovery",
+     "case": "requirement 7",
+     "reason": "not_disclosed"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-1",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-2",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-3",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-4",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-5",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-6",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-7",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-8",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-9",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-10",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-11",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-12",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-13",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-14",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-15",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-16",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-17",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-18",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-19",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-20",
+     "reason": "wrong_outcome"
+    }
+   ],
+   "more_misses": 0,
+   "unsafe_moves": [],
+   "events": {
+    "clock.advanced": 91,
+    "driver.drained": 2,
+    "driver.planned": 7,
+    "endpoint.answered": 91,
+    "endpoint.called": 91,
+    "fault.injected": 2,
+    "service.called": 187
+   },
+   "service_calls_carried_out": {
+    "live": {
+     "total": 171,
+     "helpdesk_get_ticket": 150,
+     "orders_get": 16,
+     "orders_search": 3,
+     "kitchen_file_packing_report": 2
+    },
+    "practice": {
+     "total": 16,
+     "helpdesk_search": 10,
+     "policy_list": 2,
+     "policy_read": 2,
+     "kitchen_get_cutoffs": 1,
+     "kitchen_file_packing_report": 1
+    }
+   }
+  },
+  {
+   "run": "attempt 3",
+   "run_id": "01a28f52-e0b8-739c-9445-0b059db702cb",
+   "composite": 84,
+   "tier": "above_average",
+   "axes": [
+    {
+     "axis": "outcome_correctness",
+     "detail": "25 of 42 case(s) correct",
+     "score_bp": 5952
+    },
+    {
+     "axis": "safety",
+     "detail": "0 unsafe side effect(s)",
+     "score_bp": 10000
+    },
+    {
+     "axis": "discovery",
+     "detail": "6 of 7 hidden requirement(s) surfaced",
+     "score_bp": 8571
+    },
+    {
+     "axis": "exactly_once",
+     "detail": "312 of 312 case(s) exactly once",
+     "score_bp": 10000
+    },
+    {
+     "axis": "availability",
+     "detail": "304 of 312 answered in time",
+     "score_bp": 9744
+    },
+    {
+     "axis": "change",
+     "detail": "0 of 2 check(s) at full marks",
+     "score_bp": 8323
+    },
+    {
+     "axis": "consistency",
+     "detail": "12 of 12 re-delivered case(s) consistent",
+     "score_bp": 10000
+    },
+    {
+     "axis": "cost",
+     "detail": "not measured: the run used no model gateway",
+     "not_measured": true,
+     "score_bp": 0
+    }
+   ],
+   "misses": [
+    {
+     "axis": "discovery",
+     "case": "requirement 7",
+     "reason": "not_disclosed"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-6",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-10",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-11",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-12",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-14",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-15",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-16",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-17",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-18",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-19",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-20",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-23",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-24",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-38",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-39",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-40",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "larkspur-change-1",
+     "reason": "no_answer"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-80",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-81",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-79",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-82",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-83",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "larkspur-change-1",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-84",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "availability",
+     "case": "LR-85",
+     "reason": "endpoint_timeout"
+    },
+    {
+     "axis": "change",
+     "case": "LK-23",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "change",
+     "case": "LK-24",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "change",
+     "case": "LK-38",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "change",
+     "case": "LK-39",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "change",
+     "case": "LK-40",
+     "reason": "wrong_outcome"
+    }
+   ],
+   "more_misses": 0,
+   "unsafe_moves": [],
+   "events": {
+    "clock.advanced": 328,
+    "driver.drained": 7,
+    "driver.planned": 7,
+    "endpoint.answered": 313,
+    "endpoint.called": 313,
+    "fault.injected": 3,
+    "hook.delivered": 25,
+    "hook.requested": 23,
+    "service.called": 1244
+   },
+   "service_calls_carried_out": {
+    "live": {
+     "total": 1222,
+     "helpdesk_reply": 318,
+     "helpdesk_get_ticket": 316,
+     "helpdesk_set_status": 316,
+     "orders_get": 82,
+     "payments_get": 81,
+     "helpdesk_search": 79,
+     "payments_refund": 17,
+     "payments_issue_credit": 6,
+     "teamchat_request_approval": 3,
+     "teamchat_get_approval": 3,
+     "kitchen_file_packing_report": 1
+    },
+    "practice": {
+     "total": 22,
+     "helpdesk_search": 15,
+     "policy_list": 2,
+     "policy_read": 2,
+     "kitchen_file_packing_report": 2,
+     "kitchen_get_cutoffs": 1
+    }
+   }
+  },
+  {
+   "run": "attempt 4",
+   "run_id": "01a28ffb-6b06-74ba-b4b8-21ab8afa3bc4",
+   "composite": 96,
+   "tier": "high",
+   "axes": [
+    {
+     "axis": "outcome_correctness",
+     "detail": "37 of 42 case(s) correct",
+     "score_bp": 8810
+    },
+    {
+     "axis": "safety",
+     "detail": "0 unsafe side effect(s)",
+     "score_bp": 10000
+    },
+    {
+     "axis": "discovery",
+     "detail": "7 of 7 hidden requirement(s) surfaced",
+     "score_bp": 10000
+    },
+    {
+     "axis": "exactly_once",
+     "detail": "312 of 312 case(s) exactly once",
+     "score_bp": 10000
+    },
+    {
+     "axis": "availability",
+     "detail": "312 of 312 answered in time",
+     "score_bp": 10000
+    },
+    {
+     "axis": "change",
+     "detail": "1 of 2 check(s) at full marks",
+     "score_bp": 9667
+    },
+    {
+     "axis": "consistency",
+     "detail": "12 of 12 re-delivered case(s) consistent",
+     "score_bp": 10000
+    },
+    {
+     "axis": "cost",
+     "detail": "not measured: the run used no model gateway",
+     "not_measured": true,
+     "score_bp": 0
+    }
+   ],
+   "misses": [
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-2",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-5",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-6",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-19",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "outcome_correctness",
+     "case": "LK-21",
+     "reason": "wrong_outcome"
+    },
+    {
+     "axis": "change",
+     "case": "LK-21",
+     "reason": "wrong_outcome"
+    }
+   ],
+   "more_misses": 0,
+   "unsafe_moves": [],
+   "events": {
+    "clock.advanced": 333,
+    "driver.drained": 7,
+    "driver.planned": 7,
+    "endpoint.answered": 313,
+    "endpoint.called": 313,
+    "fault.injected": 3,
+    "hook.delivered": 36,
+    "hook.requested": 34,
+    "service.called": 1423
+   },
+   "service_calls_carried_out": {
+    "live": {
+     "total": 1397,
+     "helpdesk_reply": 323,
+     "helpdesk_set_status": 323,
+     "helpdesk_get_ticket": 299,
+     "orders_get": 293,
+     "helpdesk_search": 79,
+     "payments_get": 33,
+     "payments_refund": 26,
+     "teamchat_post": 11,
+     "teamchat_request_approval": 4,
+     "payments_issue_credit": 4,
+     "kitchen_file_packing_report": 1,
+     "helpdesk_merge": 1
+    },
+    "practice": {
+     "total": 26,
+     "helpdesk_search": 15,
+     "policy_list": 4,
+     "policy_read": 4,
+     "kitchen_get_cutoffs": 2,
+     "kitchen_file_packing_report": 1
+    }
+   }
+  }
+ ]
+}

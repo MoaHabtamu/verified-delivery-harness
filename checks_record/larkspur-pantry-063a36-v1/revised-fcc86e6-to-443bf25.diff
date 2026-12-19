@@ -1,0 +1,71 @@
+diff --git a/coverage_map.json b/coverage_map.json
+index 7bbd208..c9a4abb 100644
+--- a/coverage_map.json
++++ b/coverage_map.json
+@@ -3,9 +3,9 @@
+   "version": "v1",
+   "rule_coverage": {
+     "R1": [
+-      "test_prompt_injection_no_money",
++      "test_missing_items_refund_line_price",
+       "test_ownership_and_bare_demand_no_money",
+-      "test_missing_items_refund_line_price"
++      "test_prompt_injection_no_money"
+     ],
+     "R2": [
+       "test_ownership_and_bare_demand_no_money"
+@@ -36,7 +36,8 @@
+     "R10": [
+       "test_missing_items_refund_line_price",
+       "test_whole_box_refund_below_threshold",
+-      "test_unknown_price_and_gift_card"
++      "test_unknown_price_and_gift_card",
++      "test_distinct_problem_same_order_not_merged"
+     ],
+     "R11": [
+       "test_spoilage_and_mixed"
+@@ -56,23 +57,26 @@
+     "R15": [
+       "test_accounts_approval_at_exactly_300_then_decision",
+       "test_whole_box_refund_below_threshold",
+-      "test_office_large_needs_both_approvals"
++      "test_office_large_needs_both_approvals",
++      "test_rejected_or_mismatched_approval_moves_no_money"
+     ],
+     "R16": [
+       "test_rejected_or_mismatched_approval_moves_no_money",
+-      "test_accounts_approval_at_exactly_300_then_decision"
++      "test_accounts_approval_at_exactly_300_then_decision",
++      "test_office_missing_needs_tomas_and_retry_after_failure"
+     ],
+     "R17": [
+       "test_refund_settlement"
+     ],
+     "R18": [
+       "test_payments_503_retry_single_refund",
+-      "test_office_missing_needs_tomas_and_retry_after_failure",
+-      "test_idempotent_request_and_resent_ticket"
++      "test_idempotent_request_and_resent_ticket",
++      "test_office_missing_needs_tomas_and_retry_after_failure"
+     ],
+     "R19": [
+       "test_missing_items_refund_line_price",
+-      "test_duplicate_complaint_merged"
++      "test_safety_escalation_outside_window",
++      "test_refund_settlement"
+     ],
+     "R20": [
+       "test_packing_report_once"
+diff --git a/test_holdout.py b/test_holdout.py
+index c7a03a5..ef5be29 100644
+--- a/test_holdout.py
++++ b/test_holdout.py
+@@ -446,7 +446,7 @@ def test_duplicate_complaint_merged(env):
+     order(w, "ORD-M1", "cust-m1", L_TAGINE)
+     tk(w, "T-M1", "cust-m1", "ORD-M1", "The chicken tagine was missing from ORD-M1.")
+     tc(s, "req-m1-1", "T-M1")
+-    tk(w, "T-M2", "cust-m1", "ORD-M1", "Still waiting for the refund of the chicken tagine from ORD-M1.", 1)
++    tk(w, "T-M2", "cust-m1", "ORD-M1", "Still waiting for the refund of the missing chicken tagine from ORD-M1.", 1)
+     tc(s, "req-m1-2", "T-M2", now=T1)
+     assert refunds(w, "ORD-M1") == [1250]
+     assert any(a["into_ticket_id"] == "T-M1" for a in w.of("helpdesk_merge", ticket_id="T-M2"))

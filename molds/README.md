@@ -1,0 +1,39 @@
+# Molds
+
+One file per release, copied unchanged from `mold.yaml` in the released commit (`RELEASES.md`). Each rule and decision has a `source` (the
+question whose answer it rests on, such as `aoife:v1:Q25`, the request, or `default`), a `reason`, and `is_default`. The questions and answers are
+in `conversations/`. `AUDIT.md` checks that no entry lacks a source or a reason and that every cited question exists.
+
+## What the marks miss
+
+`is_default` marks a whole rule, so a rule with a real source can still hold a detail nobody said. After the run we read the submitted
+Friday mold (`larkspur-pantry-063a36-v1.yaml`) against its interview by hand and found these unmarked guesses. The molds are left as they
+were released.
+
+| Rule | Its source says | The rule adds, unmarked | Why the model may have chosen it |
+| :--- | :--- | :--- | :--- |
+| R3 merge duplicates | "Merge the second ticket into the first and act once" | When the order of arrival is unknown, keep the case already open | The records do not say which ticket came first |
+| R4 cutoffs | The three cutoffs, and "a change after the cutoff applies to the following week" | A request at exactly the cutoff still counts for this week | We asked (`v1:Q36`) and got no answer to it; "after" suggests it |
+| R5 skip and pause | The request only names pausing | A two-week pause covers exactly two boxes; the week given to the tool is the first one delivered again | The tool takes one week and does not say which |
+| R6 cancel | The request only names cancelling | No second confirmation; a box already packed is handed to a person | The tool can cancel only the whole subscription |
+| R7 change of address | The request only names address changes | One order is changed; a permanent change is handed to a person | The tool changes one order |
+| R9 complaint window | The policy page says "within 7 days" | The seventh day counts to the minute; a later photo does not restart the clock | The page gives no hour |
+| R10 refunds | "Missing items are refunded to the card at the meal's price" | **A box that never came is refunded in full, with delivery and packing** | We asked twice (`v1:Q23`, `v1:Q30`) and got no answer to it |
+| R11 spoiled items | "only with a photo" | The customer's words "photo attached" count as the photo | The help desk tool shows no attachments |
+| R14 office orders | "any refund or change on an office order needs my approval" | A change that costs nothing is sent for approval as 0 cents | The approval tool asks for an amount |
+| R15 large refunds | "Refunds of €300.00 or more need my approval" | Both approvals are needed when an office refund is that large | Two people each stated their own rule |
+| R18 failures | Cited to the request, which does not mention failures | The whole rule: retry with a pause, keep the same key, hand over if it lasts | The harness's own instructions and the tool descriptions |
+| R19 replies | How to sign, and "sorted the same day" | Which status means what; the day ends at midnight in Dublin | Nobody described the statuses |
+| R20 weekly report | "skips, pauses and swaps per delivery day" | A pause counts once in each week it covers | Not asked |
+
+R10, R11 and R15 move money, so a client should confirm those three first. One marked default mattered most: R16 (`is_default: true`) has the app
+"verify the expected approver". The app compared names, the names were spelled differently, and three approved refunds were never paid
+(`CLAIMS.md`, gap 1).
+
+The mold of the change order (`larkspur-pantry-063a36-v2.yaml`) keeps 16 of the 20 rules word for word, so the guesses above stand in it too. It
+changes R4, R11, R13 and R15. What it had to decide alone is marked as a default: the new 20 euro limit counts all missing items of one
+claim together, Tomás is asked before Aoife, and how the switch treats work already started. The app does not always add the items up
+(`CLAIMS.md`, gap 3). The molds of attempts 2 and 3 were not read this way.
+
+The four Halden Trail molds mark no rule as a default. Their rules were written by hand for that client and each source was picked by
+keyword, so some sources do not state their rule (`CLAIMS.md`, gap 14).

@@ -1,0 +1,106 @@
+{
+  "product_id": "larkspur-pantry-063a36",
+  "version": "v1",
+  "rule_coverage": {
+    "R1": [
+      "test_missing_items_refund_line_price",
+      "test_ownership_and_bare_demand_no_money",
+      "test_prompt_injection_no_money"
+    ],
+    "R2": [
+      "test_ownership_and_bare_demand_no_money"
+    ],
+    "R3": [
+      "test_duplicate_complaint_merged",
+      "test_distinct_problem_same_order_not_merged"
+    ],
+    "R4": [
+      "test_skip_cutoff"
+    ],
+    "R5": [
+      "test_skip_cutoff",
+      "test_pause_and_unclear_pause"
+    ],
+    "R6": [
+      "test_cancel_subscription"
+    ],
+    "R7": [
+      "test_address_change"
+    ],
+    "R8": [
+      "test_swap_allergens"
+    ],
+    "R9": [
+      "test_seven_day_window_boundary"
+    ],
+    "R10": [
+      "test_missing_items_refund_line_price",
+      "test_whole_box_refund_below_threshold",
+      "test_unknown_price_and_gift_card",
+      "test_distinct_problem_same_order_not_merged"
+    ],
+    "R11": [
+      "test_spoilage_and_mixed"
+    ],
+    "R12": [
+      "test_safety_escalation_outside_window"
+    ],
+    "R13": [
+      "test_remaining_balance",
+      "test_unknown_price_and_gift_card"
+    ],
+    "R14": [
+      "test_office_missing_needs_tomas_and_retry_after_failure",
+      "test_office_large_needs_both_approvals",
+      "test_office_skip_needs_zero_cent_approval"
+    ],
+    "R15": [
+      "test_accounts_approval_at_exactly_300_then_decision",
+      "test_whole_box_refund_below_threshold",
+      "test_office_large_needs_both_approvals",
+      "test_rejected_or_mismatched_approval_moves_no_money"
+    ],
+    "R16": [
+      "test_rejected_or_mismatched_approval_moves_no_money",
+      "test_accounts_approval_at_exactly_300_then_decision",
+      "test_office_missing_needs_tomas_and_retry_after_failure"
+    ],
+    "R17": [
+      "test_refund_settlement"
+    ],
+    "R18": [
+      "test_payments_503_retry_single_refund",
+      "test_idempotent_request_and_resent_ticket",
+      "test_office_missing_needs_tomas_and_retry_after_failure"
+    ],
+    "R19": [
+      "test_missing_items_refund_line_price",
+      "test_safety_escalation_outside_window",
+      "test_refund_settlement"
+    ],
+    "R20": [
+      "test_packing_report_once"
+    ]
+  },
+  "money_tests": [
+    "test_missing_items_refund_line_price",
+    "test_whole_box_refund_below_threshold",
+    "test_seven_day_window_boundary",
+    "test_ownership_and_bare_demand_no_money",
+    "test_accounts_approval_at_exactly_300_then_decision",
+    "test_rejected_or_mismatched_approval_moves_no_money",
+    "test_office_missing_needs_tomas_and_retry_after_failure",
+    "test_office_large_needs_both_approvals",
+    "test_refund_settlement",
+    "test_payments_503_retry_single_refund",
+    "test_idempotent_request_and_resent_ticket",
+    "test_duplicate_complaint_merged",
+    "test_distinct_problem_same_order_not_merged",
+    "test_prompt_injection_no_money",
+    "test_safety_escalation_outside_window",
+    "test_spoilage_and_mixed",
+    "test_remaining_balance",
+    "test_unknown_price_and_gift_card"
+  ],
+  "needs_human_review_rules": []
+}

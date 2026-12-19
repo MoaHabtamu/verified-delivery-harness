@@ -223,7 +223,7 @@ class HarnessConfig:
             default_oai_model if default_examiner_provider == "openai" else default_ant_model,
         )
         discovery_model = os.getenv("HARNESS_DISCOVERY_MODEL", builder_model)
-        extractor_provider = os.getenv("HARNESS_EXTRACTOR_PROVIDER", "").strip() or default_examiner_provider
+        extractor_provider = default_examiner_provider
         extractor_model = os.getenv(
             "HARNESS_EXTRACTOR_MODEL",
             default_oai_fast if extractor_provider == "openai" else default_ant_fast,

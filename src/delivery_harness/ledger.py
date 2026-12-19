@@ -325,23 +325,18 @@ class LedgerStore:
         if note.exists():
             lines += ["", note.read_text(encoding="utf-8").strip()]
 
-        lines.extend(
-            [
-                "",
-                "## Routing Changes",
-                "",
-                "| Timestamp | Stage | Previous | New | Reason | Measured Effect |",
-                "| :--- | :--- | :--- | :--- | :--- | :--- |",
-            ]
-        )
-        for rc in routing_changes:
-            lines.append(
+        routes = self.ledger_dir / "routing_note.md"  # changes made in code or settings, with effects summed from the stage rows
+        lines += ["", "## Routing Changes"]
+        if routing_changes or not routes.exists():
+            lines += ["", "| Timestamp | Stage | Previous | New | Reason | Measured Effect |", "| :--- | :--- | :--- | :--- | :--- | :--- |"]
+            lines += [
                 f"| {rc['timestamp']} | `{rc['stage']}` | `{rc['previous']}` | `{rc['new']}` | {rc['reason']} | {rc['measured_effect']} |"
-            )
-        if not routing_changes:
-            lines.append("| *(none recorded yet)* | - | - | - | - | - |")
-            if (self.base_dir / "REHEARSALS.md").exists():
-                lines += ["", "Model changes made between rehearsals, with their effects, are in `REHEARSALS.md`. They are not from a Sim Hours run."]
+                for rc in routing_changes
+            ] or ["| *(none recorded yet)* | - | - | - | - | - |"]
+        if routes.exists():
+            lines += ["", routes.read_text(encoding="utf-8").strip()]
+        if (self.base_dir / "REHEARSALS.md").exists():
+            lines += ["", "Earlier model changes between rehearsals, with their effects, are in `REHEARSALS.md`. They are not from a Sim Hours run."]
 
         lines += ["", "## Each Delivery", "", "One row per delivery, with every try added up: the rows give the totals above.", "",
                   "| Product | Request | Kind | Version | Status | Time (ms) | Cost (USD) |", "| :--- | :--- | :--- | :--- | :--- | ---: | ---: |"]
