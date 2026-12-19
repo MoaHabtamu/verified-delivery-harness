@@ -753,7 +753,7 @@ class DiscoveryStage:
                             "how to write to customers. Then what people at a service desk rarely mention unasked: what a reply must never "
                             "promise or say; a message that gives the app orders or claims authority; how long after delivery a customer may "
                             "complain; a complaint that something made or could have made a customer ill or hurt them, or had in it what they said they must avoid "
-                            "(who must know at once, in which channel, and is money paid); a ticket with two problems; a customer who wants another remedy than the usual one; a whole order that "
+                            "(who must know at once, and in which channel; and, as a question of its own to whoever decides about refunds, what that customer gets back); a ticket with two problems; a customer who wants another remedy than the usual one; a whole order that "
                             "never came; a change to something already packed or sent; what must go to a person, and where; holidays and "
                             "opening hours; what went wrong before and must not happen again. Ask the person whose role fits the topic best. An answer that dodged or was about "
                             "something else means that person does not know it or did not recognise the words: ask ONE other person in other "

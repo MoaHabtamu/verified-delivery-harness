@@ -136,6 +136,22 @@ export HARNESS_EXAMINER_MODEL="anthropic/claude-opus-5.5"
 The live app gives each model call 6 s, then reads the ticket with its own patterns. Before a run that counts, time about ten extraction calls
 with the model in `HARNESS_EXTRACTOR_MODEL`; this one took 1.4 to 3.6 s on 19 December. If several come near 6 s, choose a faster model.
 
+### The examiner on your own Claude plan
+
+`tools/claude_code_gateway.py` answers the examiner's calls by running the unmodified `claude -p` program on this machine, signed in by you.
+It is for your own use only; a service for other people needs an API key. The builder and the live app keep their API key:
+
+```bash
+export GATEWAY_KEY=$(openssl rand -hex 16)
+python tools/claude_code_gateway.py --host 172.17.0.1 --port 8791 &        # docker's own network; 127.0.0.1 without docker
+export ANTHROPIC_BASE_URL=http://172.17.0.1:8791 ANTHROPIC_API_KEY=$GATEWAY_KEY
+export HARNESS_EXAMINER_PROVIDER=anthropic HARNESS_EXAMINER_MODEL=claude-opus-5-5 HARNESS_ANTHROPIC_MODEL=claude-opus-5-5
+export HARNESS_EXTRACTOR_PROVIDER=openai
+```
+
+The cost recorded for these calls is Claude Code's estimate at API prices, not money paid. If the plan's limit is reached, the calls go to
+`HARNESS_OPENAI_MODEL` instead.
+
 This cheaper set is for trying the harness out, not for a run that counts: rehearsals 9 and 10 in `REHEARSALS.md` used it and were stopped
 without a release. The only set that has released a product in a full rehearsal is rehearsal 5's, with `z-ai/glm-5.3-flash` as the builder, and that product passed
 11 of 18 shift checks. `:floor` asks OpenRouter for the cheapest host:
