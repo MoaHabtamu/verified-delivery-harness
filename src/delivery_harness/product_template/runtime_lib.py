@@ -514,6 +514,29 @@ class StateStore:
                 )
 
 
+EMPTY_ERROR = "service_unavailable: the service gave an error without a reason"
+
+
+def service_error(error: Any) -> str:
+    """The text of a service's error. One without any reason ({"code": 0, "message": ""}) is how a busy Sim Hours answers:
+    it says nothing about the request, so it reads as an outage, is tried again, and is never taken for a refusal."""
+    found = error
+    if isinstance(error, str):
+        try:
+            found = json.loads(error)
+        except ValueError:
+            return error if error.strip() else EMPTY_ERROR
+
+    def blank(value: Any) -> bool:
+        if isinstance(value, dict):
+            return all(blank(v) for v in value.values())
+        return value is None or value is False or value in (0, "0") or (isinstance(value, (str, list)) and not value) or (isinstance(value, str) and not value.strip())
+
+    if blank(found):
+        return EMPTY_ERROR
+    return error if isinstance(error, str) else json.dumps(error)
+
+
 def unwrap_world_result(parsed: Any) -> tuple[Any, str | None]:
     """Sim Hours answers {"ok", "data", "error"}; a service call adds {"status", "response", "tool"} inside `data`.
 
@@ -523,13 +546,15 @@ def unwrap_world_result(parsed: Any) -> tuple[Any, str | None]:
     value = parsed
     if isinstance(value, dict) and isinstance(value.get("ok"), bool) and ("data" in value or "error" in value):
         if not value["ok"]:
-            return None, json.dumps(value.get("error") or value)
+            return None, service_error(value.get("error") or value)
         value = value.get("data")
     if isinstance(value, dict) and "response" in value and "status" in value:
         inner = value["response"]
         status = str(value["status"]).lower()
         # Anything but a plain success is a refusal: an unknown status must never look like a completed payment.
         if not re.fullmatch(r"ok|success|succeeded|2\d\d", status) or (isinstance(inner, dict) and inner.get("error")):
+            if isinstance(inner, dict) and inner.get("error") and service_error(inner["error"]) == EMPTY_ERROR:
+                return None, EMPTY_ERROR
             return None, json.dumps({"status": value["status"], "response": inner})
         value = inner
     return value, None
@@ -755,7 +780,7 @@ class ProductWorldClient:
         # A code on its own, not part of a name or number of the client's: ORD-502, order 502, $429.
         if re.search(r"(?<![\w.$#/-])(?<!order )(?<!ticket )(?<!invoice )(?<!payment )(?:429|502|503|504)(?![\w-]|\.\d)", low) and not re.search(r"\b(?:not_found|invalid_args|exceeds)", low):
             return True
-        if re.search(r"service_unavailable|\bunavailable\b|\boutage\b|rate_limited|try_again", low):
+        if re.search(r"service_unavailable|\bunavailable\b|\boutage\b|rate_limited|try_again|[\"']code[\"']:\s*[\"']internal[\"']|\brelay failed\b", low):
             return True
         if re.search(
             r"\b(?:http|status(?:\s+code)?|error|returned|failed(?:\s+with)?|upstream|response)\s*[:=(-]?\s*(?:429|500|502|503|504)\b",
@@ -830,7 +855,8 @@ class ProductWorldClient:
                     return {}
                 body = self._parse(resp)
                 if "error" in body and body["error"]:
-                    msg = str(body["error"])
+                    err = body["error"]
+                    msg = EMPTY_ERROR if service_error(err) == EMPTY_ERROR else str(err)
                     if self._is_transient_message(msg) and attempt < self.max_retries and (deadline - time.monotonic()) > 0.5:
                         await asyncio.sleep(min(0.25 * (2**attempt), 3.0, max(0.05, deadline - time.monotonic() - 0.3)))
                         continue
@@ -1234,7 +1260,7 @@ class ProductWorldClient:
             result = await self._rpc("tools/call", {"name": name, "arguments": args})
             trace_world_call(os.getenv("APP_WORLD_TRACE"), name, args, result)
             if result.get("isError"):
-                text = self._extract_text(result)
+                text = service_error(self._extract_text(result))
                 if self._is_transient_message(text) and attempt < self.max_retries:
                     await asyncio.sleep(min(0.25 * (2**attempt), 4.0))
                     continue

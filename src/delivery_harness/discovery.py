@@ -984,7 +984,8 @@ class DiscoveryStage:
             "choose, choose what gets the ordinary request done. Ask for an approval only where a person or a page says who approves what, and "
             "name only team chat channels they named: a made-up channel does not exist, and a request there waits for ever. A bare `(needs "
             "review)` in a tool description names no approver: look for one in the answers, and if there is none, let the app use the tool under "
-            "the stated rules and record that as a default decision.\n"
+            "the stated rules and record that as a default decision. Where a change order gives a new figure, date or rule and a tool, page or "
+            "earlier answer still shows the old one, the change order wins; say so in the rule.\n"
             "Return ONLY a JSON object with keys: summary, success_criteria, delivery_kinds, payload_schemas, "
             "assumed_tool_outputs, rules, decisions, approval_limit_usd (numeric or null), approval_channel, reply_signature, change_notes, retired_rules."
         )

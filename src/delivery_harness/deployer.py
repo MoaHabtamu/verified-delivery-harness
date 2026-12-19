@@ -37,6 +37,7 @@ from delivery_harness.repo_manager import RepoManager
 # How long a delivery waits for a change-over in progress before the version live now answers it.
 PRACTICE_ROUND_S = 45.0  # leaves room for the second round inside the practice check's own limit
 CUTOVER_WAIT_S = 3.0
+NOTIFY_TRIES = 5  # of a change's report, each up to 12 s
 
 
 def _allocate_free_port() -> int:
@@ -340,11 +341,16 @@ class BlueGreenDeployer:
                 # Everything that can fail happens before the world is told: after a successful report only the
                 # pointer swap is left, so the world never records a version that is not serving.
                 await self._trigger_activate(candidate)
-                try:
-                    await asyncio.wait_for(notify_coro(), timeout=cap)
-                except asyncio.TimeoutError:
-                    # The report may have landed; it is idempotent, so send the same one once more.
-                    await asyncio.wait_for(notify_coro(), timeout=cap)
+                for left in reversed(range(NOTIFY_TRIES)):
+                    try:
+                        await asyncio.wait_for(notify_coro(), timeout=cap)
+                        break
+                    except Exception as exc:
+                        # An outage must not cost a finished change. The report may have landed, and it is idempotent,
+                        # so the same one is sent again; a real refusal is not.
+                        if not left or not (isinstance(exc, asyncio.TimeoutError) or getattr(exc, "transient", False)):
+                            raise
+                        await asyncio.sleep(min(1.0, cap))
             except Exception:
                 await asyncio.to_thread(self._terminate_process, candidate)
                 raise

@@ -15,16 +15,17 @@ from typing import Any
 
 import httpx
 
-from delivery_harness.product_template.runtime_lib import ProductWorldClient, trace_world_call, unwrap_world_result
+from delivery_harness.product_template.runtime_lib import EMPTY_ERROR, ProductWorldClient, service_error, trace_world_call, unwrap_world_result
 
 
 class WorldToolError(RuntimeError):
     """Raised when a World MCP tool returns an error or HTTP failure."""
 
-    def __init__(self, tool_name: str, message: str, status_code: int | None = None) -> None:
+    def __init__(self, tool_name: str, message: str, status_code: int | None = None, transient: bool = False) -> None:
         super().__init__(f"World tool '{tool_name}' failed: {message}")
         self.tool_name = tool_name
         self.status_code = status_code
+        self.transient = transient  # the service failed, not the request: the same call may work later
 
 
 _HTTPS_URL = re.compile(r"^https://\S{1,492}$")
@@ -63,6 +64,8 @@ def contract_endpoints(endpoints: dict[str, str] | None) -> dict[str, str]:
     }
 
 
+# An order cannot go on without its tool list, its first view and its release report: these are tried for about a minute.
+ESSENTIAL_RETRIES = 16
 CONNECT_S = 2.0  # some connections to Sim Hours never open (one in ten, measured 19 Dec), while the next one does at once
 
 
@@ -178,6 +181,7 @@ class WorldMCPClient:
                             method,
                             f"HTTP {resp.status_code}: {resp.text[:200]}",
                             status_code=resp.status_code,
+                            transient=True,
                         )
                         if attempt < attempts - 1:
                             await asyncio.sleep(min(0.4 * (2**attempt), 4.0))
@@ -197,12 +201,15 @@ class WorldMCPClient:
                     body = self._parse_mcp_response(resp)
                     if "error" in body and body["error"]:
                         err = body["error"]
-                        msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                        if service_error(err) == EMPTY_ERROR:
+                            msg = EMPTY_ERROR
+                        else:
+                            msg = (err.get("message") or str(err)) if isinstance(err, dict) else str(err)
                         code = err.get("code") if isinstance(err, dict) else None
                         if self._is_transient(msg) and attempt < attempts - 1:
                             await asyncio.sleep(min(0.4 * (2**attempt), 4.0))
                             continue
-                        raise WorldToolError(method, f"JSON-RPC error ({code}): {msg}")
+                        raise WorldToolError(method, f"JSON-RPC error ({code}): {msg}", transient=self._is_transient(msg))
 
                     return body.get("result", {})
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
@@ -210,7 +217,7 @@ class WorldMCPClient:
                     if attempt < attempts - 1:
                         await asyncio.sleep(min(0.4 * (2**attempt), 4.0))
                         continue
-                    raise WorldToolError(method, str(exc)) from exc
+                    raise WorldToolError(method, str(exc) or type(exc).__name__, transient=True) from exc
 
         raise WorldToolError(method, str(last_exc or "Unknown RPC failure"))
 
@@ -228,7 +235,7 @@ class WorldMCPClient:
                         "capabilities": {},
                         "clientInfo": {"name": "verified-delivery-harness", "version": "0.2.0"},
                     },
-                    retries=2,
+                    retries=5,
                 )
                 try:
                     await self._rpc("notifications/initialized", is_notification=True, retries=0)
@@ -248,7 +255,7 @@ class WorldMCPClient:
         cursor: str | None = None
         for _ in range(20):
             params = {"cursor": cursor} if cursor else {}
-            result = await self._rpc("tools/list", params)
+            result = await self._rpc("tools/list", params, retries=ESSENTIAL_RETRIES)
             all_tools.extend(result.get("tools", []))
             cursor = result.get("nextCursor")
             if not cursor:
@@ -291,11 +298,11 @@ class WorldMCPClient:
             )
             trace_world_call(self.trace_path, name, arguments or {}, result)
             if result.get("isError"):
-                text = self._extract_text(result)
+                text = service_error(self._extract_text(result))
                 if self._is_transient(text) and attempt < attempts - 1:
                     await asyncio.sleep(min(0.4 * (2**attempt), 4.0))
                     continue
-                raise WorldToolError(name, text)
+                raise WorldToolError(name, text, transient=self._is_transient(text))
             if "structuredContent" in result and result["structuredContent"] is not None:
                 parsed = result["structuredContent"]
             else:
@@ -311,7 +318,7 @@ class WorldMCPClient:
                 if self._is_transient(refused) and attempt < attempts - 1:
                     await asyncio.sleep(min(0.4 * (2**attempt), 4.0))
                     continue
-                raise WorldToolError(name, refused)
+                raise WorldToolError(name, refused, transient=self._is_transient(refused))
             return value
         raise WorldToolError(name, "Exceeded retry attempts")
 
@@ -327,7 +334,7 @@ class WorldMCPClient:
         return str(result)
 
     async def view(self) -> Any:
-        return await self.call_tool("view", {})
+        return await self.call_tool("view", {}, retries=ESSENTIAL_RETRIES)
 
     async def ask_person(self, persona_id: str, question: str) -> Any:
         return await self.call_tool(
@@ -339,6 +346,7 @@ class WorldMCPClient:
         return await self.call_tool(
             "mark_build_complete",
             {"order_id": order_id, "release": contract_release(release)},
+            retries=ESSENTIAL_RETRIES,
         )
 
     async def report_change_live(
