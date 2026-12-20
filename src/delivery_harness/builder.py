@@ -703,7 +703,10 @@ async def handle_delivery(
 
 app = create_product_app(version={mold.version!r}, handler=handle_delivery)
 '''
+        began = time.monotonic()
         jail.write_text("app.py", fallback_app)
+        # An earlier build that failed its checks may have marked the issue as done; what was ordered is not in this release.
+        await asyncio.to_thread(self.repos.mark_issue_implemented, repo_dir, issue_id, "open")
         commit_sha = await asyncio.to_thread(
             self.repos.commit_all,
             repo_dir,
@@ -726,6 +729,7 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
                 harness=route.harness,
                 provider="deterministic",
                 model="safe-degraded-fallback",
+                duration_s=time.monotonic() - began,
                 outcome="ok",
                 commit_sha=commit_sha,
                 issue_id=issue_id,
@@ -791,6 +795,8 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
             "shapes (`the X was missing`, `missing X in <order>`, `<order> missing the X`, `no X in my box`): look for the words that "
             "say what is wrong, never for one sentence pattern. A new value the customer gives (an address, a date, an "
             "item) may follow its label after a comma, a colon, `is`, `to` or a line break, or come before it. A ticket with two problems gets both settled, each by its own rule and clause. "
+            "One problem may name several items (`the soup and the salad were both missing`): find every one of them, add them up, and "
+            "compare the sum with the limit. "
             "A fact about a problem (`photo attached`, `no photo`, a date, how many) often stands in a sentence of its own: look for it in the "
             "whole message, and only where two problems could both claim it in the nearest clause.\n"
             "A later ticket of the same customer about the same order and the same problem is the same request in whatever words (`still "
@@ -812,7 +818,8 @@ app = create_product_app(version={mold.version!r}, handler=handle_delivery)
             f"{TICKET_SHAPE}. Team chat tools take the channel name without `#`.\n"
             "APPROVALS: the client's system makes the approval id. Read `approval_id` from the answer of "
             "`teamchat_request_approval` and store the pending action under that id: `approval.decided` carries it, never an "
-            "id of your own. An over-limit payment goes through only after that event approved at least its amount. Match the "
+            "id of your own. An over-limit payment goes through only after that event approved at least its amount. The runtime refuses any payment above `mold.approval_limit_usd`, the lowest limit. Where a rule "
+            "gives another payment a higher one (`mold.other_approval_limits`), pass `limit_usd=<that rule's limit>` to `call_tool` for it. Match the "
             "event to the request by `approval_id` alone, then check `decision` and `amount`: `subject` and `by` are text for "
             "people, so a different or missing one never makes a decision invalid.\n"
             "`ProductWorldClient.send_event(event_type, data, idempotency_key=...)` sends an event back to the client's "

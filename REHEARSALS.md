@@ -33,6 +33,14 @@ written. The change order is not the client's real one: its figures are made up.
 earlier interview and build, so no single rehearsal has gone from the first question to a live change. The three checks that
 failed in 16 belong to the build reused from 14: two wordings it did not read, and a second ticket about the same box that it handed to a person instead of merging.
 
+### The switch drill
+
+`tools/switch_drill.py` runs one change-over on this machine, with the Halden Trail template and no model, and sends requests while it is
+happening. The client's acknowledgement of v2 is kept back for 1.5 s. In that time a new ticket, the same request again and a ticket opened before the change arrive,
+with v1 still the live version. In the saved run (`rehearsals/switch-drill/record.json`, 20 December) all three were answered `handled` by v2 within
+1.7 s, the two equal requests got the same answer, and one refund was paid. It shows the moment of the switch only. It does not shorten the build before it, during which
+new tickets are held (`CLAIMS.md`, gap 16), and it is not a Sim Hours run.
+
 ### Replays of rehearsal 13
 
 To save credit, the second build of rehearsal 13 was run again from its saved mold, code and checks. In replays 1 to 3 the gate, release and shift were real, and in 2 and 3

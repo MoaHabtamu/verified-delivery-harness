@@ -37,6 +37,7 @@ from delivery_harness.repo_manager import RepoManager
 # How long a delivery waits for a change-over in progress before the version live now answers it.
 PRACTICE_ROUND_S = 45.0  # leaves room for the second round inside the practice check's own limit
 CUTOVER_WAIT_S = 3.0
+RESUME_TRIES = 4  # asking the new version to take over waiting deliveries
 NOTIFY_TRIES = 5  # of a change's report, each up to 12 s
 
 
@@ -297,7 +298,7 @@ class BlueGreenDeployer:
             )
             fresh = await self.start_candidate(**current.start_args, health_timeout_s=15.0)
             fresh.restarts = current.restarts + 1
-            await self._trigger_activate(fresh, after_crash=not self._draining)
+            await self._trigger_activate(fresh, after_crash=not any(d.product_id == dep.product_id for d in self._draining))
             self._active[dep.product_id] = fresh
         await self._trigger_resume_retries(fresh)
         return fresh
@@ -311,6 +312,7 @@ class BlueGreenDeployer:
         if before is not None and before <= limit_usd:
             return False
         dep.start_args["approval_limit_usd"] = limit_usd  # also for a restart
+        (dep.start_args.get("extra_env") or {}).pop("APP_OTHER_APPROVAL_LIMITS", None)
         r = await self._http.post(
             f"{dep.base_url}/_activate", headers={"X-Harness-Internal-Secret": dep.internal_secret},
             json={"approval_limit_usd": limit_usd}, timeout=5.0,
@@ -367,15 +369,24 @@ class BlueGreenDeployer:
 
     async def _trigger_resume_retries(self, dep: DeployedVersion | None) -> None:
         """Signal an active version to resume any pending retries ONLY after it is live and prior version stopped."""
-        if dep is None or dep.process.poll() is not None:
-            return
-        try:
-            if dep.pending_world_token or dep.pending_extra_env:
-                await self._trigger_activate(dep)
-            headers = {"X-Harness-Internal-Secret": dep.internal_secret} if dep.internal_secret else {}
-            await self._http.post(f"{dep.base_url}/_resume_retries", headers=headers, timeout=5.0)
-        except Exception:
-            pass
+        headers = {"X-Harness-Internal-Secret": dep.internal_secret} if dep is not None and dep.internal_secret else {}
+        for attempt in range(RESUME_TRIES):
+            if dep is None or dep.process.poll() is not None:
+                return
+            try:
+                if dep.pending_world_token or dep.pending_extra_env:
+                    await self._trigger_activate(dep)
+                # Asking twice is safe: the app skips what is done and claims each delivery before it runs it.
+                r = await self._http.post(f"{dep.base_url}/_resume_retries", headers=headers, timeout=5.0)
+                r.raise_for_status()
+                return
+            except Exception as exc:
+                failed = exc
+                await asyncio.sleep(0.5 * (attempt + 1))
+        # The old version has stopped, so without this call nobody finishes what it left waiting.
+        logging.getLogger(__name__).error(
+            "%s@%s did not take over the waiting deliveries after %d tries: %r", dep.product_id, dep.version, RESUME_TRIES, failed
+        )
 
     async def finish_drain(
         self,

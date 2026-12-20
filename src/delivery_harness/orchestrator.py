@@ -12,6 +12,7 @@ Key invariants:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import logging
@@ -47,6 +48,7 @@ from delivery_harness.models import (
     ProductMold,
     ReleaseRecord,
     SubmitOrderRequest,
+    utc_now_iso,
     SubmitOrderResponse,
 )
 from delivery_harness.practice_check import PAID_TWICE, run_practice_check
@@ -205,6 +207,8 @@ def _synthetic_world(mcp_url: str) -> bool:
 # Deliveries have a 60 s deadline over the relay: wait this long for a new version, then answer "deferred".
 HOLD_SECONDS = 15.0  # counted against the delivery deadline
 HELD_FOLLOW_UP = ":after-change"
+# When the relay claimed the item now being worked on (monotonic); unset for a direct call.
+ARRIVED: contextvars.ContextVar[float | None] = contextvars.ContextVar("arrived", default=None)
 GATE_GRACE_S = 150.0  # a gate run started within the build limit may go on this much longer
 RETRY_POLL_S = 5.0  # the app retries a delivery for up to about 10 minutes after its `deferred` answer
 RETRY_WATCH_S = 900.0
@@ -530,20 +534,21 @@ class HarnessOrchestrator:
 
     async def deliver(self, req: DeliverRequest, budget_s: float | None = None) -> DeliverResponse:
         t0 = time.monotonic()
+        arrived = ARRIVED.get() or t0  # the recorded time starts when the relay handed it over, not when work on it began
         allowed = self.config.delivery_timeout_seconds if budget_s is None else min(self.config.delivery_timeout_seconds, budget_s)
         first = self.deployer.first_answer(req.product_id, req.request_id)
         if first is not None and (req.product_id, req.request_id) in self._held:
             self._log_held(req, first, time.monotonic() - t0, repeat=True)
             return first  # a held ticket's repeat gets the deferred answer it was first given
         if first is not None or self.deployer.is_in_flight(req.product_id, req.request_id):
-            return await self._deliver_now(req)  # the deployer replays its first answer, or waits for it
+            return await self._deliver_now(req, began=arrived)  # the deployer replays its first answer, or waits for it
         # A ticket opened after a change order follows the new policy, so it waits for the new version.
         tracker = self._change_for(req)
         # A short deadline leaves less to wait: hold at most a third of it.
         if tracker is not None and not await self._change_settled(tracker, min(HOLD_SECONDS, allowed / 3)):
-            return self._hold(tracker, req, waited_s=time.monotonic() - t0)
+            return self._hold(tracker, req, waited_s=time.monotonic() - arrived)
         spent = time.monotonic() - t0
-        return await self._deliver_now(req, budget_s=allowed - spent, began=t0)
+        return await self._deliver_now(req, budget_s=allowed - spent, began=arrived)
 
     def _hold(self, tracker: OrderTracker, req: DeliverRequest, waited_s: float = 0.0) -> DeliverResponse:
         first = self.deployer.first_answer(req.product_id, req.request_id)
@@ -661,6 +666,7 @@ class HarnessOrchestrator:
                     latency_ms=round(latency_ms, 2),
                     summary=resp.summary,
                     cached_replay=cached,
+                    model=self._reader(run_id, in_tok),
                     input_tokens=in_tok,
                     output_tokens=out_tok,
                     cost_usd=cost_usd,
@@ -674,6 +680,11 @@ class HarnessOrchestrator:
         if time.monotonic() - self._evidence_pushed_at >= EVIDENCE_EVERY_S:
             self._push_evidence_soon()  # a container that is killed pushes nothing at the end
         return resp
+
+    def _reader(self, run_id: str, tokens: int) -> str:
+        """The model the live app read a ticket with, if it used one."""
+        llm = self._run_llms.get(run_id)
+        return llm.runtime_env_vars(self.config.routes["runtime_extract"]).get("APP_LLM_MODEL", "") if llm is not None and tokens else ""
 
     def _watch_retries(self, product_id: str) -> None:
         """The app may go on with a deferred delivery in the background: record how that ends and what it cost."""
@@ -716,6 +727,7 @@ class HarnessOrchestrator:
                         status=str(row["status"]),
                         latency_ms=0.0,  # RESULTS.md counts from the first answer
                         summary=str(row["summary"]),
+                        model=self._reader(run_id, int(usage.get("input_tokens", 0))),
                         input_tokens=int(usage.get("input_tokens", 0)),
                         output_tokens=int(usage.get("output_tokens", 0)),
                         cost_usd=float(usage.get("cost_usd", 0.0)),
@@ -867,6 +879,8 @@ class HarnessOrchestrator:
         units = [_amounts_are_cents({"description": s.description}, (s.input_schema or {}).get("properties") or {}) for s in mold.services if ProductWorldClient._pays(s.name)]
         if uses_real_services(mold) and False not in units:  # for a payment tool whose schema the app could not read
             env["APP_AMOUNTS_IN_CENTS"] = "1"
+        if mold.other_approval_limits:
+            env["APP_OTHER_APPROVAL_LIMITS"] = ",".join(map(str, mold.other_approval_limits))
         return env
 
     def _build_limit_s(self, order: SubmitOrderRequest) -> float:
@@ -1298,6 +1312,19 @@ class HarnessOrchestrator:
                         commit_sha=commit_sha,
                         fallback_reason=fallback_reason,
                     )
+                    tried = [
+                        s for s in self.ledger.load_stages()
+                        if (s.run_id, s.order_id, s.stage) == (order.run_id, order.order_id, "implement") and s.model != "safe-degraded-fallback"
+                    ]
+                    if tried:
+                        self.ledger.record_routing_change(
+                            timestamp=utc_now_iso(), stage="implement", previous=tried[-1].model, new="safe-degraded-fallback",
+                            reason=fallback_reason[:200],
+                            measured_effect=(
+                                f"before: {len(tried)} builds, {sum(s.duration_s for s in tried):.0f} s, "
+                                f"${sum(s.cost_usd for s in tried):.2f}, none released; after: released at no model cost, hands every request to a person"
+                            ),
+                        )
                     if not fb_report.passed:
                         raise RuntimeError(f"Degraded fallback safety gate failed: {fb_report.failure_summary}")
 

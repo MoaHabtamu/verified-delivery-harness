@@ -252,7 +252,8 @@ class ProductMold(BaseModel):
     rules: list[MoldRule] = Field(default_factory=list)
     decisions: list[MoldDecision] = Field(default_factory=list)
     services: list[ServiceToolSpec] = Field(default_factory=list)
-    approval_limit_usd: float | None = None
+    approval_limit_usd: float | None = None  # the lowest limit any rule names
+    other_approval_limits: list[float] = Field(default_factory=list)  # higher ones, which rules name for other payments
     approval_channel: str | None = None
     reply_signature: str | None = None
     change_notes: list[str] = Field(default_factory=list)
@@ -321,6 +322,7 @@ class DeliveryLogEntry(BaseModel):
     latency_ms: float
     summary: str = ""
     cached_replay: bool = False
+    model: str = ""  # the model that read the ticket, if one did
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0

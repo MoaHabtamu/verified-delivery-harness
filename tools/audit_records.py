@@ -48,6 +48,28 @@ def audit() -> tuple[str, list[str]]:
                    f"{check({'implement', 'evaluate', 'deploy'} <= set(mine), f'{name}: stage rows missing')} ({', '.join(dict.fromkeys(mine))}) | {check(len(closed) == 1, f'{name}: issue not closed')} | "
                    f"{check(gh.get('account_type') == 'Bot', f'{name}: issue not opened by the app')} (`{gh.get('opened_by')}`) | {late} |")
 
+    gates = collections.defaultdict(list)
+    for f in sorted((ROOT / "gate_reports").glob("*.attempt-*.json")) + sorted((ROOT / "gate_reports").glob("*.fallback.json")):
+        g = json.loads(f.read_text(encoding="utf-8"))
+        gates[(g["product_id"], g["commit_sha"])].append((g["timestamp"], f"{g['passed_checks']}/{g['total_checks']}"))
+    live = {(r["product_id"], r["commit_sha"]) for r in releases}
+    out += ["", "## Every product commit, failed builds included", "",
+            "Each commit in the product repositories (`ledger/product_commits.jsonl`) against its one `analyse` or `implement` row in `ledger/stages.jsonl`: "
+            "same product, version, run, order and issue. *Checks* is what the gate counted for that commit (`gate_reports/`); two figures mean that the "
+            "examiner changed its checks in between. Cost and time are of that one step, not of the whole release. Writing the checks, questions and "
+            "gate runs have rows of their own.", "",
+            "| Commit | Product, version | Run | Order | Issue | Step | Made by | Cost | Seconds | Checks | Released |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | ---: | ---: | :--- | :--- |"]
+    for (product, sha), c in commits.items():
+        made = [s for s in stages if s["commit_sha"] == sha and s["stage"] in ("analyse", "implement")]
+        s = made[0] if made else collections.defaultdict(str, cost_usd=0.0, duration_s=0.0)
+        same = len(made) == 1 and (product, c["version"], c["run_id"], c["order_id"], c["issue"].lstrip("#"), c["subject"].split(":")[0]) == (
+            s["product_id"], s["version"], s["run_id"], s["order_id"], s["issue_id"], s["stage"])
+        check(same, f"{product} {sha[:12]}: commit and stage row differ")
+        out.append(f"| `{sha[:12]}` | `{product}` {c['version']} | `{c['run_id'][:8]}…{c['run_id'][-4:]}` | `{c['order_id']}` | {c['issue']} | {c['subject']} | `{s['model']}` | "
+                   f"${s['cost_usd']:.7f} | {s['duration_s']:.1f} | {', then '.join(n for _, n in sorted(gates[(product, sha)])) or '-'} | {'yes' if (product, sha) in live else 'no'} |")
+    out += ["", f"{len(commits)} commits, {len(live)} released. Every one agrees with its stage row: {check(len(commits) == sum(s['stage'] in ('analyse', 'implement') and bool(s['commit_sha']) for s in stages), 'stage rows name a commit that is not in the export')}."]
+
     results = (ROOT / "RESULTS.md").read_text(encoding="utf-8")
     cost, secs = sum(s["cost_usd"] for s in stages), sum(s["duration_s"] for s in stages)
     by_release = collections.defaultdict(lambda: [0.0, 0.0])
@@ -124,7 +146,7 @@ def audit() -> tuple[str, list[str]]:
         blank = [sum(not (e.get(k) or "").strip() for e in every) for k in ("reason", "source")]
         check(not lost and not any(blank), f"{r['product_id']} {r['version']}: mold entries without reason, source or conversation")
         out.append(f"| `{r['product_id']}-{r['version']}` | {len(m['rules'])} | {sum(e['is_default'] for e in m['rules'])} | {len(m['decisions'])} | {sum(e['is_default'] for e in m['decisions'])} | {blank[0]} | {blank[1]} | {len(lost)} |")
-    out += ["", "## Result", "", "Everything above adds up." if not bad else "Does not add up: " + "; ".join(bad), ""]
+    out += ["", "## Result", "", f"Everything above adds up, except the first answers to {len(KNOWN_ODD)} tickets of interim run 1 that were not logged (named above)." if not bad else "Does not add up: " + "; ".join(bad), ""]
     return "\n".join(out), bad
 
 

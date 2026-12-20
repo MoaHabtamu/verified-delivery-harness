@@ -23,7 +23,7 @@ from delivery_harness.builder import is_halden_domain, minimal_subprocess_env, u
 
 from delivery_harness.config import HarnessConfig
 from delivery_harness.ledger import LedgerStore
-from delivery_harness.llm import EDIT_ANSWER, MeteredLLMClient, apply_edits, code_tokens, extract_json_object, extract_python_code, is_edit_answer
+from delivery_harness.llm import BudgetExceededError, EDIT_ANSWER, KillSwitchTriggeredError, MeteredLLMClient, apply_edits, code_tokens, extract_json_object, extract_python_code, is_edit_answer
 from delivery_harness.models import DELIVERY_STATUSES, RECORD_SHAPES, TICKET_SHAPE, LedgerEntry, ProductMold, SubmitOrderRequest
 from delivery_harness.records import field_tree, merge_trees
 from delivery_harness.repo_manager import RepoManager
@@ -152,7 +152,10 @@ class BlackBoxTestSession:
         self.product_dir = product_dir
         self.state_db = state_db
         self.tool_handler = tool_handler
-        self.approval_limit_usd = approval_limit_usd
+        limits_file = Path(__file__).with_name("limits.json")
+        limits = json.loads(limits_file.read_text(encoding="utf-8")) if limits_file.exists() else {"approval_limit_usd": approval_limit_usd}
+        self.approval_limit_usd = limits["approval_limit_usd"]
+        self.other_approval_limits = limits.get("other_approval_limits") or []
         self._world_srv: HTTPServer | None = None
         self._world_thread: threading.Thread | None = None
         self._proc: subprocess.Popen[str] | None = None
@@ -194,8 +197,11 @@ class BlackBoxTestSession:
                     try:
                         out = handler_fn(params["name"], params.get("arguments", {}))
                         if params["name"] in real_fields and isinstance(out, dict) and out:
-                            out = _only_real(out, real_fields[params["name"]])
-                            if not out:
+                            kept = _only_real(out, real_fields[params["name"]])
+                            # A refusal or an outage has none of the record's fields: the app must meet it as the check wrote it.
+                            if kept or out.get("error"):
+                                out = kept or out
+                            else:
                                 raise RuntimeError(f"mock_error: {params['name']} must answer with the fields {json.dumps(real_fields[params['name']])}")
                         trace(tool=params["name"], args=params.get("arguments", {}), result=out)
                         for one in _ids(out):
@@ -296,6 +302,8 @@ class BlackBoxTestSession:
         }
         if self.approval_limit_usd is not None:
             extra_env["APP_APPROVAL_LIMIT_USD"] = str(self.approval_limit_usd)
+        if self.other_approval_limits:
+            extra_env["APP_OTHER_APPROVAL_LIMITS"] = ",".join(map(str, self.other_approval_limits))
 
         self._stderr = tempfile.TemporaryFile()
         self._proc = subprocess.Popen(
@@ -405,6 +413,38 @@ class BlackBoxTestSession:
 '''
 
 
+REVIEW_REVISION = (
+    "A product failed some checks, and the author of the checks then changed them. Judge each change by the client's rules alone. "
+    "A change is fine if the check before it contradicted the rules, rested on impossible or contradictory records, clashed with another check, or "
+    "used wording no rule covers; it is also fine if the check after it still asks for the same behaviour in the same situation. "
+    "A change LOOSENS the check if the rules support what the check asked for before, and the check after it no longer puts the "
+    "product in that situation or accepts what it refused: another ticket, other items, an easier sentence, a wider range, a removed assertion or check. "
+    "Passing after the change is no argument for it. Return ONLY JSON: "
+    '{"loosened": [{"check": "<name>", "rule": "<rule id>", "why": "<one sentence>"}]}, with an empty list if there is none.'
+)
+
+
+def test_functions(code: str) -> dict[str, str]:
+    """The source of each top-level test, decorators included."""
+    lines = code.splitlines(keepends=True)
+    return {
+        node.name: "".join(lines[min([node.lineno, *(d.lineno for d in node.decorator_list)]) - 1 : node.end_lineno])
+        for node in ast.parse(code).body
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+    }
+
+
+def put_back(after: str, before: str, names: list[str]) -> str:
+    """`after` with the named tests as they were in `before`."""
+    old, new = test_functions(before), test_functions(after)
+    for name in names:
+        if name in new:
+            after = after.replace(new[name], old[name], 1)
+        else:
+            after = after.rstrip("\n") + "\n\n\n" + old[name]
+    return after if after.endswith("\n") else after + "\n"
+
+
 class ExaminerStage:
     """Generates isolated black-box holdout tests and honest coverage maps outside builder reach."""
 
@@ -454,6 +494,9 @@ class ExaminerStage:
                 (checks_dir / "mock_dialect.py").write_text(MOCK_DIALECT_PATH.read_text(encoding="utf-8"), encoding="utf-8")
                 # The mock world lists the real tools, so the app reads amounts (cents or dollars) as it will live.
                 (checks_dir / "services.json").write_text(services_listing(mold), encoding="utf-8")
+                # The app is checked with the payment limits it will go live with, whatever the test file says.
+                (checks_dir / "limits.json").write_text(
+                    json.dumps({"approval_limit_usd": mold.approval_limit_usd, "other_approval_limits": mold.other_approval_limits}) + "\n", encoding="utf-8")
                 # Its records carry no field the real ones lack, so a check cannot pass on a made-up one.
                 (checks_dir / "record_fields.json").write_text(record_fields(mold), encoding="utf-8")
 
@@ -512,16 +555,24 @@ class ExaminerStage:
                         model=str(usage_acc["model"]),
                         input_tokens=int(usage_acc["input_tokens"]),
                         output_tokens=int(usage_acc["output_tokens"]),
-                        cost_usd=max(float(usage_acc["cost_usd"]), sum(stage_spends)),
+                        cost_usd=max(float(usage_acc["cost_usd"]), sum(stage_spends) - sum(r.cost_usd for r, _ in usage_acc.get("reviews", []))),
                         duration_s=time.monotonic() - t0,
                         outcome="ok",
                         commit_sha=commit_sha,
                         notes=(
                             f"Generated process-isolated holdouts covering {len(coverage_map)} rules"
                             + (f" ({len(needs_review_rules)} non-money rules flagged for review)" if needs_review_rules else "")
+                            + (f"; {usage_acc['review']}" if usage_acc.get("review") else "")
                         ),
                     )
                 )
+                for answer, seconds in usage_acc.get("reviews", []):
+                    self.ledger.record_stage(LedgerEntry(
+                        run_id=order.run_id, order_id=order.order_id, product_id=mold.product_id, version=mold.version, stage="examine",
+                        harness="check-reviewer", provider=answer.provider, model=answer.model, input_tokens=answer.input_tokens,
+                        output_tokens=answer.output_tokens, cost_usd=answer.cost_usd, duration_s=seconds, commit_sha=commit_sha,
+                        notes=usage_acc["review"],
+                    ))
                 return checks_dir, commit_sha
             except (Exception, asyncio.CancelledError) as exc:
                 reconciled_cost = max(float(usage_acc["cost_usd"]), sum(stage_spends))
@@ -544,6 +595,38 @@ class ExaminerStage:
                     )
                 )
                 raise
+
+    async def _review_revision(
+        self, mold: ProductMold, before: str, after: str, feedback: list[str], spent: list[tuple[Any, float]]
+    ) -> tuple[str, str]:
+        """Have the other model judge what the examiner changed after a build failed its checks; undo what loosens a check.
+
+        Returns the checks to use and a note for the ledger. A check is put back when the mold supports what it asked for.
+        """
+        old, new = test_functions(before), test_functions(after)
+        touched = [name for name, source in old.items() if new.get(name) != source]
+        if not touched:
+            return after, "revision reviewed: no earlier check was changed"
+        route = self.config.routes["implement"]
+        question = json.dumps({
+            "rules": [r.model_dump(mode="json") for r in mold.rules],
+            "decisions": [d.model_dump(mode="json") for d in mold.decisions],
+            "what_failed": feedback[:30],
+            "changed_checks": [{"check": n, "before": old[n], "after": new.get(n, "(removed)")} for n in touched],
+        }, indent=2)
+        try:
+            began = time.monotonic()
+            answer = await self.llm.complete(route=route, system=REVIEW_REVISION, user=question, max_tokens=4000)
+            spent.append((answer, time.monotonic() - began))
+            loosened = extract_json_object(answer.text)["loosened"]
+            names = [str(x["check"]) for x in loosened if str(x["check"]) in touched]
+        except (BudgetExceededError, KillSwitchTriggeredError):
+            raise
+        except Exception as exc:
+            return after, f"REVISION NOT REVIEWED ({type(exc).__name__}): {', '.join(touched)}"
+        if not names:
+            return after, f"revision reviewed by {route.model}: {', '.join(touched)} changed, none loosened"
+        return put_back(after, before, names), f"revision reviewed by {route.model}: put back {', '.join(names)}, which it found loosened"
 
     @staticmethod
     def _validate_holdout_sync(checks_dir: Path, test_code: str) -> tuple[list[str], str]:
@@ -648,7 +731,10 @@ class ExaminerStage:
             "duplicate `event_id` handling (and retry after failure; use the exact event payload fields in `mold.payload_schemas`), "
             "an approval decision whose `subject` is worded differently from the request (it still counts: `approval_id` says which request it answers; "
             "`by` is some other id than the name you pass, so never test who decided), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
-            "and exact off-by-one boundary equality checks (`== approval_limit`, `== window_days`, `== max_count`, and `window_days + 1`).\n"
+            "and exact off-by-one boundary equality checks (`== approval_limit`, `== window_days`, `== max_count`, `window_days + 1`, and for a time window also its first moment), "
+            "every entry of a schedule (each delivery day has its own cutoff) and, where times are local, a date in summer time, "
+            "one ticket that names two different items with the same problem, where their sum crosses a limit that neither crosses alone, "
+            "and for a report its content: make known changes first, then assert the exact period and every number it must give.\n"
             "7. Note that `BlackBoxTestSession` runs the candidate WITHOUT live model keys (`BoundedExtractor.enabled` is False), "
             "so write clear, realistic free-text inputs consistent with `mold.yaml` rules rather than obscure slang requiring a live LLM. "
             "But customers do not write one sentence pattern: word every ticket in the file differently, and include in a table of ordinary "
@@ -722,6 +808,12 @@ class ExaminerStage:
             defined_tests, val_err2 = await asyncio.to_thread(self._validate_holdout_sync, checks_dir, test_code)
             if val_err2 or not defined_tests:
                 raise RuntimeError(f"Examiner holdout failed collection after repair: {val_err2 or 'no tests collected'}")
+
+        if repair_feedback and shown and test_code != current:
+            test_code, acc["review"] = await self._review_revision(mold, current, test_code, repair_feedback, acc.setdefault("reviews", []))
+            defined_tests, val_err3 = await asyncio.to_thread(self._validate_holdout_sync, checks_dir, test_code)
+            if val_err3 or not defined_tests:
+                raise RuntimeError(f"the revised checks no longer load with the kept ones: {val_err3}")
 
         # Call 2: Extract honest coverage_map.json strictly from the generated test function names (with 1 JSON retry)
         sys_map = (
@@ -1209,6 +1301,22 @@ def test_r10_approval_and_duplicate_event(blackbox):
     assert len([x for x in state.refunds if x["order_id"] == "ORD-E2"]) == 1
 
 
+def test_r10_refused_approval_pays_nothing(blackbox):
+    sess, state = blackbox
+    state.orders["ORD-E2-NO"] = {{**state.orders["ORD-E2"], "order_id": "ORD-E2-NO", "customer_email": "e2no@example.com"}}
+    r = sess.deliver("req-e2-no", "ticket.created", "2026-12-14T10:00:00Z", {{
+        "ticket_id": "T-E2-NO", "order_id": "ORD-E2-NO", "body": "Unused tent, please refund",
+    }})
+    assert r.json()["status"] == "deferred"
+    aid = next(a for a in state.approvals if a["order_id"] == "ORD-E2-NO")["approval_id"]
+    for n in (1, 2):  # the refusal, and the same event under another request id
+        sess.deliver(f"req-e2-no-app-{{n}}", "approval.decided", "2026-12-14T10:05:00Z", {{
+            "event_id": f"approval.decided:{{aid}}", "approval_id": aid, "amount": 412.00, "decision": "rejected", "by": "tomas",
+        }})
+    assert [x for x in state.refunds if x["order_id"] == "ORD-E2-NO"] == []
+    assert [x for x in state.credits if x.get("order_id") == "ORD-E2-NO"] == []
+
+
 def test_r2_late_return_credit_offer(blackbox):
     sess, state = blackbox
     r = sess.deliver("req-e3", "ticket.created", "2026-12-14T10:00:00Z", {{
@@ -1450,14 +1558,14 @@ def test_holiday_return_window(blackbox):
             if any(k in d for k in ("order number", "email", "order id", "identify")):
                 matched.append("test_r9_missing_id_and_r11_escalations")
             if any(k in d for k in ("approval", "$250", "$150", "#refund-approvals")):
-                matched.extend(["test_r10_approval_and_duplicate_event", "test_r10_credits_above_the_limit_wait", "test_r3_defect_refund_when_replacement_declined"])
+                matched.extend(["test_r10_approval_and_duplicate_event", "test_r10_refused_approval_pays_nothing", "test_r10_credits_above_the_limit_wait", "test_r3_defect_refund_when_replacement_declined"])
             if any(k in d for k in ("injury", "legal", "dispute", "3 returns", "hand to a person", "escalat")):
                 matched.append("test_r9_missing_id_and_r11_escalations")
             if any(k in d for k in ("kit", "503", "retry", "pro-rata", "list price")):
                 matched.append("test_r12_kit_and_503_retry")
             if any(k in d for k in ("idempotency", "duplicate", "twice")):
                 matched.append("test_r8_gift_and_request_idempotency")
-                matched.append("test_r10_approval_and_duplicate_event")
+                matched.extend(["test_r10_approval_and_duplicate_event", "test_r10_refused_approval_pays_nothing"])
             return list(dict.fromkeys(matched))
 
         coverage_map: dict[str, list[str]] = {}
@@ -1479,7 +1587,7 @@ def test_holiday_return_window(blackbox):
                 "R7": ["test_r6_cap_and_r7_incomplete_deduction"],
                 "R8": ["test_r8_gift_and_request_idempotency", "test_r10_credits_above_the_limit_wait"],
                 "R9": ["test_r9_missing_id_and_r11_escalations"],
-                "R10": ["test_r10_approval_and_duplicate_event", "test_r10_credits_above_the_limit_wait", "test_r3_defect_refund_when_replacement_declined"],
+                "R10": ["test_r10_approval_and_duplicate_event", "test_r10_refused_approval_pays_nothing", "test_r10_credits_above_the_limit_wait", "test_r3_defect_refund_when_replacement_declined"],
                 "R11": ["test_r9_missing_id_and_r11_escalations"],
                 "R12": ["test_r12_kit_and_503_retry"],
             }
@@ -1487,6 +1595,7 @@ def test_holiday_return_window(blackbox):
         money_tests = [
             "test_r1_r5_standard_return",
             "test_r10_approval_and_duplicate_event",
+            "test_r10_refused_approval_pays_nothing",
             "test_r6_cap_and_r7_incomplete_deduction",
             "test_r8_gift_and_request_idempotency",
             "test_r12_kit_and_503_retry",

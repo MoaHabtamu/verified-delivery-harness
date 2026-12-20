@@ -66,12 +66,13 @@ def _answers(monkeypatch, stage, answers):
 ])
 async def test_the_examiner_mends_its_checks_with_edits(tmp_path, monkeypatch, answers, calls):
     stage = _stage(tmp_path, ExaminerStage)
-    asked = _answers(monkeypatch, stage, [f"```python\n{FILE}```", *answers])
+    asked = _answers(monkeypatch, stage, [f"```python\n{FILE}```", *answers, '{"loosened": []}'])
     mold = ProductMold(product_id="p", version="v1", client_name="C", order_id="o", run_id="r", summary="s", rules=[MoldRule(id="R1", title="A", description="d", moves_money=True)])
     await stage.run(order=_order("r", kind="new_product"), mold=mold)
     checks, _ = await stage.run(order=_order("r", kind="new_product"), mold=mold, repair_feedback=["test_a is wrong"])
     assert (checks / "test_holdout.py").read_text() == FILE.replace("assert 1", "assert 2", 1)
-    assert len(asked) == calls
+    assert len(asked) == calls + 1 and "LOOSENS" in asked.pop()["system"]  # the changed check is reviewed by the other model
+    assert [s.harness for s in stage.ledger.load_stages()][-1] == "check-reviewer"
     assert "Answer with edits" not in asked[0]["system"] and "Answer with edits" in asked[1]["system"]
     assert "Output ONLY valid Python" not in asked[1]["system"]
     assert calls == 2 or "Answer with edits" not in asked[2]["system"]

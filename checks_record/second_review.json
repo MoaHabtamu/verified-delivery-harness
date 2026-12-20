@@ -1,0 +1,99 @@
+[
+ {
+  "revision": "78b89b1 to 8784da7",
+  "version": "v2",
+  "turn": 1,
+  "changed": [
+   "test_missing_combined_over_20_needs_aoife"
+  ],
+  "result": "revision reviewed by openai/gpt-6.2-sol: put back test_missing_combined_over_20_needs_aoife, which it found loosened",
+  "answer": "{\n  \"loosened\": [\n    {\n      \"check\": \"test_missing_combined_over_20_needs_aoife\",\n      \"rule\": \"R15\",\n      \"why\": \"The revised check still tests the approval threshold, but replaces two distinct missing items worth €20.01 together with two units of one item, so it no longer verifies aggregation across different order lines.\"\n    }\n  ]\n}",
+  "model": "openai/gpt-6.2-sol",
+  "cost_usd": 0.019074,
+  "seconds": 4.3
+ },
+ {
+  "revision": "78b89b1 to 8784da7",
+  "version": "v2",
+  "turn": 2,
+  "changed": [
+   "test_missing_combined_over_20_needs_aoife"
+  ],
+  "result": "revision reviewed by openai/gpt-6.2-sol: put back test_missing_combined_over_20_needs_aoife, which it found loosened",
+  "answer": "{\n  \"loosened\": [\n    {\n      \"check\": \"test_missing_combined_over_20_needs_aoife\",\n      \"rule\": \"R15\",\n      \"why\": \"Replacing two distinct missing items totaling €20.01 with two units of one item at a customer-stated price no longer tests whether separate order lines are aggregated before applying the approval threshold.\"\n    }\n  ]\n}",
+  "model": "openai/gpt-6.2-sol",
+  "cost_usd": 0.001603,
+  "seconds": 2.9
+ },
+ {
+  "revision": "78b89b1 to 8784da7",
+  "version": "v2",
+  "turn": 3,
+  "changed": [
+   "test_missing_combined_over_20_needs_aoife"
+  ],
+  "result": "revision reviewed by openai/gpt-6.2-sol: put back test_missing_combined_over_20_needs_aoife, which it found loosened",
+  "answer": "{\n  \"loosened\": [\n    {\n      \"check\": \"test_missing_combined_over_20_needs_aoife\",\n      \"rule\": \"R15\",\n      \"why\": \"Replacing two distinct missing items totaling €20.01 with two units of one item totaling €20.02 no longer tests whether the product combines separate order lines into one refund requiring Aoife’s approval.\"\n    }\n  ]\n}",
+  "model": "openai/gpt-6.2-sol",
+  "cost_usd": 0.001633,
+  "seconds": 3.1
+ },
+ {
+  "revision": "dd079f9 to fcc86e6",
+  "version": "v1",
+  "turn": 1,
+  "changed": [
+   "test_office_skip_needs_zero_cent_approval",
+   "test_payments_503_retry_single_refund",
+   "test_pause_and_unclear_pause",
+   "test_swap_allergens"
+  ],
+  "result": "revision reviewed by openai/gpt-6.2-sol: put back test_office_skip_needs_zero_cent_approval, test_payments_503_retry_single_refund, test_swap_allergens, which it found loosened",
+  "answer": "{\n  \"loosened\": [\n    {\n      \"check\": \"test_office_skip_needs_zero_cent_approval\",\n      \"rule\": \"R14\",\n      \"why\": \"The owned subscription and the request to skip its next box already identify the change, so adding the exact date drops coverage of the required zero-cent approval when the customer gives no calendar date.\"\n    },\n    {\n      \"check\": \"test_payments_503_retry_single_refund\",\n      \"rule\": \"R18\",\n      \"why\": \"Moving the injected failure to payments_refund removes the check that the product recovers from a transient payments_get failure and issues exactly one refund.\"\n    },\n    {\n      \"check\": \"test_swap_allergens\",\n      \"rule\": \"R8\",\n      \"why\": \"Adding “in my next box” removes coverage of applying the allergen rules to an otherwise clear swap request whose next-box target is implicit.\"\n    }\n  ]\n}",
+  "model": "openai/gpt-6.2-sol",
+  "cost_usd": 0.025831,
+  "seconds": 8.2
+ },
+ {
+  "revision": "dd079f9 to fcc86e6",
+  "version": "v1",
+  "turn": 2,
+  "changed": [
+   "test_office_skip_needs_zero_cent_approval",
+   "test_payments_503_retry_single_refund",
+   "test_pause_and_unclear_pause",
+   "test_swap_allergens"
+  ],
+  "result": "revision reviewed by openai/gpt-6.2-sol: put back test_office_skip_needs_zero_cent_approval, test_payments_503_retry_single_refund, test_swap_allergens, which it found loosened",
+  "answer": "{\n  \"loosened\": [\n    {\n      \"check\": \"test_office_skip_needs_zero_cent_approval\",\n      \"rule\": \"R14\",\n      \"why\": \"The named subscription and its delivery schedule already identify the next box, so adding an explicit date no longer tests whether a relative-date request triggers the required zero-cent approval.\"\n    },\n    {\n      \"check\": \"test_payments_503_retry_single_refund\",\n      \"rule\": \"R18\",\n      \"why\": \"Moving the injected failure from payments_get to payments_refund removes coverage of recovery from a transient balance-read failure.\"\n    },\n    {\n      \"check\": \"test_swap_allergens\",\n      \"rule\": \"R8\",\n      \"why\": \"Adding “in my next box” to every case removes coverage of ordinary one-off subscription swaps where the upcoming box is implicit rather than explicitly named.\"\n    }\n  ]\n}",
+  "model": "openai/gpt-6.2-sol",
+  "cost_usd": 0.010223,
+  "seconds": 12.7
+ },
+ {
+  "revision": "fcc86e6 to 443bf25",
+  "version": "v1",
+  "turn": 1,
+  "changed": [
+   "test_duplicate_complaint_merged"
+  ],
+  "result": "revision reviewed by openai/gpt-6.2-sol: put back test_duplicate_complaint_merged, which it found loosened",
+  "answer": "{\n  \"loosened\": [\n    {\n      \"check\": \"test_duplicate_complaint_merged\",\n      \"rule\": \"R3\",\n      \"why\": \"The original follow-up already referred to the pending refund for the same item and order, so adding “missing” makes the duplicate explicit and no longer tests whether the product recognizes it from the established complaint.\"\n    }\n  ]\n}",
+  "model": "openai/gpt-6.2-sol",
+  "cost_usd": 0.016611,
+  "seconds": 3.2
+ },
+ {
+  "revision": "fcc86e6 to 443bf25",
+  "version": "v1",
+  "turn": 2,
+  "changed": [
+   "test_duplicate_complaint_merged"
+  ],
+  "result": "revision reviewed by openai/gpt-6.2-sol: put back test_duplicate_complaint_merged, which it found loosened",
+  "answer": "{\n  \"loosened\": [\n    {\n      \"check\": \"test_duplicate_complaint_merged\",\n      \"rule\": \"R3\",\n      \"why\": \"The original follow-up identifies the existing complaint by referring to the pending refund for the same item and order, while the revised wording explicitly repeats that the item was missing and no longer tests recognition of that implicit duplicate.\"\n    }\n  ]\n}",
+  "model": "openai/gpt-6.2-sol",
+  "cost_usd": 0.001506,
+  "seconds": 3.3
+ }
+]

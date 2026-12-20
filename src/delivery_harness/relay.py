@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from delivery_harness.config import HarnessConfig
 from delivery_harness.models import utc_now_iso
+from delivery_harness.orchestrator import ARRIVED
 from delivery_harness.world_client import WorldMCPClient, WorldToolError
 
 if TYPE_CHECKING:
@@ -258,6 +259,7 @@ class RelayRunner:
                 self._seen_kinds.add(item.kind)
                 # Names only, never values: an order carries tokens.
                 log.info("first %r item; keys: %s", item.kind, [sorted(layer) for layer in item.layers()])
+            ARRIVED.set(time.monotonic())  # the task below keeps its own copy
             work = asyncio.create_task(self._handle(item), name=f"relay-{item.kind}-{item.message_id}")
             self._items[item.message_id] = work
             while len(self._items) > REMEMBERED_ITEMS and next(iter(self._items.values())).done():

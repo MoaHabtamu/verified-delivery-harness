@@ -187,7 +187,7 @@ def _clauses_without_amount(policy: str, answers: list[str]) -> list[str]:
 
 _MONEY = r"((?:US)?\s?[$€£]?\s?\d[\d,.]*\s?(?:[km]\b|usd|eur|gbp|dollars|euros|pounds)?)"
 APPROVAL_ABOVE = re.compile(
-    rf"\b(?:above|over|exceed(?:s|ing)?|(?:more|greater|higher|larger) than|beyond|from|at least)\s+{_MONEY}|{_MONEY}\s+(?:or|and)\s+(?:more|above|over|higher|up)\b", re.IGNORECASE)
+    rf"\b(?:above|over|exceed(?:s|ing)?|(?:more|greater|higher|larger) than|beyond|from|at least)\s+{_MONEY}|{_MONEY}\s*(?:\([^)]*\)\s*)?\b(?:or|and)\s+(?:more|above|over|higher|up)\b", re.IGNORECASE)
 
 
 def _approval_figures(text: str) -> list[str]:
@@ -358,12 +358,12 @@ def declined(answer: str) -> bool:
 
 
 def approval_limit_in(text: str) -> float | None:
-    """The lowest dollar figure in the sentences about an approval limit, if there is one."""
+    """The lowest amount in the sentences about an approval limit, if there is one."""
     found = [
         float(n.replace(",", ""))
         for clause in re.split(r"(?<!\d)\.|\.(?!\d)|[!?\n;]+", text or "")
         if re.search(r"approv|sign-?off", clause, re.IGNORECASE)
-        for n in re.findall(("" if re.search(r"limit|threshold", clause, re.IGNORECASE) else r"(?i:above|over|more than|exceeding|from)\s+") + r"\$(\d+(?:,\d{3})*(?:\.\d+)?)", clause)
+        for n in re.findall(("" if re.search(r"limit|threshold", clause, re.IGNORECASE) else r"(?i:above|over|more than|exceeding|from)\s+") + r"[$€£]\s?(\d+(?:,\d{3})*(?:\.\d+)?)", clause)
     ]
     return min(found) if found else None
 
@@ -967,14 +967,18 @@ class DiscoveryStage:
             "spells it out.\n"
             "3. Whenever the client/personas did NOT specify a behavior, add an explicit decision in `decisions` "
             "with `is_default: true`, `source: 'default'`, and a clear `reason`. Every rule with a limit (amount, date, time, count) "
-            "must say in its own text what happens exactly at the limit; if nobody said, choose, and record the choice as such a decision.\n"
+            "must say in its own text what happens exactly at the limit; if nobody said, choose, and record the choice as such a decision. "
+            "`is_default` of a rule speaks for the whole rule: when a rule rests on an answer but you add a detail nobody gave (what counts as proof, "
+            "a fee that is or is not included, what an unanswered question left open), put that detail in `decisions` as a default of its own, "
+            "with its reason, and name the question if one was asked and not answered.\n"
             "4. Preserve every exact number, date window, fee, cap, channel, and edge case from the Q&A, the resources and the "
             "request. A rule must state its own figures (`a $6 credit`), never only name the document that holds them "
             "(`the credit in policy B1`): the builder and the examiner see nothing but this mold.\n"
             "5. If this is a `change` order, start from previous_mold, update all changed rules/limits, "
             "list any explicitly removed/deleted prior rule IDs in `retired_rules`, and list exact diffs in `change_notes`. "
             "An earlier rule or decision you leave out stays in force; to replace a decision, return it again under the same `topic`. Customers "
-            "wait for this answer, so be brief: in `rules` and `decisions` return only those the change adds or alters, whole and under their "
+            "wait for this answer, so be brief. A ticket opened before the change keeps the rules it was opened under, also while it waits for an "
+            "approval or a photo, unless a person says otherwise: the app is built that way, so never decide the opposite. In `rules` and `decisions` return only those the change adds or alters, whole and under their "
             "old id, and leave out every rule, decision, payload schema and tool output that stays as it was.\n"
             "6. `assumed_tool_outputs`: for every read tool (get, find, search) with no entry in sample_tool_outputs, or one that shows no record, one example answer built "
             "from its description: every field the description names, under the plainest name for it, and amounts in the unit it gives. Add a "
@@ -1642,6 +1646,7 @@ class DiscoveryStage:
             decisions=decisions,
             services=service_tools,
             approval_limit_usd=approval_limit,
+            other_approval_limits=sorted(f for f in figures if approval_limit is not None and round(f, 2) > round(approval_limit, 2)),
             approval_channel=data.get("approval_channel") or (previous_mold.approval_channel if previous_mold else None),
             reply_signature=data.get("reply_signature") or (previous_mold.reply_signature if previous_mold else None),
             change_notes=_texts(data.get("change_notes")),
@@ -1651,7 +1656,7 @@ class DiscoveryStage:
         )
         if previous_mold is not None:
             # As with the rules: a decision the model left out still holds, unless the value it records has changed.
-            changed = {name for name in ("approval_limit_usd", "delivery_kinds") if getattr(mold, name) != getattr(previous_mold, name)}
+            changed = {name for name in ("approval_limit_usd", "other_approval_limits", "delivery_kinds") if getattr(mold, name) != getattr(previous_mold, name)}
             changed |= {f"payload_schema:{k}" for k, v in previous_mold.payload_schemas.items() if payload_schemas.get(k) != v}
             changed |= {d.topic.strip().lower() for d in decisions}
             mold.decisions += [d for d in previous_mold.decisions if d.topic.strip().lower() not in changed]

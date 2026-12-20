@@ -202,6 +202,10 @@ def _amounts_are_cents(tool: dict[str, Any], properties: dict[str, Any]) -> bool
     return True if "integer" in types else None
 
 
+AMOUNT_FIELDS = ("amount", "amount_cents", "amount_usd", "amount_eur", "amount_gbp")
+CURRENCY_ENDINGS = ("_usd", "_dollars", "_eur", "_euros", "_gbp", "_pounds")  # an amount in whole units of money
+
+
 class ApprovalGuardError(PermissionError):
     """Raised when a money-moving tool call exceeds APP_APPROVAL_LIMIT_USD without approval."""
 
@@ -260,6 +264,7 @@ class StateStore:
                         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                     );
                     CREATE TABLE IF NOT EXISTS approvals (approval_id TEXT PRIMARY KEY, amount REAL);
+                    CREATE TABLE IF NOT EXISTS approval_units (approval_id TEXT PRIMARY KEY, per_unit INTEGER);
                     CREATE TABLE IF NOT EXISTS first_limits (key TEXT PRIMARY KEY, limit_usd REAL);
                     CREATE TABLE IF NOT EXISTS approval_subjects (approval_id TEXT PRIMARY KEY, text TEXT);
                     CREATE TABLE IF NOT EXISTS approval_uses (idempotency_key TEXT PRIMARY KEY, approval_id TEXT, paid_usd REAL);
@@ -286,11 +291,14 @@ class StateStore:
                 "INSERT INTO approvals VALUES (?1, COALESCE(?2, ?3)) ON CONFLICT (approval_id) DO UPDATE SET amount = COALESCE(?2, amount, ?3)",
                 (key, self._amount_of(obj), asked),
             )
+            named = next((k for k in AMOUNT_FIELDS if k != "amount" and obj.get(k) is not None), None)
+            if named and obj.get("amount") is None:  # the field's own name says the unit; `amount` alone does not
+                conn.execute("INSERT OR REPLACE INTO approval_units VALUES (?, ?)", (key, 100 if named == "amount_cents" else 1))
         self.note_approval_subject(key, obj.get("subject"))
 
     @staticmethod
     def _amount_of(obj: Any) -> float | None:
-        for name in ("amount", "amount_cents", "amount_usd") if isinstance(obj, dict) else ():
+        for name in AMOUNT_FIELDS if isinstance(obj, dict) else ():
             try:
                 value = float(obj[name])
             except (KeyError, TypeError, ValueError):
@@ -298,6 +306,12 @@ class StateStore:
             if math.isfinite(value):
                 return value
         return None
+
+    def approval_unit(self, approval_id: str) -> int | None:
+        """100 if the approval named its amount in cents, 1 if in whole money, None if it did not say."""
+        with closing(self._connect()) as conn, conn:
+            row = conn.execute("SELECT per_unit FROM approval_units WHERE approval_id = ?", (approval_id,)).fetchone()
+        return int(row[0]) if row else None
 
     def note_approval_subject(self, approval_id: str, about: Any) -> None:
         """Keep what an approval was asked for; the request comes first and says the most."""
@@ -683,6 +697,10 @@ class ProductWorldClient:
         self.max_retries = max_retries
         self.overall_timeout_seconds = overall_timeout_seconds
         self.approval_limit_usd = approval_limit_usd
+        # Higher limits the client's rules name for other payments. The app must say which one it applies.
+        self.other_approval_limits = {
+            self._to_dec(x) for x in os.getenv("APP_OTHER_APPROVAL_LIMITS", "").split(",") if x.strip()
+        }
         # Sim Hours services take `amount` in minor units; the limit is in dollars.
         self.amounts_in_cents = os.getenv("APP_AMOUNTS_IN_CENTS", "") == "1"
         self._session_id: str | None = None
@@ -969,7 +987,7 @@ class ProductWorldClient:
         found: list[Decimal] = []
         had_invalid = False
         dollar_keys = {
-            "amount", "amounts", "amount_usd", "refund", "refund_amount", "refund_usd",
+            "amount", "amounts", "refund", "refund_amount", "refund_usd",
             "credit_amount", "credit_usd", "payout_amount", "payout_usd",
             "total", "total_usd", "value", "value_usd",
         }
@@ -978,10 +996,9 @@ class ProductWorldClient:
             # Exclude shipping keys here so shipping_usd/shipping_cents are NEVER double-counted!
             if "shipping" in k:
                 continue
-            is_cents_key = k == "cents" or k.endswith("_cents") or (
-                bare_cents and k in dollar_keys and not k.endswith("_usd")
-            )
-            is_dollar_key = k in dollar_keys or k.endswith("_usd") or k.endswith("_dollars")
+            named = k.endswith(CURRENCY_ENDINGS)
+            is_cents_key = k == "cents" or k.endswith("_cents") or (bare_cents and k in dollar_keys and not named)
+            is_dollar_key = k in dollar_keys or named
             if isinstance(val, dict):
                 sub_f, sub_inv = self._extract_amounts_usd(val, depth + 1, bare_cents=bare_cents)
                 found.extend(sub_f)
@@ -1068,6 +1085,7 @@ class ProductWorldClient:
         *,
         idempotency_key: str = "",
         force_write: bool = False,
+        limit_usd: Any = None,
     ) -> tuple[str, float, float] | None:
         """Raise if the payment needs an approval it does not have; return the approval, if one is used, with the dollars
         to pay and the dollars it covers."""
@@ -1097,6 +1115,8 @@ class ProductWorldClient:
         # A ticket first seen before a change order moved the limit, up or down, keeps the limit it came in under.
         first = self._first_limit.get()
         limit_dec = Decimal(str(self.approval_limit_usd if first is None else first)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if limit_usd is not None and self._to_dec(limit_usd) in self.other_approval_limits:
+            limit_dec = max(limit_dec, self._to_dec(limit_usd))  # never a limit the client did not name
         if effective_total <= limit_dec:
             return None
         if approved_override:
@@ -1105,6 +1125,8 @@ class ProductWorldClient:
                 return approval[1], float(effective_total), float(approval[0])
         raise ApprovalGuardError(
             f"Runtime safety guard blocked '{tool_name}' for ${effective_total:.2f} > approval limit ${limit_dec:.2f} without approval"
+            + (f" (if another limit applies to this payment, pass limit_usd=; the client named {sorted(map(float, self.other_approval_limits))})"
+               if self.other_approval_limits and limit_usd is None else "")
         )
 
     @staticmethod
@@ -1141,7 +1163,9 @@ class ProductWorldClient:
             if amount is None:
                 if not used:  # it named no amount, so it covers one payment
                     fits.append((Decimal("Infinity"), approval_id))
-            elif total_usd + self._to_dec(used) <= (covers := self._to_dec(amount) / (100 if in_cents else 1)):
+            elif total_usd + self._to_dec(used) <= (
+                covers := self._to_dec(amount) / (self.store.approval_unit(approval_id) or (100 if in_cents else 1))
+            ):
                 fits.append((covers, approval_id))
         return min(fits) if fits else None
 
@@ -1191,9 +1215,12 @@ class ProductWorldClient:
         *,
         idempotency_key: str | None = None,
         approved_override: bool = False,
+        limit_usd: float | None = None,
     ) -> Any:
+        """`limit_usd` names the approval limit of the rule this payment falls under, if that is not the lowest one."""
         try:
-            return await self._call_tool(name, arguments, idempotency_key=idempotency_key, approved_override=approved_override)
+            return await self._call_tool(
+                name, arguments, idempotency_key=idempotency_key, approved_override=approved_override, limit_usd=limit_usd)
         except (httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
             down = not isinstance(exc, RuntimeError) or self._is_transient_message(str(exc)) or "exhausted retries" in str(exc)
             if down and (seen := self._outage.get()) is not None:
@@ -1207,8 +1234,10 @@ class ProductWorldClient:
         *,
         idempotency_key: str | None = None,
         approved_override: bool = False,
+        limit_usd: float | None = None,
     ) -> Any:
         args = dict(arguments or {})
+        limit_usd = args.pop("limit_usd", None) or limit_usd  # as with approved_override below: never sent to the service
         idempotency_key = idempotency_key or args.get("idempotency_key")  # the services take it as a field, so apps put it there too
         # Apps put this one there too. It never goes to the service, and the client's approval must be on record either way.
         approved_override = args.pop("approved_override", False) is True or approved_override
@@ -1219,7 +1248,7 @@ class ProductWorldClient:
         key = str(idempotency_key or "")
         try:
             approval = self._check_approval_guard(
-                name, args, approved_override=approved_override, idempotency_key=key, force_write=schema_write
+                name, args, approved_override=approved_override, idempotency_key=key, force_write=schema_write, limit_usd=limit_usd
             )
         except ApprovalGuardError:
             # Until the schemas are loaded an amount in cents reads as dollars, 100 times too large.
@@ -1234,7 +1263,7 @@ class ProductWorldClient:
             except Exception:
                 pass
             approval = self._check_approval_guard(
-                name, args, approved_override=approved_override, idempotency_key=key, force_write=schema_write
+                name, args, approved_override=approved_override, idempotency_key=key, force_write=schema_write, limit_usd=limit_usd
             )
         # Fail closed: NEVER execute or retry a state-changing tool without an explicit idempotency key!
         if not is_ro and not (idempotency_key and str(idempotency_key).strip()):
@@ -1247,7 +1276,7 @@ class ProductWorldClient:
         if listed_write or self._pays(name):
             is_ro = is_ro and not listed_write
             approval = self._check_approval_guard(
-                name, args, approved_override=approved_override, idempotency_key=key, force_write=listed_write
+                name, args, approved_override=approved_override, idempotency_key=key, force_write=listed_write, limit_usd=limit_usd
             )
             if listed_write and not (idempotency_key and str(idempotency_key).strip()):
                 raise ValueError(f"State-changing tool '{name}' requires a non-empty idempotency_key")
@@ -2191,6 +2220,7 @@ def create_product_app(
             if isinstance(lower, (int, float)):
                 # A change order lowered the limit but its build failed: this version must not pay past the new one.
                 world.approval_limit_usd = min(float(lower), world.approval_limit_usd if world.approval_limit_usd is not None else math.inf)
+                world.other_approval_limits = set()
             tok = body.get("world_app_token")
             if isinstance(tok, str) and tok:
                 world.set_token(tok)

@@ -1,0 +1,8 @@
+Released v1 (28ecb0db) with one thing changed, against its own checks and mock as they were (443bf25): line 348 of rules.py no longer compares the name of the person who decided.
+Run by hand on 20 December 2026, without a model: pytest -q --tb=no test_holdout.py
+
+
+................F...............................                         [100%]
+=========================== short test summary info ============================
+FAILED test_holdout.py::test_rejected_or_mismatched_approval_moves_no_money[b5-approved-Tom\xe1s-None]
+1 failed, 47 passed in 3.78s

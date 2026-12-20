@@ -30,7 +30,8 @@ were released.
 | R20 weekly report | "skips, pauses and swaps per delivery day" | A pause counts once in each week it covers | Not asked |
 
 R10, R11 and R15 move money, so a client should confirm those three first. One marked default mattered most: R16 (`is_default: true`) has the app
-"verify the expected approver". The app compared names, the names were spelled differently, and three approved refunds were never paid
+"verify the expected approver". One of our own checks demanded that too. Sim Hours names every decider of this client `aoife`, so the app refused every
+approval it had asked of "Aoife" or of Tomás, and three approved refunds were never paid
 (`CLAIMS.md`, gap 1).
 
 The mold of the change order (`larkspur-pantry-063a36-v2.yaml`) keeps 16 of the 20 rules word for word, so the guesses above stand in it too. It
@@ -41,7 +42,8 @@ marked as a default, is the lowest of two limits and stops other refunds above 2
 although Aoife had named 300 euros (`CLAIMS.md`, gaps 3 and 9). The app does not always add the items up
 (`CLAIMS.md`, gap 3). The molds of attempts 2 and 3 were not read this way as a whole. One guess in attempt 3's is known:
 its R9 lets a final-sale box be refunded and cites `v1:Q33`, which is about the price of a missing meal. The two questions about final sale
-(`v1:Q30`, `v1:Q40`) got no answer.
+(`v1:Q30`, `v1:Q40`) got no answer. One is known in attempt 2's: its R13 says that an ordinary refund needs no approval at any amount, and cites `v1:Q29`,
+which is about the meal's price. We asked for the amount (`v1:Q35`) and got that same answer. It moves money and is not marked.
 
 The four Halden Trail molds mark no rule as a default. Their rules were written by hand for that client and each source was picked by
 keyword, so some sources do not state their rule (`CLAIMS.md`, gap 14).

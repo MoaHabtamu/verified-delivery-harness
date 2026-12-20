@@ -1,0 +1,24 @@
+Released v1 (28ecb0db, checks 443bf25) against the four checks in extra_checks.py, with holdout_harness.py from this repository: the mock now passes an outage on as the check wrote it.
+Run by hand on 20 December 2026, without a model: pytest -q test_extra.py
+
+
+.F..                                                                     [100%]
+=================================== FAILURES ===================================
+____________ test_the_sample_ticket_of_the_mold_with_its_own_words _____________
+test_extra.py:27: in test_the_sample_ticket_of_the_mold_with_its_own_words
+    assert refunds(w, "ORD-X2") + credits(w, "ORD-X2") == [1400], replies(w, "T-X2")
+E   AssertionError: [{'ticket_id': 'T-X2', 'text': 'Could you send a photo of the spoiled item?
+E     
+E     The Larkspur Pantry team', 'idempotency_key': 'idem_36617ccb6f9a2935cbd3553d'}]
+E   assert [] == [1400]
+E     
+E     Right contains one more item: 1400
+E     Use -v to get more diff
+==================================== PASSES ====================================
+_ test_another_customers_subscription_is_left_alone[subscription_skip-Please skip my box on Thursday 12 March for subscription SUB-X3.] _
+----------------------------- Captured stdout call -----------------------------
+OWNER subscription_skip 1
+_ test_another_customers_subscription_is_left_alone[subscription_cancel-Please cancel my subscription SUB-X3.] _
+----------------------------- Captured stdout call -----------------------------
+OWNER subscription_cancel 1
+1 failed, 3 passed in 1.79s

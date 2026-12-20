@@ -58,7 +58,7 @@ def changes() -> list[tuple[str, str, str, str, str]]:
     rows = list(map(json.loads, (ROOT / live).read_text(encoding="utf-8").splitlines()))
     k = next(i for i, r in enumerate(rows) if r["model"] == "safe-degraded-fallback")
     when = [datetime.fromisoformat(r["timestamp"]) for r in rows[k - 1:k + 1]]
-    fallback = f"${fcost:.2f}, built {(when[1] - when[0]).total_seconds():.2f} s after the last failed gate, {rows[k + 1]['duration_s']:.1f} s to check and {rows[k + 2]['duration_s']:.1f} s to go live"
+    fallback = f"${fcost:.2f}, built {(when[1] - when[0]).total_seconds():.2f} s after the last failed gate, then {rows[k + 2]['duration_s']:.1f} s to check it and go live ({rows[k + 1]['duration_s']:.1f} s of that for the check)"
     return [
         ("analyse, change orders", "GPT Sol", "no model: the change's plan is written from its rules (change-notes)",
          "In force from rehearsal 16 (19 December, 20:00 UTC). In rehearsal 15 the change ran out of time, and a plan that only repeats the new rules needs no model",

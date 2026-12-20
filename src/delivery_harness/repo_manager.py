@@ -198,12 +198,12 @@ class RepoManager:
                 return
             self.github.later(self.github.sync_issues, repo_dir.name, self._github_about(repo_dir.name), issues)
 
-    def mark_issue_implemented(self, repo_dir: Path, issue_id: str) -> None:
+    def mark_issue_implemented(self, repo_dir: Path, issue_id: str, status: str = "implemented") -> None:
         path = repo_dir / ".harness" / "issues" / f"ISSUE-{issue_id}.json"
         if not path.exists():
             return
         data = json.loads(path.read_text(encoding="utf-8"))
-        data["status"] = "implemented"
+        data["status"] = status
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         self._write_issues_index(path.parent)
 

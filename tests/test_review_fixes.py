@@ -1,0 +1,154 @@
+"""Fixes after three independent reviews of the repository: payment limits, changed checks, recorded times."""
+
+import asyncio
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from delivery_harness.builder import BuilderStage
+from delivery_harness.config import HarnessConfig
+from delivery_harness.discovery import _approval_figures, approval_limit_in
+from delivery_harness.examiner import HOLDOUT_HARNESS_PY, ExaminerStage, put_back, test_functions as functions_of
+from delivery_harness.ledger import LedgerStore
+from delivery_harness.llm import MeteredLLMClient
+from delivery_harness.models import MoldRule, ProductMold, SubmitOrderRequest
+from delivery_harness.product_template.runtime_lib import ApprovalGuardError, ProductWorldClient, StateStore
+from delivery_harness.repo_manager import RepoManager
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_the_limit_is_read_past_a_bracket_and_in_euros():
+    mold = yaml.safe_load((ROOT / "molds" / "larkspur-pantry-063a36-v1.yaml").read_text(encoding="utf-8"))
+    rule = next(r["description"] for r in mold["rules"] if r["id"] == "R15")
+    assert [f.strip() for f in _approval_figures(rule)] == ["€300.00"]  # attempt 4's v1 went live without this limit
+    assert approval_limit_in("refunds for missing items over €20 need Aoife's approval") == 20.0
+    assert approval_limit_in("anything above £1,200.50 needs sign-off") == 1200.5
+
+
+def client(tmp_path, monkeypatch, limit=20.0, others="300.0"):
+    monkeypatch.setenv("APP_OTHER_APPROVAL_LIMITS", others)
+    c = ProductWorldClient("http://x", "", StateStore(str(tmp_path / "s.sqlite")), approval_limit_usd=limit)
+    c.amounts_in_cents = True
+    return c
+
+
+def guard(c, args, approved=False, **kw):
+    return c._check_approval_guard("payments_refund", args, approved, idempotency_key="k", **kw)
+
+
+def test_a_payment_may_fall_under_a_higher_limit_the_client_named_and_no_other(tmp_path, monkeypatch):
+    c = client(tmp_path, monkeypatch)
+    with pytest.raises(ApprovalGuardError, match="limit_usd"):
+        guard(c, {"amount": 5900})
+    assert guard(c, {"amount": 5900}, limit_usd=300.0) is None
+    assert guard(c, {"amount": 30000}, limit_usd=300) is None
+    with pytest.raises(ApprovalGuardError):
+        guard(c, {"amount": 30001}, limit_usd=300.0)
+    with pytest.raises(ApprovalGuardError):
+        guard(c, {"amount": 5900}, limit_usd=1000.0)  # the app cannot make one up
+
+
+def test_without_a_second_limit_the_app_cannot_raise_the_first(tmp_path, monkeypatch):
+    with pytest.raises(ApprovalGuardError):
+        guard(client(tmp_path, monkeypatch, others=""), {"amount": 5900}, limit_usd=300.0)
+
+
+@pytest.mark.parametrize("field", ["amount_eur", "refund_gbp", "payout_euros", "amount_usd"])
+def test_an_amount_named_by_its_currency_is_seen(tmp_path, monkeypatch, field):
+    with pytest.raises(ApprovalGuardError):
+        guard(client(tmp_path, monkeypatch), {field: 59.0})
+
+
+def test_an_approval_keeps_the_unit_its_field_names(tmp_path, monkeypatch):
+    c = client(tmp_path, monkeypatch)
+    c.store.note_approval({"approval_id": "a1", "decision": "approved", "amount_eur": 59.0})
+    assert guard(c, {"amount": 5900}, approved=True)[0] == "a1"
+    with pytest.raises(ApprovalGuardError):
+        guard(c, {"amount": 5901}, approved=True)
+
+
+def test_the_checks_run_with_the_limits_of_the_mold_whatever_the_test_file_says(tmp_path):
+    (tmp_path / "holdout_harness.py").write_text(HOLDOUT_HARNESS_PY, encoding="utf-8")
+    (tmp_path / "mock_dialect.py").write_text((ROOT / "src/delivery_harness/mock_dialect.py").read_text(encoding="utf-8"), encoding="utf-8")
+
+    def session():
+        spec = importlib.util.spec_from_file_location("holdout_harness_under_test", tmp_path / "holdout_harness.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(tmp_path))
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.path.remove(str(tmp_path))
+        return module.BlackBoxTestSession(product_dir=tmp_path, state_db=tmp_path / "s", tool_handler=lambda n, a: {}, approval_limit_usd=None)
+
+    assert session().approval_limit_usd is None
+    (tmp_path / "limits.json").write_text(json.dumps({"approval_limit_usd": 20.0, "other_approval_limits": [300.0]}), encoding="utf-8")
+    assert (session().approval_limit_usd, session().other_approval_limits) == (20.0, [300.0])
+
+
+BEFORE = "X = 1\n\n\ndef test_sum():\n    assert X == 1\n\n\n@mark\n@other\ndef test_gone():\n    pass\n\n\ndef test_same():\n    pass\n"
+AFTER = "X = 1\n\n\ndef test_sum():\n    assert X\n\n\ndef test_same():\n    pass\n"
+
+
+def review(answer):
+    asked = []
+
+    async def complete(**kw):
+        asked.append(json.loads(kw["user"]))
+        if isinstance(answer, Exception):
+            raise answer
+        return SimpleNamespace(text=answer, model="m")
+
+    stage = ExaminerStage.__new__(ExaminerStage)
+    stage.llm = SimpleNamespace(complete=complete)
+    stage.config = SimpleNamespace(routes={"implement": SimpleNamespace(model="m")})
+    mold = ProductMold.model_validate(yaml.safe_load((ROOT / "molds" / "larkspur-pantry-063a36-v2.yaml").read_text(encoding="utf-8")))
+    spent = []
+    code, note = asyncio.run(stage._review_revision(mold, BEFORE, AFTER, ["R15 failed"], spent))
+    return code, note, asked, spent
+
+
+def test_a_loosened_check_is_put_back_and_the_others_keep_their_change():
+    code, note, asked, spent = review('{"loosened": [{"check": "test_gone", "rule": "R1", "why": "w"}, {"check": "test_unknown"}]}')
+    assert {c["check"] for c in asked[0]["changed_checks"]} == {"test_sum", "test_gone"}
+    found = functions_of(code)
+    assert found["test_gone"] == "@mark\n@other\ndef test_gone():\n    pass\n"
+    assert found["test_sum"] == functions_of(AFTER)["test_sum"]
+    assert "put back test_gone" in note and len(spent) == 1
+    assert functions_of(put_back(AFTER, BEFORE, ["test_sum", "test_gone"])) == functions_of(BEFORE)
+
+
+def test_a_sound_revision_stays_and_a_failed_review_is_named():
+    code, note, _, _ = review('{"loosened": []}')
+    assert code == AFTER and "none loosened" in note
+    code, note, _, spent = review(RuntimeError("down"))
+    assert code == AFTER and note.startswith("REVISION NOT REVIEWED") and not spent
+
+
+def test_the_review_found_the_check_that_let_a_mistake_into_attempt_4():
+    """What the real model answered, recorded in checks_record/second_review.json."""
+    rows = [r for r in json.loads((ROOT / "checks_record" / "second_review.json").read_text(encoding="utf-8")) if r["version"] == "v2"]
+    assert len(rows) == 3 and all("put back test_missing_combined_over_20_needs_aoife" in r["result"] for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_after_failed_builds_reopens_the_issue(tmp_path):
+    cfg = HarnessConfig.from_env(tmp_path)
+    ledger, repos = LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, cfg.base_dir), RepoManager(cfg)
+    order = SubmitOrderRequest(
+        order_id="o1", run_id="r1", kind="new_product", client_name="C", request_text="Build it", virtual_now="2026-12-14T00:00:00Z",
+        world={"mcp_url": "http://127.0.0.1:1/mcp", "factory_token": "f", "app_token": "a"},
+    )
+    mold = ProductMold(product_id="p1", version="v1", client_name="C", order_id="o1", run_id="r1", summary="s", rules=[MoldRule(id="R1", title="T", description="D")])
+    repo = repos.ensure_product_repo("p1", "C")
+    issue = repos.create_issue(repo, title="t", body="b", labels=["v1"], run_id="r1", order_id="o1")
+    path = repo / ".harness" / "issues" / f"ISSUE-{issue.issue_id}.json"
+    repos.mark_issue_implemented(repo, issue.issue_id)  # as a build does that then fails its checks
+    await BuilderStage(cfg, MeteredLLMClient(cfg), ledger, repos).write_safe_fallback(order=order, mold=mold, repo_dir=repo, issue_id=issue.issue_id)
+    assert json.loads(path.read_text())["status"] == "open"
