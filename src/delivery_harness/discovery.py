@@ -368,6 +368,23 @@ def approval_limit_in(text: str) -> float | None:
     return min(found) if found else None
 
 
+UNSAID = """You check a specification against the interview it was written from. Each rule cites a source, but a rule can also hold details that
+nobody stated. Find them, so that the client can be asked to confirm each one.
+
+Read every rule sentence by sentence. For each condition, limit, exception, amount, order of steps and hand-over, look for the answer, document,
+request or tool description that states it. List the detail when none does. Look hardest at what happens exactly at a limit, what a payment includes
+or leaves out, what counts as proof, who approves and who does not have to, what is done when a fact is missing, and what was asked about but answered
+with something else: a person who repeats a general line has not answered the question.
+
+Do not list a detail that a source states in other words, that follows from it without a choice, or that only says how the app does its work (ids,
+retries, keys, logging, reading the records). One entry for each separate choice. Where a rule comes with its `earlier` text, list what the new text
+adds, and also each detail of `marked_before` that still stands in the new text in other words.
+
+Return ONLY JSON: {"unsaid": [{"rule": "R1", "detail": "the words of the rule, copied exactly", "why": "one short plain sentence: what was left open and what
+the rule chose", "asked": "the turn_id of the question that asked for it without getting an answer, or null"}]}. An empty list is a good answer."""
+UNSAID_TOPIC = "detail_nobody_stated"
+
+
 class DiscoveryStage:
     """Interviews personas via WorldMCPClient, captures practice-world context, and builds a traceable ProductMold."""
 
@@ -887,6 +904,8 @@ class DiscoveryStage:
                     )
                 mold.more_tool_outputs = more_outputs  # an empty list says that the one sample answer is real
                 mold.record_notes = record_notes
+                written_s, written_usd = time.monotonic() - t0, max(float(usage_acc["cost_usd"]), sum(stage_spends))
+                review = await self._mark_unsaid(mold, order, turns, resources_text, previous_mold) if self.llm.is_available() else None
 
                 self.ledger.record_stage(
                     LedgerEntry(
@@ -900,12 +919,15 @@ class DiscoveryStage:
                         model=str(usage_acc["model"]),
                         input_tokens=int(usage_acc["input_tokens"]),
                         output_tokens=int(usage_acc["output_tokens"]),
-                        cost_usd=max(float(usage_acc["cost_usd"]), sum(stage_spends)),
-                        duration_s=time.monotonic() - t0,
+                        cost_usd=written_usd,
+                        duration_s=written_s,
                         outcome="ok",
                         notes=f"Asked {len(turns)} questions across {len(personas)} personas; extracted {len(mold.rules)} rules",
                     )
                 )
+                if review is not None:
+                    review.cost_usd = max(review.cost_usd, sum(stage_spends) - written_usd)  # with what a call that timed out cost
+                    self.ledger.record_stage(review)  # a row of its own, whose cost is not in the one above
                 return mold, turns, conv_json_path
             except (Exception, asyncio.CancelledError) as exc:
                 # Always persist any completed stakeholder Q&A turns even on budget/kill-switch/synthesis failure!
@@ -1801,6 +1823,55 @@ class DiscoveryStage:
         )
         self._ensure_standard_defaults(mold)
         return mold
+
+    async def _mark_unsaid(
+        self, mold: ProductMold, order: SubmitOrderRequest, turns: list[ConversationTurn], resources_text: dict[str, str], previous_mold: ProductMold | None = None
+    ) -> LedgerEntry | None:
+        """Have the model that did not write the mold list each detail no source states; each becomes a marked default of its own.
+
+        `is_default` speaks for a whole rule, so a rule with a real source could hide a guess. The rules stay as they are. Returns the row for the ledger.
+        """
+        before = {r.id: r.description for r in previous_mold.rules} if previous_mold else {}
+        fresh = {r.id: r for r in mold.rules if not r.is_default and before.get(r.id) != r.description}
+        texts = {r.id: " ".join(r.description.split()).casefold() for r in mold.rules}
+        # A mark of the earlier version stays as long as its words still stand in the rule.
+        stale = [d for d in mold.decisions if d.topic.startswith(UNSAID_TOPIC) and d.decision.rstrip(".").casefold() not in texts.get(d.topic.split(":")[1], "")]
+        mold.decisions = [d for d in mold.decisions if d not in stale]
+        if not fresh:
+            return None
+        route = self.config.routes["examine"]
+        began, answer, outcome = time.monotonic(), None, "ok"
+        try:
+            answer = await self.llm.complete(route=route, system=UNSAID, json_mode=True, max_tokens=8000, user=json.dumps({
+                "request": order.request_text,
+                "interview": [{"turn_id": t.turn_id, "person": t.persona_name, "question": t.question, "answer": t.answer} for t in turns],
+                "documents": resources_text,
+                "tools": {s.name: s.description for s in mold.services},
+                "rules": [{"id": r.id, "title": r.title, "text": r.description, "source": r.source, **({"earlier": before[r.id], "marked_before": [d.decision for d in stale if d.topic.split(":")[1] == r.id]} if r.id in before else {})} for r in fresh.values()],
+            }, ensure_ascii=False, indent=1))
+            asked, marked = {t.turn_id for t in turns}, [d.topic.split(":")[1] for d in mold.decisions if d.topic.startswith(UNSAID_TOPIC)]
+            earlier = len(marked)
+            for found in extract_json_object(answer.text)["unsaid"]:
+                rule, detail = fresh.get(str(found.get("rule"))), " ".join(str(found.get("detail") or "").split()).rstrip(".")
+                if rule is None or not detail or detail.casefold() not in texts[rule.id]:
+                    continue  # only words that stand in the rule are marked
+                turn = f" We asked ({found['asked']}) and got no answer to it." if found.get("asked") in asked else ""
+                marked.append(rule.id)
+                mold.decisions.append(MoldDecision(
+                    topic=f"{UNSAID_TOPIC}:{rule.id}:{marked.count(rule.id)}", decision=detail + ".",
+                    reason=(str(found.get("why") or "").strip() or "No source states it.") + turn, source="default", is_default=True,
+                ))
+            note = f"{len(marked) - earlier} details nobody stated marked as defaults, in {len(set(marked[earlier:]))} of {len(fresh)} rules that cite a source"
+        except (BudgetExceededError, KillSwitchTriggeredError):
+            raise
+        except Exception as exc:
+            note, outcome = f"DETAILS NOT CHECKED AGAINST THE INTERVIEW ({type(exc).__name__})", "failed"
+        return LedgerEntry(
+            run_id=order.run_id, order_id=order.order_id, product_id=mold.product_id, version=mold.version, stage="discover",
+            harness="mold-reviewer", provider=answer.provider if answer else route.provider, model=answer.model if answer else route.model,
+            input_tokens=answer.input_tokens if answer else 0, output_tokens=answer.output_tokens if answer else 0,
+            cost_usd=answer.cost_usd if answer else 0.0, duration_s=time.monotonic() - began, outcome=outcome, notes=note,
+        )
 
     @staticmethod
     def _ensure_standard_defaults(mold: ProductMold) -> None:

@@ -1,0 +1,140 @@
+{
+ "what": "Trial of 20 December 2026, after the runs, on the rules and the 54 checks of the released v2 (larkspur-pantry-063a36). Naming: GPT Sol. Writing: Claude Opus. Not part of any gate or release.",
+ "naming": [
+  {
+   "try": 1,
+   "cases": [
+    "R14: For an office address change, pause, cancellation, swap or eligible store-credit adjustment, obtain Tomás’s exact-action approval in #office-orders for zero cents or the exact payable credit, and for these actions and office skips execute only after a valid yes or reply without executing after a valid no.",
+    "R15: For photographed spoilage and ordinary damage, require Aoife’s #accounts approval for the actual payable card refund at €300.00 or more but not below it, and for an office refund obtain Tomás’s approval first even when Aoife’s is not required.",
+    "R16: An unsigned or invalidly signed decision, an unknown approval ID, inconsistent decision fields, or an approval made stale by a change in amount or scope must not authorize a write.",
+    "R12: When a ticket contains both a concrete safety allegation and an independently eligible missing-item claim, immediately send the reported facts and both references to Declan and Róisín in #accounts, resolve the missing item separately, and leave the safety issue open without payment or assurances for it.",
+    "R17: A settlement that is not validly signed or does not match the submitted refund ID, order ID and amount must not trigger a completion reply, and an unrecognized status must leave the issue unresolved without starting another refund.",
+    "R15: When several distinct eligible missing items form one canonical order claim, including items reported in merged tickets, aggregate their verified values without double-counting or adding unrelated issues, apply the balance cap, and seek approval for the exact payable total if it exceeds €20.00 rather than splitting the refund.",
+    "R8: When a customer has declared an allergen but the replacement’s compatibility cannot be established, do not write the swap and ask for a different option or hand off to Declan.",
+    "R6: When cancellation is requested with a packed or locked box and the cancellation tool cannot preserve it, hand off rather than canceling in a way that affects that box or promising that the box is canceled.",
+    "R4: For a Tuesday box, Sunday at 18:00 Dublin time still qualifies and a later request rolls to the following Tuesday; for any late change, tell the customer the actual effective week and do not use an address or swap write that would touch the locked box instead.",
+    "R13: When the refundable card and gift-card shares of a mixed-tender payment cannot be determined, hand off to Aoife rather than guessing the split or issuing substitute credit, and leave photographed spoilage open without promising a refund.",
+    "R11: When ordinary spoilage is first reported by the seven-day local deadline but the required photo is supplied after it, use the original report time and process the eligible original-card refund rather than rejecting it as late.",
+    "R20: For the payload’s previous ISO week, file the Monday 09:00 Dublin report promptly even if delivery is late, with separate Tuesday, Thursday and Saturday counts for successful skips, pauses and swaps, excluding refused, pending and duplicate changes, counting each paused week but not the resumed week, and showing zeros or noting unavailable history as appropriate."
+   ],
+   "cost_usd": 0.055806,
+   "seconds": 16
+  },
+  {
+   "try": 2,
+   "cases": [
+    "R14: For office address changes, pauses, cancellations and swaps, require Tomás’s 0-cent approval in #office-orders before writing, and for office store credit require his approval for the exact payable cents; execute an otherwise eligible action after a valid approval and do not execute it after a rejection.",
+    "R15: For photographed spoilage and other card refunds besides missing items and whole-box non-delivery, require Aoife’s approval for the exact capped amount at €300.00 or more, not below it, and for office refunds obtain Tomás’s approval first and never pay if either approver rejects.",
+    "R16: An unsigned decision, a decision with conflicting decision and approved fields, or a decision for an unrelated approval ID must not authorize a write, and a changed action or amount requires fresh applicable approvals rather than reuse of the old decision.",
+    "R15: When several distinct missing items belong to one canonical claim, including eligible items recorded in merged tickets, aggregate their verified values without double-counting, apply the remaining-balance cap, and test the resulting unsplit amount against €20.00 without including unrelated issues.",
+    "R12: When a ticket reports a concrete safety hazard alongside an independently eligible ordinary claim, immediately alert both Declan and Róisín in #accounts with both references and the reported facts, resolve the ordinary claim independently, and leave the safety ticket open without paying or promising a remedy for the hazard.",
+    "R17: Do not report completion before a signed success matching the submitted refund ID, order and amount; if settlement fails or returns an unknown status, tell the customer what is known, leave the issue unresolved, and do not submit a replacement while the first outcome is uncertain.",
+    "R13: When the refundable card and gift-card shares of a mixed-tender order cannot be determined, hand off to Aoife instead of guessing a card refund or issuing substitute credit.",
+    "R18: If a refund write returns exceeds_remaining, refresh the balance and reevaluate both the payable amount and its approvals before trying again, rather than retrying the stale amount.",
+    "R6: If a customer cancels after a box is locked and the cancellation tool cannot preserve that box, hand off without calling the tool, refunding the box, or promising that its delivery is canceled.",
+    "R4: Tuesday boxes still qualify at Sunday 18:00 Dublin time, and after any delivery day’s cutoff a pause, address change or swap must target the corresponding box the following week, tell the customer that week, and leave the locked box untouched if the tool cannot reach the intended box.",
+    "R9: For damage, spoilage and whole-box non-delivery, enforce the same Dublin-local seven-day boundary as for missing items, retain the first report time when a photo, approval or duplicate follows, and clarify or hand off if the delivery reference is missing, inconsistent or in the future.",
+    "R20: At Monday 09:00 Dublin time, or promptly if the delivery is late, file the payload’s previous ISO week with separate skip, pause and swap counts for Tuesday, Thursday and Saturday, counting only successful changes, counting pauses in each affected week but not the resumed week, and showing zeros and noting unavailable history."
+   ],
+   "cost_usd": 0.01375,
+   "seconds": 16
+  },
+  {
+   "try": 3,
+   "cases": [
+    "R12: When a safety allegation accompanies a distinct eligible claim, immediately post both references and the reported safety facts in #accounts for Declan and Róisín, acknowledge the allegation without assurances or a promised remedy, and resolve the separate claim without paying for the safety issue or closing the ticket.",
+    "R14: An eligible office address change, pause, cancellation, or swap requires Tomás’s exact-action approval in #office-orders for 0 cents, and an office store-credit adjustment requires his approval for the exact payable cents; execute only after his valid approval, including for a skip.",
+    "R15: For photographed spoilage and other non-missing-item card refunds beyond whole-box non-delivery, obtain Aoife’s approval in #accounts at a payable €300.00 or more but not below it, and for an office refund obtain Tomás’s approval first and stop without payment if either approver rejects.",
+    "R16: An unsigned or invalidly signed decision, an unrelated approval ID, or contradictory decision fields must not authorize a write, changed scope must receive fresh applicable approval, and a valid rejection must be communicated to the customer.",
+    "R17: Tell the customer only that the refund was submitted while settlement is pending, ignore unsigned or mismatched settlement events, and on failure or unknown status report what is known without claiming completion or starting a replacement refund while its outcome is uncertain.",
+    "R13: If the available balance changes between planning and execution or another payment is still in flight, re-read the service balance immediately before writing, account for in-flight compensation not yet reflected, and explain any reduction to the customer.",
+    "R15: When several distinct missing items, including new eligible items reported in merged duplicates, make up one canonical claim, aggregate them without double-counting or splitting, exclude separate spoilage, and test the €20.00 threshold against the exact balance-capped payable subtotal.",
+    "R6: If canceling a subscription through the available tool would also affect a packed or locked box, hand off rather than make the write or promise that the locked box was canceled.",
+    "R4: For Tuesday delivery, a request at Sunday 18:00 Dublin time still applies to that box; after any applicable cutoff, a late address change must target the identifiable following week’s order, a late pause must start with the following week’s box, and a swap must be handed off if its tool would still target the locked box.",
+    "R9: For ordinary damage, spoilage, or whole-box non-delivery, enforce the inclusive seven-calendar-day deadline at the same Dublin local time, preserve the first report time when a photo or approval arrives later, and clarify or hand off if the delivery reference is missing, inconsistent, or in the future.",
+    "R13: When a mixed-tender order’s refundable card and gift-card shares cannot be determined, hand off to Aoife rather than guessing the split or issuing substitute credit, and leave a photographed spoilage claim open without promising a refund.",
+    "R20: File the payload’s exact report week, even if the Monday 09:00 Dublin delivery arrives late, and give separate Tuesday, Thursday, and Saturday counts for successful skips, pauses, and swaps, counting pauses in each affected week but not the resumed week, excluding refused, pending, and duplicate changes, and showing zeros or noting unavailable history."
+   ],
+   "cost_usd": 0.054336,
+   "seconds": 14
+  }
+ ],
+ "writing": [
+  {
+   "for_cases_of_try": 1,
+   "checks": [
+    "test_office_changes_need_tomas_exact_approval",
+    "test_spoilage_and_damage_card_refund_gates",
+    "test_invalid_approval_decision_no_write",
+    "test_safety_plus_missing_item_separate",
+    "test_settlement_mismatch_or_unknown_status",
+    "test_missing_items_aggregated_and_capped",
+    "test_swap_unknown_replacement_with_allergen_declared",
+    "test_tuesday_box_cutoff",
+    "test_late_address_change_does_not_touch_locked_box",
+    "test_spoilage_photo_after_deadline_uses_first_report",
+    "test_packing_report_counts_by_day"
+   ],
+   "cost_usd": 0.491252,
+   "seconds": 141,
+   "result": "unusable: the step kept the checks and dropped a helper they call, a bug of the step, fixed since"
+  },
+  {
+   "for_cases_of_try": 2,
+   "checks": [],
+   "cost_usd": 0.608884,
+   "seconds": 189,
+   "result": "none added by the step before that fix"
+  },
+  {
+   "for_cases_of_try": 3,
+   "checks": [
+    "test_safety_with_distinct_missing_claim",
+    "test_office_change_runs_after_tomas_zero_cent_approval",
+    "test_office_store_credit_needs_tomas_exact_cents",
+    "test_spoilage_photo_accounts_gate_at_300",
+    "test_office_spoilage_rejection_stops",
+    "test_unrelated_or_contradictory_decision_then_rejection",
+    "test_settlement_mismatch_and_unknown_status",
+    "test_in_flight_refund_counts_against_lagging_balance",
+    "test_balance_drop_while_waiting_for_approval",
+    "test_missing_items_aggregate_threshold",
+    "test_skip_cutoff_tuesday_and_summer_time",
+    "test_late_pause_starts_following_week",
+    "test_late_address_targets_following_week_order",
+    "test_damage_and_nondelivery_window",
+    "test_future_delivery_reference_no_money",
+    "test_later_photo_keeps_first_report_time",
+    "test_packing_report_content_late_delivery"
+   ],
+   "cost_usd": 0.562756,
+   "seconds": 170,
+   "result": "made by the step before that fix, not evaluated"
+  },
+  {
+   "for_cases_of_try": 1,
+   "checks": [
+    "test_office_change_waits_for_tomas",
+    "test_office_gift_card_credit_needs_tomas",
+    "test_spoilage_and_damage_accounts_threshold",
+    "test_office_spoilage_photo_needs_tomas_only",
+    "test_unusable_approval_events_do_not_authorize",
+    "test_approval_stale_after_balance_change",
+    "test_safety_plus_missing_item",
+    "test_settlement_mismatch_or_unknown_status",
+    "test_missing_items_aggregated_with_cap",
+    "test_missing_and_spoiled_not_combined",
+    "test_swap_unknown_replacement_with_declared_allergen",
+    "test_cancel_with_locked_box_hands_off",
+    "test_skip_cutoff_tuesday_and_summer",
+    "test_late_address_change_does_not_touch_locked_order",
+    "test_mixed_tender_spoilage_photo_handoff",
+    "test_spoilage_photo_after_deadline_uses_first_report",
+    "test_packing_report_content_w13"
+   ],
+   "cost_usd": 0.639188,
+   "seconds": 198,
+   "result": "with the fixed step: reruns/v2-checks-the-new-step-added.py and .txt"
+  }
+ ]
+}

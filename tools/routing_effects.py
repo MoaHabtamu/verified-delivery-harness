@@ -77,6 +77,8 @@ def changes() -> list[tuple[str, str, str, str, str]]:
          f"Interim runs against Friday. Before: $0.00, no ticket read by a model in either interim run. After, in attempts 3 and 4: {read_by_model()}"),
         reviewer(),
         reader(),
+        marker(),
+        gap_finder(),
     ]
 
 
@@ -113,7 +115,28 @@ def reader() -> tuple[str, str, str, str, str]:
             f"Before, GPT Sol: {said('openai/gpt-6.2-sol')}. After, GLM 5.3 flash: {said('z-ai/glm-5.3-flash')}. The other messages are our own wording, so this shows a lower cost on these messages, not a better score")
 
 
-NOTE = ("These seven changes were made in the code or settings between runs, or by the fallback. The last was logged when it was decided. The others were logged afterwards, on 20 December, by `tools/routing_effects.py` through the ledger's own "
+def marker() -> tuple[str, str, str, str, str]:
+    """The new step that reads a mold against its interview, tried on the submitted one (tools/mark_molds.py)."""
+    tries = [json.loads((ROOT / "molds" / "marked-afterwards" / f"v1-try-{n}.json").read_text(encoding="utf-8")) for n in (1, 2, 3)]
+    found = " and ".join([", ".join(str(len(t["marked"])) for t in tries[:2]), str(len(tries[2]["marked"]))])
+    return ("discover, second reading of the mold", "nobody: the model that wrote the mold marked its own guesses", "Claude Opus reads what GPT Sol wrote",
+            "Decided on 20 December by a trial, after the last graded run; no graded run has used it. GPT Sol left guesses unmarked inside rules that cite a real answer",
+            f"Trial on the submitted v1 mold and its interview, {len(tries)} tries (`molds/marked-afterwards/`). Before: no guess marked inside its 15 rules that cite a source. "
+            f"After: {found} marked, for ${sum(t['row']['cost_usd'] for t in tries) / 3:.2f} and {sum(t['row']['duration_s'] for t in tries) / 3:.0f} s a try; 14 or 15 of the 20 on our hand-made list each time (`molds/README.md`)")
+
+
+def gap_finder() -> tuple[str, str, str, str, str]:
+    """The new step that looks for cases without a check, tried on the released v2's checks."""
+    trial = json.loads((ROOT / "checks_record" / "untested_cases.json").read_text(encoding="utf-8"))
+    named, wrote = trial["naming"], trial["writing"][-1]
+    return ("examine, cases without a check", "nobody: the examiner judged its own coverage", "GPT Sol names them, Claude Opus writes checks for them",
+            "Decided on 20 December by a trial, after the last graded run; no graded run has used it. Whole cases of v2 had no check, and it was released",
+            f"Trial on the released v2's 54 checks, with six rules broken one at a time. Before: one of the six was noticed. After: five, with {len(wrote['checks'])} added checks, for "
+            f"${sum(t['cost_usd'] for t in named) / len(named) + wrote['cost_usd']:.2f} and {sum(t['seconds'] for t in named) / len(named) + wrote['seconds']:.0f} s. Two of the added checks fail on a good app too, "
+            "which would cost a repair of the checks (`checks_record/reruns/v2-checks-the-new-step-added.txt`)")
+
+
+NOTE = ("These nine changes were made in the code or settings between runs, or by the fallback. The last four were decided on 20 December, after the runs, and logged then. The others were logged afterwards, on the same day, by `tools/routing_effects.py` through the ledger's own "
         "`record_routing_change`: \"Logged at\" is that moment, and each reason says when the change took effect. The figures are summed from the records by the same tool; one run of a stage can make several model calls.\n")
 
 

@@ -805,7 +805,7 @@ class ReleaseGate:
                 failure_summary.append(f"Uncovered mold rules (no passing holdout test): {', '.join(uncovered)}")
 
             # 3. Verified pass^k repeats covering EVERY declared money test + every test mapped to moves_money rules
-            money_rules = [r for r in mold.rules if r.moves_money]
+            money_rules = [r for r in mold.rules if r.guards_money]
             has_money_rules = len(money_rules) > 0
             declared_money_tests: list[str] = [
                 _base_test_name(str(t)) for t in money_tests_raw if str(t).strip()

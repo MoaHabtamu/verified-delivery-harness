@@ -16,7 +16,7 @@ from delivery_harness.discovery import DiscoveryStage, _approval_figures, approv
 from delivery_harness.examiner import HOLDOUT_HARNESS_PY, ExaminerStage, put_back, test_functions as functions_of
 from delivery_harness.ledger import LedgerStore
 from delivery_harness.llm import MeteredLLMClient
-from delivery_harness.models import MoldRule, ProductMold, SubmitOrderRequest
+from delivery_harness.models import ConversationTurn, MoldRule, ProductMold, SubmitOrderRequest
 from delivery_harness.product_template.runtime_lib import ApprovalGuardError, ProductWorldClient, StateStore
 from delivery_harness.repo_manager import RepoManager
 
@@ -170,3 +170,93 @@ async def test_a_fallback_after_failed_builds_reopens_the_issue(tmp_path):
     repos.mark_issue_implemented(repo, issue.issue_id)  # as a build does that then fails its checks
     await BuilderStage(cfg, MeteredLLMClient(cfg), ledger, repos).write_safe_fallback(order=order, mold=mold, repo_dir=repo, issue_id=issue.issue_id)
     assert json.loads(path.read_text())["status"] == "open"
+
+
+def _guessing(tmp_path, answer):
+    async def complete(**kw):
+        seen.append(kw)
+        if isinstance(answer, Exception):
+            raise answer
+        return SimpleNamespace(text=json.dumps({"unsaid": answer}), provider="openai", model="m", input_tokens=1, output_tokens=1, cost_usd=0.01)
+
+    seen: list[dict] = []
+    cfg = HarnessConfig.from_env(base_dir=tmp_path)
+    stage = DiscoveryStage(cfg, SimpleNamespace(complete=complete), None)  # type: ignore[arg-type]
+    order = SubmitOrderRequest.model_validate({"order_id": "o", "run_id": "r", "kind": "new_product", "client_name": "C", "request_text": "t", "virtual_now": "2026-03-09T10:00:00Z",
+                                               "world": {"mcp_url": "https://w.example.org/mcp", "factory_token": "f", "app_token": "a"}})
+    turns = [ConversationTurn(turn_id="v1:Q1", persona_id="a", persona_name="A", question="And a whole box?", answer="Ask me about refunds.")]
+    mold = ProductMold(product_id="p", version="v1", client_name="C", order_id="o", run_id="r", summary="s", rules=[
+        MoldRule(id="R1", title="Refund", description="Refund a missing meal at its price. A whole box\n  is refunded with delivery.", source="a:v1:Q1"),
+        MoldRule(id="R2", title="Guess", description="All of it is a guess.", source="default"),
+    ])
+    return stage, order, turns, mold, seen
+
+
+async def test_a_detail_nobody_stated_is_marked_inside_a_rule_that_cites_a_source(tmp_path):
+    stage, order, turns, mold, seen = _guessing(tmp_path, [
+        {"rule": "R1", "detail": "A whole box is refunded with delivery.", "why": "Nobody said what a whole box pays back.", "asked": "v1:Q1"},
+        {"rule": "R1", "detail": "Words that are not in the rule", "why": "made up", "asked": None},
+        {"rule": "R2", "detail": "All of it is a guess", "why": "already a default", "asked": None},
+    ])
+    text = mold.rules[0].description
+    row = await stage._mark_unsaid(mold, order, turns, {})
+    (marked,) = mold.decisions
+    assert (marked.topic, marked.decision, marked.source, marked.is_default) == ("detail_nobody_stated:R1:1", "A whole box is refunded with delivery.", "default", True)
+    assert marked.reason == "Nobody said what a whole box pays back. We asked (v1:Q1) and got no answer to it."
+    assert mold.rules[0].description == text and not mold.rules[0].is_default
+    assert [r["id"] for r in json.loads(seen[0]["user"])["rules"]] == ["R1"]  # a rule marked as a whole needs no second mark
+    assert seen[0]["route"] == stage.config.routes["examine"]  # not the model that wrote the mold
+    assert (row.harness, row.cost_usd, row.outcome) == ("mold-reviewer", 0.01, "ok") and "1 details nobody stated" in row.notes
+
+    # A change that rewrites R1 drops the marks of its old text; a rule it leaves alone keeps them and is not read again.
+    changed = mold.model_copy(deep=True)
+    assert await stage._mark_unsaid(changed, order, turns, {}, mold) is None and len(changed.decisions) == 1
+    changed.rules[0].description = "Refund a meal and the delivery. A whole box is refunded with delivery."
+    await stage._mark_unsaid(changed, order, turns, {}, mold)
+    assert [d.topic for d in changed.decisions] == ["detail_nobody_stated:R1:1", "detail_nobody_stated:R1:2"]  # the old mark, and one for the new text
+    assert json.loads(seen[-1]["user"])["rules"][0]["earlier"] == text
+    changed.rules[0].description = "Refund nothing."
+    await stage._mark_unsaid(changed, order, turns, {}, mold)
+    assert changed.decisions == []
+    assert json.loads(seen[-1]["user"])["rules"][0]["marked_before"] == ["A whole box is refunded with delivery."] * 2  # so a reworded guess is marked again
+
+
+async def test_a_mold_whose_details_could_not_be_checked_says_so(tmp_path):
+    stage, order, turns, mold, _ = _guessing(tmp_path, ValueError("no"))
+    row = await stage._mark_unsaid(mold, order, turns, {})
+    assert mold.decisions == [] and row.outcome == "failed" and row.notes.startswith("DETAILS NOT CHECKED AGAINST THE INTERVIEW")
+
+
+def test_checks_of_an_approval_rule_run_as_often_as_those_of_a_payment():
+    mold = yaml.safe_load((ROOT / "molds" / "larkspur-pantry-063a36-v2.yaml").read_text(encoding="utf-8"))
+    rules = [MoldRule.model_validate(r) for r in mold["rules"]]
+    assert {r.id for r in rules if r.guards_money and not r.moves_money} == {"R14", "R15", "R16"}  # the gate of attempt 4 did not add these by itself
+
+
+async def test_cases_no_check_tries_are_named_by_the_other_model_and_get_a_check(tmp_path):
+    checks = "import pytest\n\n\ndef test_a():\n    assert True\n"
+    answers = [json.dumps({"untested": [{"rule": "R1", "case": "a box that never came"}, {"rule": "R9", "case": "no such rule"}]}),
+               "```python\ndef _two():\n    return 2\n\n\ndef test_a():\n    assert 'changed'\n\n\n"
+               "@pytest.mark.parametrize('n', [2])\ndef test_b(n):\n    assert _two() == n\n\n\ndef test_d():\n    assert nobody_wrote_this()\n```"]
+    seen: list[dict] = []
+
+    async def complete(**kw):
+        seen.append(kw)
+        return SimpleNamespace(text=answers[len(seen) - 1], provider="openai", model="m", input_tokens=1, output_tokens=1, cost_usd=0.01)
+
+    cfg = HarnessConfig.from_env(base_dir=tmp_path)
+    stage = ExaminerStage(cfg, SimpleNamespace(complete=complete), None, None)  # type: ignore[arg-type]
+    mold = ProductMold(product_id="p", version="v1", client_name="C", order_id="o", run_id="r", summary="s", rules=[MoldRule(id="R1", title="t", description="d")])
+    spent: list = []
+    cases, note = await stage._untested(mold, checks, spent)
+    assert cases == ["R1: a box that never came"] and note.startswith("1 cases without a check")
+    assert seen[0]["route"] == cfg.routes["implement"]  # not the model that wrote the checks
+    (tmp_path / "holdout_harness.py").write_text("", encoding="utf-8")
+    longer, added, note = await stage._add_checks(cfg.routes["examine"], "", "{}", tmp_path, checks, cases, spent)
+    assert note == "1 checks added for them" and added == ["test_b"] and longer.startswith(checks) and "changed" not in longer  # an existing check is never replaced here
+    assert "def _two" in longer and "nobody_wrote_this" not in longer  # a helper comes along; a check that could only crash does not
+    assert len(spent) == 2
+
+    answers.append("```python\ndef test_c(no_such_fixture):\n    pass\n```")
+    assert await stage._add_checks(cfg.routes["examine"], "", "{}", tmp_path, checks, cases, spent) == (checks, [], "NO CHECK ADDED for them (they do not load)")
+    assert (tmp_path / "test_holdout.py").read_text(encoding="utf-8") == checks

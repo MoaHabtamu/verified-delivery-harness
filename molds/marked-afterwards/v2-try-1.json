@@ -1,0 +1,205 @@
+{
+ "row": {
+  "timestamp": "2026-12-20T02:24:58.626826+00:00",
+  "run_id": "01a28ffb-6b06-74ba-b4b8-21ab8afa3bc4",
+  "order_id": "larkspur-change-1",
+  "product_id": "larkspur-pantry-063a36",
+  "version": "v2",
+  "stage": "discover",
+  "harness": "mold-reviewer",
+  "provider": "openai",
+  "model": "anthropic/claude-opus-5.5",
+  "input_tokens": 5653,
+  "output_tokens": 2972,
+  "cost_usd": 0.082052,
+  "duration_s": 28.113367200996436,
+  "outcome": "ok",
+  "commit_sha": "",
+  "issue_id": "",
+  "notes": "11 details nobody stated marked as defaults, in 3 of 3 rules that cite a source"
+ },
+ "marked": [
+  {
+   "topic": "detail_nobody_stated:R1:1",
+   "decision": "A bare demand for money without a reason gets a focused question and no payment; if the customer explicitly says nothing was wrong, explain that there is no basis for a refund.",
+   "reason": "Nobody said what to do when a customer asks for money without a reason; the rule chose to ask one question, pay nothing and decline when nothing was wrong. We asked (v1:Q43) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R5:1",
+   "decision": "A two-week pause suppresses exactly two eligible weekly boxes and resumes in the third week, on the subscription’s delivery day.",
+   "reason": "Nobody said when deliveries restart after a pause; the rule chose to skip two boxes and restart in the third week. We asked (v1:Q17) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R5:2",
+   "decision": "If duration and restart are both absent, ask for one.",
+   "reason": "Nobody said what to do when a pause request gives no length or end date; the rule chose to ask the customer.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R6:1",
+   "decision": "Do not require a second confirmation or a consumer approval.",
+   "reason": "Nobody answered who must approve a cancellation; the rule chose that no one does, except on office orders. We asked (v1:Q19) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R7:1",
+   "decision": "If the address is missing or materially incomplete, ask only for the missing address details.",
+   "reason": "Nobody said what to confirm before changing an address; the rule chose to need nothing beyond a usable address. We asked (v1:Q20) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R8:1",
+   "decision": "If the declaration is missing or the replacement’s compatibility with a declared allergen cannot be established, do not assume safety; ask for a different option or hand off to Declan for a safe alternative.",
+   "reason": "Nobody said what to do when allergen facts are missing; the rule chose to ask for another option or hand off to Declan.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R9:1",
+   "decision": "a report exactly at that deadline qualifies, and a later report does not.",
+   "reason": "The policy says within 7 days but does not say what happens at the exact limit; the rule chose that a report at the deadline still counts.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R9:2",
+   "decision": "Report possible health or safety incidents regardless of the seven-day window.",
+   "reason": "Nobody answered where or how to report a meal that may have made someone ill; the rule chose to report it whatever the claim window. We asked (v1:Q51) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R10:1",
+   "decision": "For credible whole-box non-delivery after the delivery reference, refund the paid whole-box amount including delivery and packing.",
+   "reason": "Aoife was asked whether a whole-box refund includes delivery and packing and did not answer; the rule chose to include them. We asked (v1:Q30) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R10:2",
+   "decision": "a delivered_at value alone does not disprove non-delivery.",
+   "reason": "Nobody said what to check when a whole box never arrived; the rule chose to accept the claim despite a recorded delivery. We asked (v1:Q23) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R10:3",
+   "decision": "A final-sale flag alone does not deny a fulfillment claim.",
+   "reason": "Aoife was asked about final sale but only repeated the general refund line; the rule chose that final sale does not block a claim. We asked (v1:Q39) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R14:1",
+   "decision": "An approval at a different amount does not authorize this action or authorize a partial payment.",
+   "reason": "Tomás was asked whether an approval for one lunch covers two and only repeated his general line; the rule chose that it does not. We asked (v1:Q24) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R19:1",
+   "decision": "Use pending for ordinary waits, open for human handoff or health and safety, and solved only when every issue is resolved or definitively declined.",
+   "reason": "Nobody answered which ticket status to use while waiting; the rule chose these status meanings. We asked (v1:Q46) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R19:2",
+   "decision": "Route unresolved consumer money or pricing to Aoife, and unresolved kitchen or customer-care work to Declan or Róisín, using #accounts addressed to the responsible person.",
+   "reason": "Nobody answered where unresolved tickets go; the rule chose these people and the #accounts channel. We asked (v1:Q55) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R20:1",
+   "decision": "excluding refused, pending and duplicate changes.",
+   "reason": "Declan said only skips, pauses and swaps per delivery day; the rule chose which changes to leave out of the count. We asked (v1:Q27) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R4:1",
+   "decision": "A request received exactly at its cutoff still qualifies for the target box.",
+   "reason": "Nobody said which side of the cutoff a request at exactly the cutoff time falls on; the rule lets it count for the target box.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R11:1",
+   "decision": "including exactly the same local time on the seventh day.",
+   "reason": "The policy page says 'within 7 days' but not whether the exact end of the seventh day counts; the rule includes it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R11:2",
+   "decision": "A later photo does not reset or invalidate the original report time.",
+   "reason": "Nobody said whether a photo sent later changes the report time; the rule keeps the first report time.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R11:3",
+   "decision": "Accept an explicit statement in the ticket that a photo is attached or has been supplied.",
+   "reason": "Nobody said what counts as photo proof; the rule accepts the customer's statement that a photo was sent.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R11:4",
+   "decision": "even if it was discarded.",
+   "reason": "Nobody said what to do when the customer has thrown the item away; the rule still asks for a photo and moves no money.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R11:5",
+   "decision": "Hand off if the price cannot be established or if no supported original-card refund is available; do not issue store credit for spoilage.",
+   "reason": "The question about spoilage paid by gift card got a general line instead of an answer; the rule hands off and gives no credit. We asked (v2:Q6) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R11:6",
+   "decision": "Aoife’s approval in #accounts is required for a spoilage card refund of €300.00 or more, including exactly €300.00, and not for one below €300.00.",
+   "reason": "Aoife was asked which limit applies to spoilage card refunds and repeated her general line; the rule picks €300 including the exact amount. We asked (v2:Q9) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R11:7",
+   "decision": "Process any independently eligible missing-item issue without waiting for the spoilage photo, approval or settlement.",
+   "reason": "Nobody said whether a missing-item refund can go ahead while the spoilage part is still waiting; the rule handles it separately, now also not waiting for approval or settlement.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R15:1",
+   "decision": "add the verified values of all eligible missing items in the same order claim, including those reported in duplicate tickets merged into the canonical case.",
+   "reason": "Aoife was asked whether the €20 limit applies to the combined value and repeated her general line; the rule adds up all items, including those from merged tickets. We asked (v2:Q8) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R15:2",
+   "decision": "For whole-box non-delivery and every other card refund, including ordinary spoilage with a photo, request Aoife’s approval in #accounts for the actual payable amount at €300.00 (30000 cents) or more.",
+   "reason": "Aoife was asked whether a whole box that never arrived falls under the €20 limit and only restated the €300 line; the rule treats it under €300. We asked (v2:Q12) and got no answer to it.",
+   "source": "default",
+   "is_default": true
+  },
+  {
+   "topic": "detail_nobody_stated:R15:3",
+   "decision": "obtain both for the same exact action and amount before moving money. Neither approval substitutes for the other.",
+   "reason": "Nobody said that both approvals must cover the same action and amount or that one cannot replace the other; the rule requires both to match.",
+   "source": "default",
+   "is_default": true
+  }
+ ]
+}

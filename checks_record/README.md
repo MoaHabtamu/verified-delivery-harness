@@ -27,3 +27,7 @@ the gateway refused many GPT Sol calls, because our account may send it only 20 
 `reruns/rule_gap_checks.py` holds 14 checks written after attempt 4 for whole cases that v2's released checks leave out, with the expected results
 taken from its mold. `rule_gap_plant.py` removes or breaks one rule at a time; `v2-rule-gaps-planted.txt` is its output, and
 `v2-rule-gaps-live-limit.txt` is the 14 checks with the 20.00 limit v2 went live with. None of this took part in a gate or a release.
+
+`untested_cases.json` is a trial of the step the harness has since gained to find cases without a check, made on the released v2's rules and checks: what it named
+in three tries, the checks written for them, and the cost. `reruns/v2-checks-the-new-step-added.py` holds the checks of the one writing we evaluated, and the `.txt`
+beside it how they did against v2 and six broken copies of it. None of this took part in a gate or a release.

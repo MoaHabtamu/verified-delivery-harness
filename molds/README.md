@@ -6,7 +6,8 @@ in `conversations/`. `AUDIT.md` checks that no entry lacks a source or a reason 
 
 ## What the marks miss
 
-`is_default` marks a whole rule, so a rule with a real source can still hold a detail nobody said. After the run we read the submitted
+`is_default` marks a whole rule, so a rule with a real source can still hold a detail nobody said. The harness has since gained a step that marks such
+details one by one; `marked-afterwards/` shows what it finds in the two submitted molds (last section). After the run we read the submitted
 Friday mold (`larkspur-pantry-063a36-v1.yaml`) against its interview by hand and found these unmarked guesses. The molds are left as they
 were released.
 
@@ -49,3 +50,16 @@ which is about the meal's price. We asked for the amount (`v1:Q35`) and got that
 
 The four Halden Trail molds mark no rule as a default. Their rules were written by hand for that client and each source was picked by
 keyword, so some sources do not state their rule (`CLAIMS.md`, gap 14).
+
+## The same molds with their guesses marked, made afterwards
+
+`marked-afterwards/` was made on 20 December, after the runs, by `tools/mark_molds.py`. A second model (Claude Opus; GPT Sol wrote the molds) read each
+submitted Friday mold against its own interview and listed every detail that no answer, document or request states. Each became a decision with
+`is_default: true`, a reason, and the question that was asked without an answer, if there was one. The two `.yaml` files are full copies of the molds with the
+marks of the first try; the `.json` files hold three tries for v1 and one for v2, with their cost. v2 starts from v1's marks, as in a real change: a mark whose words
+still stand stays, and one that the change reworded is looked for again. The released molds above are unchanged, and nothing was built or
+released from these copies.
+
+Against the list above (20 details, where a row with two is counted twice), the three tries on v1 found 14, 15 and 15. They missed the same four each time: which
+ticket stays open when the order is unknown (R3), a permanent address change (R7), 0 cents for a free change (R14), and failures (R18). They also marked details we had
+not listed, such as: an approval for another amount does not count (R14), and a missing meal is refunded while a photo is awaited (R11).

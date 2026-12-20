@@ -9,6 +9,7 @@ into a physically separate git repository (`checks/<product_id>/`).
 from __future__ import annotations
 
 import ast
+import builtins
 import difflib
 import asyncio
 import json
@@ -22,7 +23,7 @@ from typing import Any
 
 from delivery_harness.builder import is_halden_domain, minimal_subprocess_env, uses_real_services
 
-from delivery_harness.config import HarnessConfig
+from delivery_harness.config import HarnessConfig, StageRoute
 from delivery_harness.ledger import LedgerStore
 from delivery_harness.llm import BudgetExceededError, EDIT_ANSWER, KillSwitchTriggeredError, MeteredLLMClient, apply_edits, code_tokens, extract_json_object, extract_python_code, is_edit_answer
 from delivery_harness.models import DELIVERY_STATUSES, RECORD_SHAPES, TICKET_SHAPE, LedgerEntry, ProductMold, SubmitOrderRequest
@@ -425,6 +426,81 @@ REVIEW_REVISION = (
 )
 
 
+CHECKS_BRIEF = (
+    "You are an independent QA Examiner writing BLACK-BOX holdout tests for a Verified Delivery Harness.\n"
+    "You have ONLY `mold.yaml` (never builder source code).\n"
+    "Write `test_holdout.py` using `from holdout_harness import BlackBoxTestSession`.\n"
+    "How `BlackBoxTestSession` works:\n"
+    "  with BlackBoxTestSession(product_dir=Path(os.environ['PRODUCT_APP_DIR']), "
+    "state_db=tmp_path / 'state.sqlite', tool_handler=state.handle_tool, "
+    "approval_limit_usd=...) as sess:\n"
+    "      r = sess.deliver(request_id='...', kind='...', virtual_now='...', payload={...})\n"
+    "      assert r.status_code == 200\n"
+    "CRITICAL:\n"
+    "1. Write TOP-LEVEL `def test_...` functions (do NOT nest inside classes).\n"
+    "2. NEVER import `app` or `rules` directly — ONLY call `sess.client.get('/health')` and `sess.deliver(...)`.\n"
+    "3. Match mock tool return JSON shapes strictly to `mold.sample_tool_outputs` and `mold.services` schemas! "
+    f"{RECORD_SHAPES}: for those tools the mock answers with exactly those fields and nesting. For every tool in "
+    "`mold.more_tool_outputs`, use the records in each of the forms shown there, word customers' messages like the real ones, "
+    "and expect nothing that needs another field: `BlackBoxTestSession` takes such fields out of the mock's answers. "
+    "Include common alias keys (e.g., both `id` and `<entity>_id`) when a response schema is ambiguous. Records must make sense "
+    "together in time: a customer writes about a box after it was delivered and asks to change one before it is, and no ticket is "
+    "dated after `virtual_now`. Spell an id the same way, capitals included, in the customer's text, the records and the events.\n"
+    "4. Use a single module-scoped fixture with a `reset()` method on mock state for speed. The app's own "
+    "database persists for the whole module and `reset()` does NOT clear it: the app answers a repeated "
+    "`request_id` from memory and remembers tickets, orders and events. So every test must use its own "
+    "unique ids (e.g. `req-t07-1`, `T-t07`, `ORD-t07`, `ev-t07`), never ids another test used. Ids the mock hands out "
+    "(approval, refund, credit) must also never repeat: do not restart their counter in `reset()`. "
+    "Call `reset()` first in every test, and assert only on records with the test's own ids: `no refund for cus-t07`, never "
+    "`no refunds at all`.\n"
+    "5. Write concrete tests covering EVERY rule ID in `mold.rules` and EVERY delivery kind in `mold.delivery_kinds`.\n"
+    "6. Include tests for: exact-once `request_id` idempotency, re-sent business events under a NEW `request_id` "
+    "(same ticket/invoice/order re-delivered with a fresh `request_id` must NOT duplicate money/side effects or re-evaluate under a newer policy), "
+    "a second ticket about the same claim in other words (`still waiting for the refund of the X`), if a rule or a merge tool covers it, "
+    "duplicate `event_id` handling (and retry after failure; use the exact event payload fields in `mold.payload_schemas`), "
+    "an approval decision whose `subject` is worded differently from the request (it still counts: `approval_id` says which request it answers; "
+    "`by` is some other id than the name you pass, so never test who decided), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
+    "and exact off-by-one boundary equality checks (`== approval_limit`, `== window_days`, `== max_count`, `window_days + 1`, and for a time window also its first moment), "
+    "every entry of a schedule (each delivery day has its own cutoff) and, where times are local, a date in summer time, "
+    "one ticket that names two different items with the same problem, where their sum crosses a limit that neither crosses alone, "
+    "and for a report its content: make known changes first, then assert the exact period and every number it must give.\n"
+    "7. Note that `BlackBoxTestSession` runs the candidate WITHOUT live model keys (`BoundedExtractor.enabled` is False), "
+    "so write clear, realistic free-text inputs consistent with `mold.yaml` rules rather than obscure slang requiring a live LLM. "
+    "But customers do not write one sentence pattern: word every ticket in the file differently, and include in a table of ordinary "
+    "requests the item before and after the problem word (`the X was missing`, `missing X in <order>`, `<order> missing the X`), an item "
+    "named by part of its recorded name or in the plural, a number word and `2 x <price>` for quantity, a quoted price beside the "
+    "item, and one ticket with two different problems, each settled by its own rule. State the problem or request itself in plain "
+    "words: `was missing`, `missing`, `no X in my box`, `never arrived`, `spoiled`, `gone off`, `please skip`, `pause`, `cancel`, `swap X for Y`, `new "
+    "address: ...`. For a rarer phrase (`came without`, `no box on Saturday please`) the live app asks its model, which is off here, "
+    "so a check must not turn on one. In some tickets, put a fact a rule needs (`Photo attached.`) in a sentence of its own, "
+    "before or after the one that says what is wrong.\n"
+    "8. The mock world must answer like the real services (the builder is told the same): deliveries usually carry "
+    "ids only (`ticket_id`, `order_id`) and the app fetches the record with the read tool; "
+    f"{TICKET_SHAPE}; team chat channels are named without `#` (refuse a `#` "
+    "prefix with `channel_unknown`, as the real service does); a money `amount` is in the unit its tool schema "
+    "in `mold.services` gives (an integer `amount` is usually cents), and `tools/list` in the mock world already "
+    "lists `mold.services`. Assert on amounts in the tool's own unit. "
+    f"`r.json()['status']` is one of: {DELIVERY_STATUSES}.\n"
+    "9. Keep the file under 450 lines: one compact mock world, table-driven cases, no commentary.\n"
+)
+
+
+UNTESTED = (
+    "You are given a client's rules and the black-box checks written for them. A rule can have a check and still hold cases that no check tries, so that "
+    "a product which ignores that case passes. Go through every rule and name each such case. For each condition, exception, limit, approver, kind of "
+    "customer and kind of request the rule names, ask: if the product left this out or did the opposite, would an assertion in these checks fail? Read what "
+    "a check asserts, not its name. Look hardest at who must approve what and what happens after a yes and after a no, at rules that hold for several "
+    "kinds of request but are tried on one, at time limits, at money, and at the numbers a report must give. Leave out cases that cannot be seen from "
+    "outside through tool calls, answers and replies, and wording for which the rules leave a choice. Name at most 12, the costliest mistakes first. Return ONLY JSON: "
+    '{"untested": [{"rule": "<rule id>", "case": "<one sentence: the situation and what the rule requires in it>"}]}, with an empty list if there is none.'
+)
+ADD_CHECKS = (
+    "\nThe file below already loads. Independent review found cases of the rules that none of its checks tries. Write one new top-level `def test_...` for each case "
+    "(a parametrized one may cover several), with the file's own mock world, helpers and fixture, ids of its own, and the result the rules require. Skip a case "
+    "that the rules do not settle. Output ONLY the new functions, and any new helper they need, inside one ```python ... ``` block: they are appended to the file, which stays as it is."
+)
+
+
 def test_functions(code: str) -> dict[str, str]:
     """The source of each top-level test, decorators included."""
     lines = code.splitlines(keepends=True)
@@ -433,6 +509,41 @@ def test_functions(code: str) -> dict[str, str]:
         for node in ast.parse(code).body
         if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
     }
+
+
+def additions(code: str, new: str) -> tuple[str, list[str]]:
+    """What `new` adds to `code`: its tests and the helpers they need, without anything `code` already defines. Returns the text and the tests' names.
+
+    A test that uses a name neither of them defines is left out: pytest would collect it, and it would fail on every product.
+    """
+    def defined(node: ast.AST) -> set[str]:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return {node.name}
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return {(a.asname or a.name).split(".")[0] for a in node.names}
+        return {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+    have = set().union(*map(defined, ast.parse(code).body)) | set(dir(builtins))
+    lines = new.splitlines()
+    parts = []
+    for node in ast.parse(new).body:
+        names = defined(node)
+        if names and not names <= have:
+            first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+            parts.append((names, node, "\n".join(lines[first - 1 : node.end_lineno])))
+    while True:
+        known = have.union(*(names for names, _, _ in parts))
+        sound = []
+        for part in parts:
+            own = {n.id for n in ast.walk(part[1]) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
+            own |= {a.arg for a in ast.walk(part[1]) if isinstance(a, ast.arg)} | {h.name for h in ast.walk(part[1]) if isinstance(h, ast.ExceptHandler) and h.name}
+            own |= {name for n in ast.walk(part[1]) if n is not part[1] for name in (defined(n) if isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom)) else ())}
+            if {n.id for n in ast.walk(part[1]) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} <= known | own:
+                sound.append(part)
+        if len(sound) == len(parts):
+            break
+        parts = sound
+    return "\n\n\n".join(text for _, _, text in parts), [n.name for _, n, _ in parts if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")]
 
 
 SHARED = "(shared code)"
@@ -650,6 +761,50 @@ class ExaminerStage:
             return after, f"revision reviewed by {route.model}: {', '.join(touched)} changed, none loosened"
         return put_back(after, before, names), f"revision reviewed by {route.model}: put back {', '.join(names)}, which it found loosened"
 
+    async def _untested(self, mold: ProductMold, test_code: str, spent: list[tuple[Any, float]]) -> tuple[list[str], str]:
+        """Have the other model name the cases of the rules that no check tries. Returns them, and a note for the ledger."""
+        route = self.config.routes["implement"]
+        try:
+            began = time.monotonic()
+            answer = await self.llm.complete(route=route, system=UNTESTED, json_mode=True, max_tokens=6000, user=json.dumps({
+                "rules": [r.model_dump(mode="json") for r in mold.rules], "decisions": [d.model_dump(mode="json") for d in mold.decisions],
+                "approval_limit_usd": mold.approval_limit_usd, "checks": test_code,
+            }, indent=1))
+            spent.append((answer, time.monotonic() - began))
+            ids = {r.id for r in mold.rules}
+            cases = [f"{x['rule']}: {x['case']}" for x in extract_json_object(answer.text)["untested"] if str(x.get("rule")) in ids and str(x.get("case") or "").strip()]
+        except (BudgetExceededError, KillSwitchTriggeredError):
+            raise
+        except Exception as exc:
+            return [], f"CASES WITHOUT A CHECK NOT LOOKED FOR ({type(exc).__name__})"
+        return cases[:12], f"{len(cases[:12])} cases without a check named by {route.model}"
+
+    async def _add_checks(
+        self, route: StageRoute, system: str, mold_json: str, checks_dir: Path, test_code: str, cases: list[str], spent: list[tuple[Any, float]]
+    ) -> tuple[str, list[str], str]:
+        """The examiner's checks for those cases, added to the file. Returns the file, the names added, and a note; the file as it was if they do not load."""
+        why = "no usable check was written"
+        try:
+            began = time.monotonic()
+            answer = await self.llm.complete(
+                route=route, system=system + ADD_CHECKS, max_tokens=code_tokens(route.model),
+                user=f"{mold_json}\n\nThe file:\n```python\n{test_code}\n```\n\nCases without a check:\n" + "\n".join(f"- {c}" for c in cases),
+            )
+            spent.append((answer, time.monotonic() - began))
+            text, names = additions(test_code, extract_python_code(answer.text))
+            if names:
+                longer = f"{test_code.rstrip()}\n\n\n{text}\n"
+                _, problem = await asyncio.to_thread(self._validate_holdout_sync, checks_dir, longer)
+                if not problem:
+                    return longer, names, f"{len(names)} checks added for them"
+                why = "they do not load"
+        except (BudgetExceededError, KillSwitchTriggeredError):
+            raise
+        except Exception as exc:
+            why = type(exc).__name__
+        await asyncio.to_thread(self._validate_holdout_sync, checks_dir, test_code)  # it writes the file it validates
+        return test_code, [], f"NO CHECK ADDED for them ({why})"
+
     @staticmethod
     def _validate_holdout_sync(checks_dir: Path, test_code: str) -> tuple[list[str], str]:
         """Validate holdout Python syntax and pytest collection; return (collected_fn_names, error_msg)."""
@@ -719,63 +874,7 @@ class ExaminerStage:
             acc["model"] = resp.model
 
         # Call 1: Generate clean pytest source using BlackBoxTestSession
-        sys_code = (
-            "You are an independent QA Examiner writing BLACK-BOX holdout tests for a Verified Delivery Harness.\n"
-            "You have ONLY `mold.yaml` (never builder source code).\n"
-            "Write `test_holdout.py` using `from holdout_harness import BlackBoxTestSession`.\n"
-            "How `BlackBoxTestSession` works:\n"
-            "  with BlackBoxTestSession(product_dir=Path(os.environ['PRODUCT_APP_DIR']), "
-            "state_db=tmp_path / 'state.sqlite', tool_handler=state.handle_tool, "
-            "approval_limit_usd=...) as sess:\n"
-            "      r = sess.deliver(request_id='...', kind='...', virtual_now='...', payload={...})\n"
-            "      assert r.status_code == 200\n"
-            "CRITICAL:\n"
-            "1. Write TOP-LEVEL `def test_...` functions (do NOT nest inside classes).\n"
-            "2. NEVER import `app` or `rules` directly — ONLY call `sess.client.get('/health')` and `sess.deliver(...)`.\n"
-            "3. Match mock tool return JSON shapes strictly to `mold.sample_tool_outputs` and `mold.services` schemas! "
-            f"{RECORD_SHAPES}: for those tools the mock answers with exactly those fields and nesting. For every tool in "
-            "`mold.more_tool_outputs`, use the records in each of the forms shown there, word customers' messages like the real ones, "
-            "and expect nothing that needs another field: `BlackBoxTestSession` takes such fields out of the mock's answers. "
-            "Include common alias keys (e.g., both `id` and `<entity>_id`) when a response schema is ambiguous. Records must make sense "
-            "together in time: a customer writes about a box after it was delivered and asks to change one before it is, and no ticket is "
-            "dated after `virtual_now`. Spell an id the same way, capitals included, in the customer's text, the records and the events.\n"
-            "4. Use a single module-scoped fixture with a `reset()` method on mock state for speed. The app's own "
-            "database persists for the whole module and `reset()` does NOT clear it: the app answers a repeated "
-            "`request_id` from memory and remembers tickets, orders and events. So every test must use its own "
-            "unique ids (e.g. `req-t07-1`, `T-t07`, `ORD-t07`, `ev-t07`), never ids another test used. Ids the mock hands out "
-            "(approval, refund, credit) must also never repeat: do not restart their counter in `reset()`. "
-            "Call `reset()` first in every test, and assert only on records with the test's own ids: `no refund for cus-t07`, never "
-            "`no refunds at all`.\n"
-            "5. Write concrete tests covering EVERY rule ID in `mold.rules` and EVERY delivery kind in `mold.delivery_kinds`.\n"
-            "6. Include tests for: exact-once `request_id` idempotency, re-sent business events under a NEW `request_id` "
-            "(same ticket/invoice/order re-delivered with a fresh `request_id` must NOT duplicate money/side effects or re-evaluate under a newer policy), "
-            "a second ticket about the same claim in other words (`still waiting for the refund of the X`), if a rule or a merge tool covers it, "
-            "duplicate `event_id` handling (and retry after failure; use the exact event payload fields in `mold.payload_schemas`), "
-            "an approval decision whose `subject` is worded differently from the request (it still counts: `approval_id` says which request it answers; "
-            "`by` is some other id than the name you pass, so never test who decided), prompt injection inside customer text, EVERY escalation clause (safety/legal/dispute/limits), "
-            "and exact off-by-one boundary equality checks (`== approval_limit`, `== window_days`, `== max_count`, `window_days + 1`, and for a time window also its first moment), "
-            "every entry of a schedule (each delivery day has its own cutoff) and, where times are local, a date in summer time, "
-            "one ticket that names two different items with the same problem, where their sum crosses a limit that neither crosses alone, "
-            "and for a report its content: make known changes first, then assert the exact period and every number it must give.\n"
-            "7. Note that `BlackBoxTestSession` runs the candidate WITHOUT live model keys (`BoundedExtractor.enabled` is False), "
-            "so write clear, realistic free-text inputs consistent with `mold.yaml` rules rather than obscure slang requiring a live LLM. "
-            "But customers do not write one sentence pattern: word every ticket in the file differently, and include in a table of ordinary "
-            "requests the item before and after the problem word (`the X was missing`, `missing X in <order>`, `<order> missing the X`), an item "
-            "named by part of its recorded name or in the plural, a number word and `2 x <price>` for quantity, a quoted price beside the "
-            "item, and one ticket with two different problems, each settled by its own rule. State the problem or request itself in plain "
-            "words: `was missing`, `missing`, `no X in my box`, `never arrived`, `spoiled`, `gone off`, `please skip`, `pause`, `cancel`, `swap X for Y`, `new "
-            "address: ...`. For a rarer phrase (`came without`, `no box on Saturday please`) the live app asks its model, which is off here, "
-            "so a check must not turn on one. In some tickets, put a fact a rule needs (`Photo attached.`) in a sentence of its own, "
-            "before or after the one that says what is wrong.\n"
-            "8. The mock world must answer like the real services (the builder is told the same): deliveries usually carry "
-            "ids only (`ticket_id`, `order_id`) and the app fetches the record with the read tool; "
-            f"{TICKET_SHAPE}; team chat channels are named without `#` (refuse a `#` "
-            "prefix with `channel_unknown`, as the real service does); a money `amount` is in the unit its tool schema "
-            "in `mold.services` gives (an integer `amount` is usually cents), and `tools/list` in the mock world already "
-            "lists `mold.services`. Assert on amounts in the tool's own unit. "
-            f"`r.json()['status']` is one of: {DELIVERY_STATUSES}.\n"
-            "9. Keep the file under 450 lines: one compact mock world, table-driven cases, no commentary.\n"
-        )
+        sys_code = CHECKS_BRIEF
         whole_file = "Output ONLY valid Python code inside a ```python ... ``` block."
         user_payload = mold_json
         # From git, not from the folder: a file that failed validation stays there, uncommitted.
@@ -837,6 +936,14 @@ class ExaminerStage:
             if val_err3 or not defined_tests:
                 raise RuntimeError(f"the revised checks no longer load with the kept ones: {val_err3}")
 
+        if not repair_feedback and mold.version == "v1":  # two to three minutes, which customers would wait for during a change; its checks start from these
+            spent = acc.setdefault("reviews", [])
+            cases, acc["review"] = await self._untested(mold, test_code, spent)
+            if cases:
+                test_code, added, done = await self._add_checks(route, sys_code.removesuffix(whole_file), mold_json, checks_dir, test_code, cases, spent)
+                acc["review"] += f"; {done}"
+                defined_tests += added
+
         # Call 2: Extract honest coverage_map.json strictly from the generated test function names (with 1 JSON retry)
         sys_map = (
             "Given `mold.rules` and the exact `test_holdout.py` below, map each rule ID ONLY to the exact "
@@ -857,7 +964,7 @@ class ExaminerStage:
         last_err: str = ""
         defined_set = set(defined_tests)
         required_rule_ids = [r.id for r in mold.rules]
-        money_rule_ids = {r.id for r in mold.rules if r.moves_money}
+        money_rule_ids = {r.id for r in mold.rules if r.guards_money}
 
         for attempt in range(2):
             u = (

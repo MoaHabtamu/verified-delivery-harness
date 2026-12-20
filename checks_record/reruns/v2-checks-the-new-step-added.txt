@@ -1,0 +1,38 @@
+Released v2 (8f0637bc) with one rule at a time changed (the six changes of rule_gap_plant.py), against its own 54 checks (8784da7) plus the 41 cases
+of v2-checks-the-new-step-added.py. Run by hand on 20 December 2026, after attempt 4. A change is noticed if a check fails that passes with "no bug".
+
+no bug
+   added checks that fail:    test_cancel_with_locked_box_hands_off, test_missing_items_aggregated_with_cap, test_skip_cutoff_tuesday_and_summer, test_spoilage_and_damage_accounts_threshold, test_spoilage_photo_after_deadline_uses_first_report
+   released checks that fail: none
+   12 failed, 83 passed
+spoiled items need no approval, at any amount, for office and home customers
+   added checks that fail:    test_cancel_with_locked_box_hands_off, test_missing_items_aggregated_with_cap, test_office_spoilage_photo_needs_tomas_only, test_skip_cutoff_tuesday_and_summer, test_spoilage_and_damage_accounts_threshold, test_spoilage_photo_after_deadline_uses_first_report
+   released checks that fail: none
+   13 failed, 82 passed
+no seven-day limit for spoiled items and boxes that never came
+   added checks that fail:    test_cancel_with_locked_box_hands_off, test_missing_items_aggregated_with_cap, test_skip_cutoff_tuesday_and_summer, test_spoilage_and_damage_accounts_threshold, test_spoilage_photo_after_deadline_uses_first_report
+   released checks that fail: none
+   12 failed, 83 passed
+an office customer cancels without the approval of Tomás
+   added checks that fail:    test_cancel_with_locked_box_hands_off, test_missing_items_aggregated_with_cap, test_office_change_waits_for_tomas, test_skip_cutoff_tuesday_and_summer, test_spoilage_and_damage_accounts_threshold, test_spoilage_photo_after_deadline_uses_first_report
+   released checks that fail: none
+   14 failed, 81 passed
+no office approval for any change to a subscription
+   added checks that fail:    test_cancel_with_locked_box_hands_off, test_missing_items_aggregated_with_cap, test_office_change_waits_for_tomas, test_packing_report_content_w13, test_skip_cutoff_tuesday_and_summer, test_spoilage_and_damage_accounts_threshold, test_spoilage_photo_after_deadline_uses_first_report
+   released checks that fail: test_office_skip_needs_zero_cent_approval
+   24 failed, 71 passed
+the packing report always counts zero
+   added checks that fail:    test_cancel_with_locked_box_hands_off, test_missing_items_aggregated_with_cap, test_packing_report_content_w13, test_skip_cutoff_tuesday_and_summer, test_spoilage_and_damage_accounts_threshold, test_spoilage_photo_after_deadline_uses_first_report
+   released checks that fail: none
+   13 failed, 82 passed
+the packing report counts each change twice
+   added checks that fail:    test_cancel_with_locked_box_hands_off, test_missing_items_aggregated_with_cap, test_packing_report_content_w13, test_skip_cutoff_tuesday_and_summer, test_spoilage_and_damage_accounts_threshold, test_spoilage_photo_after_deadline_uses_first_report
+   released checks that fail: none
+   13 failed, 82 passed
+
+The 12 failures of the unchanged v2, read by hand:
+- 8 are the checks' fault: two sentences ("Skip the coming box", "everything in it smelled sour") that the app leaves to its model, which is off during
+  checks. With "Please skip my next box" and "was spoiled when it came" these eight pass.
+- 4 are faults of the released v2 against its own mold: of three missing items named in one list it refunds only one (g2), and of two only one (g5), instead of
+  adding them up (R15); it cancels a subscription at once although this week's box is locked, instead of
+  handing over (R6); and it does not refund a spoiled item whose photo comes in a second ticket after the seventh day (R11).

@@ -2630,9 +2630,10 @@ async def test_blind_r9_probes_all_closed(tmp_path: Path, monkeypatch: pytest.Mo
     )
     await disc_stage.run(order=ord_disc, product_id="disc-co", version="v1", world=StubWorldR9())  # type: ignore[arg-type]
     stages_d9 = [s for s in ledger.load_stages() if s.order_id == "ord-d9" and s.stage == "discover"]
-    assert len(stages_d9) == 1 and stages_d9[0].outcome == "ok"
+    # The interview and its mold, then the second model's reading of that mold, which this stub does not answer properly.
+    assert [(s.harness, s.outcome) for s in stages_d9] == [("builtin-discovery-agent", "ok"), ("mold-reviewer", "failed")]
     _, sql_spent_d9, _ = llm_disc._budget_ledger.snapshot()
-    assert stages_d9[0].cost_usd == pytest.approx(sql_spent_d9, rel=1e-4)
+    assert sum(s.cost_usd for s in stages_d9) == pytest.approx(sql_spent_d9, rel=1e-4)
     assert stages_d9[0].cost_usd > 0.005  # Includes swallowed follow-up timeout debits!
 
     # 4. Opus Blocker #1: All 5 non-$N currency wordings + exotic fallback preserve exact approval_limit_usd!

@@ -14,12 +14,13 @@ The front door (`src/delivery_harness/server.py`) is a Starlette + official `mcp
 
 - All Q&A turns persist verbatim to `conversations/<product_id>-<order_id>.json` and `.md` (even if a later step hits a budget or synthesis failure).
 - Discovery synthesizes `mold.yaml` with `delivery_kinds`, `payload_schemas`, `sample_tool_outputs`, and `rules` carrying `source`, `reason`, and `is_default`, checking each citation's turn, speaker, figures and tool names, and marking what fails as `is_default: true` (CLAIMS gap 3 says what this misses).
+- The examiner's model then reads the new mold against the interview and adds every detail nobody stated as a marked default of its own (`_mark_unsaid`, a ledger row with harness `mold-reviewer`). Added after Friday's runs.
 
 - The mold of each release is copied to `molds/`, whose README lists what `is_default` misses.
 
 ## 3. Stage Loop, Routing, and Ledger
 
-Orders execute seven tracked stages: `discover -> analyse -> examine -> implement -> evaluate -> practice -> deploy`, plus live `runtime_extract`. `practice` runs a new product that passed the gate against the client's practice copy; changes skip it. If the gate fails, the examiner may repair its own checks at most twice per order (twice more if they only miss too many planted bugs), and every repair is a commit in the checks repository. The builder's model then compares each changed check with the rules, and one it finds loosened is put back; its calls are ledger rows of their own (`check-reviewer`). No repair in the graded runs had this review, and one of them let a mistake through (CLAIMS gap 3).
+Orders execute seven tracked stages: `discover -> analyse -> examine -> implement -> evaluate -> practice -> deploy`, plus live `runtime_extract`. `practice` runs a new product that passed the gate against the client's practice copy; changes skip it. If the gate fails, the examiner may repair its own checks at most twice per order (twice more if they only miss too many planted bugs), and every repair is a commit in the checks repository. The builder's model then compares each changed check with the rules, and one it finds loosened is put back; its calls are ledger rows of their own (`check-reviewer`). For a new product the same model first names cases of the rules that no check tries, and the examiner adds checks for them before anything is judged (`_untested`, `_add_checks`; added after Friday's runs). No repair in the graded runs had this review, and one of them let a mistake through (CLAIMS gap 3).
 
 | Stage | Component | Default Provider / Model | Rationale |
 | :--- | :--- | :--- | :--- |

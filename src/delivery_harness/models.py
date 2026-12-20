@@ -205,6 +205,11 @@ class MoldRule(BaseModel):
         raw = str(v or "other").strip().lower()
         return raw if raw in ALLOWED_RULE_CATEGORIES else "other"
 
+    @property
+    def guards_money(self) -> bool:
+        """It pays, or it decides who must approve first: its checks run several times either way."""
+        return self.moves_money or self.category == "approval"
+
     @model_validator(mode="after")
     def _enforce_default_flag(self) -> "MoldRule":
         if str(self.source or "").strip().lower() == "default":
