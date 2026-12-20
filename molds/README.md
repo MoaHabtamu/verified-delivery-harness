@@ -17,7 +17,7 @@ were released.
 | R5 skip and pause | The request only names pausing | A two-week pause covers exactly two boxes; the week given to the tool is the first one delivered again | The tool takes one week and does not say which |
 | R6 cancel | The request only names cancelling | No second confirmation; a box already packed is handed to a person | The tool can cancel only the whole subscription |
 | R7 change of address | The request only names address changes | One order is changed; a permanent change is handed to a person | The tool changes one order |
-| R9 complaint window | The policy page says "within 7 days" | The seventh day counts to the minute; a later photo does not restart the clock | The page gives no hour |
+| R9 complaint window | Cited to the request, which names no window; the policy page says "within 7 days" | The seventh day counts to the minute; a later photo does not restart the clock | The page gives no hour |
 | R10 refunds | "Missing items are refunded to the card at the meal's price" | **A box that never came is refunded in full, with delivery and packing** | We asked twice (`v1:Q23`, `v1:Q30`) and got no answer to it |
 | R11 spoiled items | "only with a photo" | The customer's words "photo attached" count as the photo | The help desk tool shows no attachments |
 | R14 office orders | "any refund or change on an office order needs my approval" | A change that costs nothing is sent for approval as 0 cents | The approval tool asks for an amount |
@@ -36,7 +36,9 @@ claim together, Tomás is asked before Aoife (he did say "first", `v2:Q5`), and 
 released app does differently (`CLAIMS.md`, gap 3). Its `approval_limit_usd` of 20.00, also
 marked as a default, is the lowest of two limits and stops other refunds above 20.00 as well, against R15. In v1 the same field is empty
 although Aoife had named 300 euros (`CLAIMS.md`, gaps 3 and 9). The app does not always add the items up
-(`CLAIMS.md`, gap 3). The molds of attempts 2 and 3 were not read this way.
+(`CLAIMS.md`, gap 3). The molds of attempts 2 and 3 were not read this way as a whole. One guess in attempt 3's is known:
+its R9 lets a final-sale box be refunded and cites `v1:Q33`, which is about the price of a missing meal. The two questions about final sale
+(`v1:Q30`, `v1:Q40`) got no answer.
 
 The four Halden Trail molds mark no rule as a default. Their rules were written by hand for that client and each source was picked by
 keyword, so some sources do not state their rule (`CLAIMS.md`, gap 14).

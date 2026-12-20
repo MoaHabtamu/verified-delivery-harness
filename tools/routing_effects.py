@@ -16,7 +16,7 @@ def spent(where: list[tuple[str, str]], stage: str, model: str = "") -> tuple[in
 
 def each(where: list[tuple[str, str]], stage: str, model: str = "") -> str:
     n, cost, secs = spent(where, stage, model)
-    return f"{n} call{'s' * (n > 1)}, {secs / n:.1f} s and ${cost / n:.3f} each"
+    return f"{n} run{'s' * (n > 1)} of the stage, {secs / n:.1f} s and ${cost / n:.3f} each"
 
 
 def note() -> str:
@@ -33,7 +33,7 @@ def note() -> str:
          f"Before: {each(plan_before, 'analyse')} (replays 2 and 3 of rehearsal 13, rehearsal 15). After: {each(plan_after, 'analyse')} (rehearsal 16, attempt 4). Both changes planned this way passed the gate and went live"),
         ("`implement`, attempt 1", "GPT Sol", "`safe-degraded-fallback`, chosen by the harness itself",
          "Every one of its five builds had failed the checks",
-         f"Before: {n} builds, {secs:.0f} s and ${cost:.2f}, at most 17 of 35 checks, nothing to release. After: ${fcost:.2f}, time not measured, released. It moves no money, 1 of 42 outcomes was right and the run scored 42 (`ledger/sim_hours_grades.json`)"),
+         f"Before: {n} builds, {secs:.0f} s and ${cost:.2f}, at most 17 checks passed (of 34, later 35), nothing to release. After: ${fcost:.2f}, time not measured, released. It moves no money, 1 of 42 outcomes was right and the run scored 42 (`ledger/sim_hours_grades.json`)"),
         ("`implement` and `examine`, between rehearsals 12 and 13", "GLM 5.3 free for both (two repairs by GLM 5.3 flash)", "GPT Sol builds, Claude Opus writes the checks",
          "The free model's builds kept failing, and it was rate limited through its repairs",
          f"Before: building ${spent(free, 'implement')[1]:.3f}, checks {each(free, 'examine')}, best build 5 of 24 checks. After: building ${spent(paid, 'implement')[1]:.2f}, checks {each(paid, 'examine')}, three builds passed all 45 checks. Neither rehearsal released a model's build. The harness also changed in between, so not all of this is the models' doing"),
@@ -42,7 +42,7 @@ def note() -> str:
          "Before: $0.00 a release. After: $3.08 to $4.17 for each first version a model built (table above). On Larkspur Pantry the fallback scored 42 (attempt 1, stopped early) and the models' apps 61, 84 and 96. The harness was improved between attempts too"),
     ]
     lines = ["The harness logs a change of route in `ledger/routing_changes.jsonl` only if it is made through its own command, and none was. The four below were made in the code or "
-             "settings between runs, or by the fallback. The figures are summed from the stage rows by `tools/routing_effects.py`.", "",
+             "settings between runs, or by the fallback. The figures are summed from the stage rows by `tools/routing_effects.py`; one run of a stage can make several model calls.", "",
              "| Stage | Before | After | Reason | Measured effect |", "| :--- | :--- | :--- | :--- | :--- |"]
     return "\n".join(lines + ["| " + " | ".join(r) + " |" for r in table]) + "\n"
 

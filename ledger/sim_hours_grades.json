@@ -1913,5 +1913,28 @@
    }
   ],
   "misses": []
+ },
+ "contract_checks_scored_0": {
+  "source": "Sim Hours' list of this endpoint's runs (endpoint_runs), copied on 20 December 2026. The full report of these two could not be fetched then, so only the list's fields are here.",
+  "runs": [
+   {
+    "run": "factory-contract-check",
+    "run_id": "01a28c61-c841-7141-8417-b51dd6396eff",
+    "composite": 0,
+    "tier": "non_existent",
+    "status": "closed",
+    "started_at": "2026-12-19T03:39:08.499172+00:00",
+    "closed_at": "2026-12-19T03:46:36.872590+00:00"
+   },
+   {
+    "run": "factory-contract-check",
+    "run_id": "01a28c69-c9cd-7120-95b8-a538d823573d",
+    "composite": 0,
+    "tier": "non_existent",
+    "status": "closed",
+    "started_at": "2026-12-19T03:47:53.093415+00:00",
+    "closed_at": "2026-12-19T03:49:17.071265+00:00"
+   }
+  ]
  }
 }

@@ -34,7 +34,7 @@ Made by this harness, each attempt with the code of its day; copied without edit
 
 ## Files added after the runs
 
-- `sim_hours_grades.json`: the grade part of Sim Hours' own report on each of the six runs, and on one contract check (CLAIMS.md, gap 13). The customers' tickets and the rest of each report were left out.
+- `sim_hours_grades.json`: the grade part of Sim Hours' own report on each of the six runs, and on one contract check (CLAIMS.md, gap 13). Two contract checks that scored 0 are listed with their run id, score and times only. The customers' tickets and the rest of each report were left out.
 - `product_commits.jsonl`, `github_issues.jsonl`: exported from the product repositories and GitHub (CLAIMS.md, gap 25).
 - `routing_note.md`: written by `tools/routing_effects.py` from the stage records.
 
