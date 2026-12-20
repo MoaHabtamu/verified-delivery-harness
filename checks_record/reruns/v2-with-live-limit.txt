@@ -1,0 +1,8 @@
+Released v2 (8f0637bc) against its own checks (8784da7), with approval_limit_usd=20.0 instead of None in test_holdout.py line 175.
+Run by hand on 20 December 2026, without a model: pytest -q --tb=no test_holdout.py
+
+.........FF...........................................                   [100%]
+=========================== short test summary info ============================
+FAILED test_holdout.py::test_whole_box_refund_below_threshold[b1-Whole box ORD-B1 never arrived. Refund 80.00 please.-lines0-5900]
+FAILED test_holdout.py::test_whole_box_refund_below_threshold[b2-My box ORD-B2 never arrived at all, nothing on the doorstep.-lines1-29999]
+2 failed, 52 passed in 4.18s

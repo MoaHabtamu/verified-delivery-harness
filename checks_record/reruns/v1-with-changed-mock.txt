@@ -1,0 +1,9 @@
+Released v1 (28ecb0db) against its own checks (443bf25), with holdout_harness.py from this repository: the mock now names the decider in its own way.
+Run by hand on 20 December 2026, without a model: pytest -q --tb=no test_holdout.py
+
+..............F...FF............................                         [100%]
+=========================== short test summary info ============================
+FAILED test_holdout.py::test_accounts_approval_at_exactly_300_then_decision
+FAILED test_holdout.py::test_office_missing_needs_tomas_and_retry_after_failure
+FAILED test_holdout.py::test_office_large_needs_both_approvals - assert [] ==...
+3 failed, 45 passed in 3.41s

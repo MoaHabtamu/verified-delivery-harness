@@ -1,0 +1,8 @@
+Released v1 (28ecb0db) against its own checks (443bf25), with the words "in my next box" taken out of the four swap tickets again.
+Run by hand on 20 December 2026, without a model: pytest -q --tb=no test_holdout.py
+
+............................................F.F.                         [100%]
+=========================== short test summary info ============================
+FAILED test_holdout.py::test_swap_allergens[v2-allergens1-Swap Creamy vegetable pie for Chickpea curry on subscription LPS-V2 please.-Chickpea curry]
+FAILED test_holdout.py::test_swap_allergens[v4-allergens3-Swap Chickpea curry for Creamy vegetable pie on subscription LPS-V4.-Creamy vegetable pie]
+2 failed, 46 passed in 3.90s

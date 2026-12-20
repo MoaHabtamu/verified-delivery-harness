@@ -132,6 +132,8 @@ Configured in `src/delivery_harness/config.py` (overridable via `HARNESS_*` env 
 | `deploy` | `blue-green-deployer` | `deterministic:uvicorn-blue-green` | Immutable snapshot deployment, health gate, atomic switchover, graceful drain, rollback |
 | `runtime_extract` | `app-extractor` | `gpt-4o-mini` (or `claude-haiku-4-5`) | Low-cost, tool-less structured fact extraction for customer text only |
 
+On Friday the models were GPT Sol (`openai/gpt-6.2-sol`) for `discover`, `analyse`, `implement` and `runtime_extract`, and Claude Opus (`anthropic/claude-opus-5.5`) for `examine`, both through OpenRouter (`ledger/stages.jsonl`). The defaults in this table were never used in a graded run.
+
 ### OpenRouter
 
 It speaks the OpenAI format, so it needs only the OpenAI variables. Name every model, because the defaults carry no provider prefix:
@@ -145,7 +147,7 @@ export HARNESS_EXAMINER_MODEL="anthropic/claude-opus-5.5"
 ```
 
 The live app gives each model call 6 s, then reads the ticket with its own patterns. Before a run that counts, time about ten extraction calls
-with the model in `HARNESS_EXTRACTOR_MODEL`; this one took 1.4 to 3.6 s on 19 December. If several come near 6 s, choose a faster model.
+with the model in `HARNESS_EXTRACTOR_MODEL`. If several come near 6 s, choose a faster model.
 
 This cheaper set is for trying the harness out, not for a run that counts: rehearsals 9 and 10 in `REHEARSALS.md` used it and were stopped
 without a release. The only set that has released a product in a full rehearsal is rehearsal 5's, with `z-ai/glm-5.3-flash` as the builder, and that product passed

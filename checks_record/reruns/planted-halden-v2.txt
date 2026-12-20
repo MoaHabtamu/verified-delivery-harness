@@ -1,0 +1,77 @@
+Released Halden Trail v2 (ede3b544) and its checks (177244ea)
+133 bugs planted in rules.py one at a time, 61 noticed by the checks, 72 not.
+A missed bug may also be one that changes nothing a customer could see.
+
+Not noticed (line of rules.py, change):
+  12  30  ->  31
+  13  45  ->  46
+  14  11  ->  12
+  14  15  ->  16
+  15  12  ->  13
+  15  31  ->  32
+  26  30  ->  31
+  35  'T' in clean  ->  not 'T' in clean
+  35  'T' in clean  ->  'T' not in clean
+  36  0  ->  1
+  36  1  ->  2
+  37  ' ' in clean  ->  not ' ' in clean
+  37  ' ' in clean  ->  ' ' not in clean
+  38  0  ->  1
+  38  1  ->  2
+  47  policy or POLICY_CONFIG  ->  policy and POLICY_CONFIG
+  51  (d.month, d.day) >= (start_m, start_d) and (d.month, d.day) <= (end_m, end_d)  ->  not ((d.month, d.day) >= (start_m, start_d) and (d.month, d.day) <= (end_m, end_d))
+  51  (d.month, d.day) >= (start_m, start_d) and (d.month, d.day) <= (end_m, end_d)  ->  (d.month, d.day) >= (start_m, start_d) or (d.month, d.day) <= (end_m, end_d)
+  51  (d.month, d.day) >= (start_m, start_d)  ->  (d.month, d.day) > (start_m, start_d)
+  51  (d.month, d.day) <= (end_m, end_d)  ->  (d.month, d.day) < (end_m, end_d)
+  70  sum_list_prices <= 0  ->  sum_list_prices < 0
+  70  0  ->  1
+  85  0  ->  1
+  89  policy or POLICY_CONFIG  ->  policy and POLICY_CONFIG
+ 141  facts.get('item_name') or ''  ->  facts.get('item_name') and ''
+ 142  len(lines) > 1 and (not requested_item)  ->  len(lines) > 1 or not requested_item
+ 142  len(lines) > 1  ->  len(lines) >= 1
+ 142  1  ->  2
+ 148  requested_item  ->  not requested_item
+ 151  requested_item in str(ln.get('name', '')).lower()  ->  not requested_item in str(ln.get('name', '')).lower()
+ 151  requested_item in str(ln.get('name', '')).lower()  ->  requested_item not in str(ln.get('name', '')).lower()
+ 154  matched_line is not None  ->  not matched_line is not None
+ 154  matched_line is not None  ->  matched_line is None
+ 156  len(lines) > 1  ->  not len(lines) > 1
+ 156  len(lines) > 1  ->  len(lines) >= 1
+ 156  1  ->  2
+ 164  target_line.get('name') or 'item'  ->  target_line.get('name') and 'item'
+ 165  0  ->  1
+ 166  0  ->  1
+ 169  0  ->  1
+ 173  days < 0  ->  days <= 0
+ 173  0  ->  1
+ 192  kit_parts and returned_part  ->  kit_parts or returned_part
+ 193  0  ->  1
+ 197  0  ->  1
+ 212  price_paid > 0  ->  price_paid >= 0
+ 212  already_refunded >= price_paid  ->  already_refunded > price_paid
+ 212  0  ->  1
+ 220  days <= int(cfg['defect_days'])  ->  days < int(cfg['defect_days'])
+ 220  declined_replacement or not replacement_in_stock  ->  declined_replacement and (not replacement_in_stock)
+ 230  not declined_replacement and replacement_in_stock  ->  not declined_replacement or replacement_in_stock
+ 243  incomplete  ->  not incomplete
+ 251  is_gift  ->  not is_gift
+ 252  is_gift  ->  not is_gift
+ 254  total_outflow > cfg['approval_limit']  ->  total_outflow >= cfg['approval_limit']
+ 255  needs_app  ->  not needs_app
+ 328  owed < working_amount  ->  not owed < working_amount
+ 328  owed < working_amount  ->  owed <= working_amount
+ 334  already_refunded > Decimal('0.00')  ->  already_refunded >= Decimal('0.00')
+ 334  capped_item <= Decimal('0.00') or (not returned_part and already_refunded >= working_amount)  ->  capped_item <= Decimal('0.00') and (not returned_part and already_refunded >= working_amount)
+ 334  capped_item <= Decimal('0.00')  ->  capped_item < Decimal('0.00')
+ 334  already_refunded >= working_amount  ->  already_refunded > working_amount
+ 346  days <= window_days  ->  days < window_days
+ 347  facts.get('exchange_sku')  ->  not facts.get('exchange_sku')
+ 367  capped_item > cfg['approval_limit']  ->  capped_item >= cfg['approval_limit']
+ 368  needs_app  ->  not needs_app
+ 382  needs_app  ->  not needs_app
+ 398  is_gift  ->  not is_gift
+ 402  bonus_rate > 0  ->  bonus_rate >= 0
+ 407  credit_amt > cfg['approval_limit']  ->  credit_amt >= cfg['approval_limit']
+ 408  needs_app  ->  not needs_app
+ 431  is_gift  ->  not is_gift

@@ -36,12 +36,15 @@ def note() -> str:
          f"Before: {n} builds, {secs:.0f} s and ${cost:.2f}, at most 17 checks passed (of 34, later 35), nothing to release. After: ${fcost:.2f}, time not measured, released. It moves no money, 1 of 42 outcomes was right and the run scored 42 (`ledger/sim_hours_grades.json`)"),
         ("`implement` and `examine`, between rehearsals 12 and 13", "GLM 5.3 free for both (two repairs by GLM 5.3 flash)", "GPT Sol builds, Claude Opus writes the checks",
          "The free model's builds kept failing, and it was rate limited through its repairs",
-         f"Before: building ${spent(free, 'implement')[1]:.3f}, checks {each(free, 'examine')}, best build 5 of 24 checks. After: building ${spent(paid, 'implement')[1]:.2f}, checks {each(paid, 'examine')}, three builds passed all 45 checks. Neither rehearsal released a model's build. The harness also changed in between, so not all of this is the models' doing"),
+         f"Before: building ${spent(free, 'implement')[1]:.3f}, checks {each(free, 'examine')}, best build 5 of 24 checks; three of the four builds were cut off by the rate limit (HTTP 429), so this says more about the limit than about the model. After: building ${spent(paid, 'implement')[1]:.2f}, checks {each(paid, 'examine')}, three builds passed all 45 checks. The checks ran once before and three times after. Neither rehearsal released a model's build. The harness also changed in between, so not all of this is the models' doing"),
         ("`discover`, `analyse`, `examine`, `implement`, interim to Friday", "the Halden Trail template, no model", "GPT Sol, with Claude Opus for `examine`",
          "The template knows only Halden Trail; without a model a new client gets the safe fallback",
          "Before: $0.00 a release. After: $3.08 to $4.17 for each first version a model built (table above). On Larkspur Pantry the fallback scored 42 (attempt 1, stopped early) and the models' apps 61, 84 and 96. The harness was improved between attempts too"),
+        ("`runtime_extract` (and the `practice` check, which runs the app), interim to Friday", "no model, fixed patterns", "GPT Sol, asked only when the app cannot read a ticket by itself",
+         "A new client's wording is not known beforehand. Why this model and not a cheaper one was not written down",
+         "Not measured as a stage: it has no stage rows. Its cost is in the delivery rows; 5 of attempt 4's 384 rows have one (CLAIMS gap 2)"),
     ]
-    lines = ["The harness logs a change of route in `ledger/routing_changes.jsonl` only if it is made through its own command, and none was. The four below were made in the code or "
+    lines = ["The harness logs a change of route in `ledger/routing_changes.jsonl` only if it is made through its own command, and none was. The five below were made in the code or "
              "settings between runs, or by the fallback. The figures are summed from the stage rows by `tools/routing_effects.py`; one run of a stage can make several model calls.", "",
              "| Stage | Before | After | Reason | Measured effect |", "| :--- | :--- | :--- | :--- | :--- |"]
     return "\n".join(lines + ["| " + " | ".join(r) + " |" for r in table]) + "\n"

@@ -32,6 +32,8 @@ Orders execute seven tracked stages: `discover -> analyse -> examine -> implemen
 | `deploy` | `blue-green-deployer` | Deterministic (`uvicorn-blue-green`) | Immutable snapshot deploy, `/health` version check, cutover, and drain. |
 | `runtime_extract` | `app-extractor` | Fast tier (`gpt-4o-mini` / `claude-haiku-4-5`) | Low-cost, tool-less structured extraction on untrusted customer text only. |
 
+On Friday the models were GPT Sol (`openai/gpt-6.2-sol`) for `discover`, `analyse`, `implement` and `runtime_extract`, and Claude Opus (`anthropic/claude-opus-5.5`) for `examine`, both through OpenRouter (`ledger/stages.jsonl`). The defaults in this table were never used in a graded run.
+
 - **Deterministic Core + Guardrails:** All money math (`Decimal`, `ROUND_HALF_UP`), `virtual_now` date windows, caps, fees, approval limits, and escalations run in pure Python (`rules.py`). `ProductWorldClient` inspects live `tools/list` schemas plus conservative write-first verb rules to enforce mandatory `idempotency_key` and a `Decimal` approval guard.
 - **Non-Blocking & Traceable:** Git, archive, and pytest work runs in `asyncio.to_thread` under a per-product build lock. `implement`, `evaluate`, `deploy`, `GateReport`, `RELEASES.md`, the deployed `git archive` snapshot, and the `ls-remote`-verified push share the exact same `commit_sha`. All build stages reconcile exact task-isolated spend via `MeteredLLMClient.track_stage_spend()`, and `LedgerStore` serializes all JSONL I/O and `RELEASES.md` / `RESULTS.md` updates under an `RLock`.
 

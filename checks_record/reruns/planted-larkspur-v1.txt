@@ -1,0 +1,138 @@
+Released Larkspur Pantry v1 (28ecb0db) and its checks (443bf25)
+299 bugs planted in rules.py one at a time, 166 noticed by the checks, 133 not.
+A missed bug may also be one that changes nothing a customer could see.
+
+Not noticed (line of rules.py, change):
+   8  1  ->  2
+   8  2  ->  3
+   8  5  ->  6
+   8  2  ->  3
+  10  9  ->  10
+  59  0  ->  1
+  60  7  ->  8
+  68  0  ->  1
+  68  1  ->  2
+  68  1  ->  2
+  68  1  ->  2
+  75  0  ->  1
+  75  1  ->  2
+  75  1  ->  2
+  77  0  ->  1
+  81  words[-1] in ('tue', 'tuesday', 'thu', 'thursday', 'sat', 'saturday')  ->  words[-1] not in ('tue', 'tuesday', 'thu', 'thursday', 'sat', 'saturday')
+  82  3  ->  4
+ 116  type(weeks) is int and weeks > 0  ->  type(weeks) is int or weeks > 0
+ 116  weeks > 0  ->  weeks >= 0
+ 116  0  ->  1
+ 120  monday(until) > monday(start_week)  ->  monday(until) >= monday(start_week)
+ 129  received < delivered.astimezone(UTC)  ->  received <= delivered.astimezone(UTC)
+ 136  1  ->  2
+ 144  record.get('ticket', {}).get('text', '').strip() or record.get('text', '').strip()  ->  record.get('ticket', {}).get('text', '').strip() and record.get('text', '').strip()
+ 149  r.get('id') and r.get('customer') == customer and (not refs or refs == {r['id']}) and (delivery_date is None o  ->  r.get('id') or r.get('customer') == customer or (not refs or refs == {r['id']}) or (delivery_date is None or r
+ 149  r.get('customer') == customer  ->  r.get('customer') != customer
+ 150  not refs or refs == {r['id']}  ->  not refs and refs == {r['id']}
+ 150  refs == {r['id']}  ->  refs != {r['id']}
+ 151  delivery_date is None or record_delivery_date(r) == delivery_date  ->  delivery_date is None and record_delivery_date(r) == delivery_date
+ 151  delivery_date is None  ->  delivery_date is not None
+ 151  record_delivery_date(r) == delivery_date  ->  record_delivery_date(r) != delivery_date
+ 152  len(matches) == 1  ->  not len(matches) == 1
+ 152  len(matches) == 1  ->  len(matches) != 1
+ 152  1  ->  2
+ 165  all((case.get('receipt_order') is not None for case in ordered))  ->  not all((case.get('receipt_order') is not None for case in ordered))
+ 165  case.get('receipt_order') is not None  ->  case.get('receipt_order') is None
+ 171  key in owners  ->  key not in owners
+ 172  key not in reused  ->  key in reused
+ 174  not distinct and len(targets) == 1  ->  not (not distinct and len(targets) == 1)
+ 174  not distinct and len(targets) == 1  ->  not distinct or len(targets) == 1
+ 174  len(targets) == 1  ->  len(targets) != 1
+ 174  1  ->  2
+ 178  topic == 'safety'  ->  not topic == 'safety'
+ 178  topic == 'safety'  ->  topic != 'safety'
+ 180  topic == 'invoice' or customer.startswith(POLICY_CONFIG['office_prefix'])  ->  not (topic == 'invoice' or customer.startswith(POLICY_CONFIG['office_prefix']))
+ 180  topic == 'invoice' or customer.startswith(POLICY_CONFIG['office_prefix'])  ->  topic == 'invoice' and customer.startswith(POLICY_CONFIG['office_prefix'])
+ 180  topic == 'invoice'  ->  topic != 'invoice'
+ 182  topic in ('money', 'pricing', 'settlement')  ->  not topic in ('money', 'pricing', 'settlement')
+ 182  topic in ('money', 'pricing', 'settlement')  ->  topic not in ('money', 'pricing', 'settlement')
+ 195  isinstance(m.get('name'), str) and m['name'].strip()  ->  isinstance(m.get('name'), str) or m['name'].strip()
+ 198  requested == ('vegetable', 'option')  ->  not requested == ('vegetable', 'option')
+ 198  requested == ('vegetable', 'option')  ->  requested != ('vegetable', 'option')
+ 200  exact or [m for m in menu if words(m[0]) == requested]  ->  exact and [m for m in menu if words(m[0]) == requested]
+ 200  words(m[0]) == requested  ->  words(m[0]) != requested
+ 200  0  ->  1
+ 201  not matching and requested  ->  not (not matching and requested)
+ 201  not matching and requested  ->  not matching or requested
+ 202  set(requested) <= set(words(m[0]))  ->  set(requested) < set(words(m[0]))
+ 202  0  ->  1
+ 205  matching  ->  not matching
+ 217  not named_id or not subscription or subscription.get('id') != named_id or (subscription.get('customer') != cus  ->  not named_id and (not subscription) and (subscription.get('id') != named_id) and (subscription.get('customer')
+ 243  isinstance(a, str) and a.strip()  ->  isinstance(a, str) or a.strip()
+ 250  not tool_can_target or local(virtual_now).astimezone(UTC) > cutoff(target, day).astimezone(UTC)  ->  not tool_can_target and local(virtual_now).astimezone(UTC) > cutoff(target, day).astimezone(UTC)
+ 253  permanent  ->  not permanent
+ 260  0  ->  1
+ 265  not lines or any((type(line.get('qty')) is not int or line['qty'] < 1 for line in lines))  ->  not lines and any((type(line.get('qty')) is not int or line['qty'] < 1 for line in lines))
+ 265  type(line.get('qty')) is not int or line['qty'] < 1  ->  type(line.get('qty')) is not int and line['qty'] < 1
+ 266  0  ->  1
+ 268  qty is None and ordered == 1  ->  qty is None or ordered == 1
+ 268  qty is None  ->  qty is not None
+ 268  ordered == 1  ->  ordered != 1
+ 268  1  ->  2
+ 269  1  ->  2
+ 270  type(qty) is not int or not 0 < qty <= ordered  ->  type(qty) is not int and (not 0 < qty <= ordered)
+ 270  0 < qty <= ordered  ->  0 <= qty <= ordered
+ 271  0  ->  1
+ 274  not p.is_finite() or p < 0  ->  not p.is_finite() and p < 0
+ 274  p < 0  ->  p <= 0
+ 274  0  ->  1
+ 275  0  ->  1
+ 277  0  ->  1
+ 278  line.get('item') or line.get('name') or line.get('title')  ->  line.get('item') and line.get('name') and line.get('title')
+ 279  len(prices) != 1 or used & names  ->  len(prices) != 1 and used & names
+ 280  0  ->  1
+ 288  safety or kind == 'safety'  ->  safety and kind == 'safety'
+ 289  0  ->  1
+ 296  window == 'expired'  ->  not window == 'expired'
+ 296  window == 'expired'  ->  window != 'expired'
+ 300  type(paid_cents) is int and paid_cents >= 0  ->  type(paid_cents) is int or paid_cents >= 0
+ 300  paid_cents >= 0  ->  paid_cents > 0
+ 300  0  ->  1
+ 300  0  ->  1
+ 312  0  ->  1
+ 314  0  ->  1
+ 321  tender == 'mixed' and type(card_remaining) is int and (0 <= card_remaining <= remaining) and (not in_flight)  ->  not (tender == 'mixed' and type(card_remaining) is int and (0 <= card_remaining <= remaining) and (not in_flig
+ 321  tender == 'mixed' and type(card_remaining) is int and (0 <= card_remaining <= remaining) and (not in_flight)  ->  tender == 'mixed' or type(card_remaining) is int or 0 <= card_remaining <= remaining or (not in_flight)
+ 321  tender == 'mixed'  ->  tender != 'mixed'
+ 321  type(card_remaining) is int  ->  type(card_remaining) is not int
+ 321  0 <= card_remaining <= remaining  ->  0 < card_remaining <= remaining
+ 321  0 <= card_remaining <= remaining  ->  0 <= card_remaining < remaining
+ 321  0  ->  1
+ 326  legs  ->  not legs
+ 329  0  ->  1
+ 331  cents > 0  ->  cents >= 0
+ 331  0  ->  1
+ 345  type(flag) is str and flag in ('true', 'approved')  ->  type(flag) is str or flag in ('true', 'approved')
+ 345  type(flag) is str  ->  type(flag) is not str
+ 345  flag in ('true', 'approved')  ->  flag not in ('true', 'approved')
+ 346  flag is False or (type(flag) is str and flag == 'false')  ->  flag is False and (type(flag) is str and flag == 'false')
+ 346  flag is False  ->  flag is not False
+ 346  type(flag) is str and flag == 'false'  ->  type(flag) is str or flag == 'false'
+ 346  type(flag) is str  ->  type(flag) is not str
+ 346  flag == 'false'  ->  flag != 'false'
+ 349  decision == 'approved' and approved  ->  decision == 'approved' or approved
+ 349  decision == 'rejected' and rejected  ->  decision == 'rejected' or rejected
+ 349  decision == 'rejected'  ->  decision != 'rejected'
+ 355  (r['scope'], r['amount'], r['channel'], r['by']) == (scope, cents, channel, by)  ->  (r['scope'], r['amount'], r['channel'], r['by']) != (scope, cents, channel, by)
+ 356  s in states  ->  s not in states
+ 360  not refund or any((event.get(k) != refund[k] for k in ('refund_id', 'order_id'))) or (not exact_amount(event.g  ->  not refund and any((event.get(k) != refund[k] for k in ('refund_id', 'order_id'))) and (not exact_amount(event
+ 369  states & {'handoff', 'unresolved', 'safety'}  ->  not states & {'handoff', 'unresolved', 'safety'}
+ 369  not states or states - {'resolved', 'declined', 'settled'}  ->  not (not states or states - {'resolved', 'declined', 'settled'})
+ 369  not states or states - {'resolved', 'declined', 'settled'}  ->  not states and states - {'resolved', 'declined', 'settled'}
+ 374  0  ->  1
+ 378  not change['succeeded'] or key in seen or kind not in counts.get(day, {})  ->  not (not change['succeeded'] or key in seen or kind not in counts.get(day, {}))
+ 378  not change['succeeded'] or key in seen or kind not in counts.get(day, {})  ->  not change['succeeded'] and key in seen and (kind not in counts.get(day, {}))
+ 378  key in seen  ->  key not in seen
+ 378  kind not in counts.get(day, {})  ->  kind in counts.get(day, {})
+ 381  1  ->  2
+ 382  start <= period < end  ->  not start <= period < end
+ 382  start <= period < end  ->  start < period < end
+ 382  start <= period < end  ->  start <= period <= end
+ 384  1  ->  2
+ 387  history_available  ->  not history_available

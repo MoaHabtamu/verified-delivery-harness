@@ -3,6 +3,7 @@
 These are not Sim Hours runs. Rehearsals 1 to 13 build an invented meal-kit client, Bramble Box (`tests/mock_pantry.py`), on one machine, with
 real models through OpenRouter. The client's people, rules and data were made up for this; only the service names and
 answer shapes follow the published contract guide. Records are in `rehearsals/`, and none of them are in `ledger/` or `RESULTS.md`.
+A `RELEASES.md` in a rehearsal's folder names `ledger/releases.jsonl`: that is the file of that rehearsal's own working folder, which was not kept for rehearsals 5 and 13.
 
 | # | Start (UTC, 18 Dec 2026) | Builder / examiner | Result | Spend in `stages.jsonl` |
 | :--- | :--- | :--- | :--- | ---: |

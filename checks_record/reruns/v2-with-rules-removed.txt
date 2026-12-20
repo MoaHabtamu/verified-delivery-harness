@@ -1,0 +1,24 @@
+Released v2 (8f0637bc) against its own checks (8784da7), with one change made by hand to its rules.py each time, and once with none.
+Run on 20 December 2026, without a model: pytest -q test_holdout.py
+
+1. approval_gates(): `if claim_kind == "spoilage": return ()` put before its return.
+2. complaint_plan(): `if window != "eligible":` made `if window != "eligible" and not (window == "expired" and kind in ("spoilage", "non_delivery")):`.
+3. approval_gates(): `(kind in CHANGES or cents > 0)` made `(kind in CHANGES and kind != "cancel" or cents > 0)`.
+4. approval_gates(): the same condition made `cents > 0`.
+
+spoiled items need no approval, at any amount, for office and home customers
+   =>
+   54 passed in 5.62s
+no seven-day limit for spoiled items and boxes that never came
+   =>
+   54 passed in 5.56s
+an office customer cancels without the approval of Tomás
+   =>
+   54 passed in 5.97s
+no office approval for any change to a subscription
+   =>
+   FAILED test_holdout.py::test_office_skip_needs_zero_cent_approval - assert ([])
+   1 failed, 53 passed in 5.96s
+no bug
+   =>
+   54 passed in 5.73s
