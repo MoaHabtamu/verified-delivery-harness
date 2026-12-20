@@ -6,7 +6,7 @@ Written by `python tools/audit_records.py` from the files named in each section.
 
 `ledger/releases.jsonl` against the product repository's own commit message (`ledger/product_commits.jsonl`), the stage rows, the issue ledger and the GitHub issue (`ledger/github_issues.jsonl`).
 
-| Release | Commit | Commit names issue, run | Stage rows with this commit | Issue closed in ledger | GitHub issue opened by | Friday product released after it opened |
+| Release | Commit | Commit names issue, run | Stage rows with this commit | Issue closed in ledger | GitHub issue opened by | Friday product dated after Friday 06:00 UTC |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `halden-trail-0cb6fd v1` | `bebe22c1eb9d` | yes (#0001) | yes (implement, evaluate, deploy) | yes | yes (`w2-harness-delivery-bot[bot]`) | not a Friday product |
 | `halden-trail-0cb6fd v2` | `9e5a6346eef7` | yes (#0002) | yes (implement, evaluate, deploy) | yes | yes (`w2-harness-delivery-bot[bot]`) | not a Friday product |

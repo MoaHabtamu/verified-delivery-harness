@@ -1866,6 +1866,10 @@ class DiscoveryStage:
             raise
         except Exception as exc:
             note, outcome = f"DETAILS NOT CHECKED AGAINST THE INTERVIEW ({type(exc).__name__})", "failed"
+            mold.decisions.append(MoldDecision(
+                topic=f"details_not_checked:{mold.version}", decision=f"Build from {', '.join(fresh)} although their details were not compared with the interview.",
+                reason="The second reading failed, so these rules may hold guesses that are not marked. A person should read them.", source="default", is_default=True,
+            ))
         return LedgerEntry(
             run_id=order.run_id, order_id=order.order_id, product_id=mold.product_id, version=mold.version, stage="discover",
             harness="mold-reviewer", provider=answer.provider if answer else route.provider, model=answer.model if answer else route.model,

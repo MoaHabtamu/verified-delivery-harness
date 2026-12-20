@@ -67,6 +67,13 @@ def test_every_delivery_but_product_events_waits_for_the_change(tmp_path, kind, 
         assert (orch._change_for(req) is tracker) is held
         early = req.model_copy(update={"virtual_now": "2026-12-14T11:55:00Z"})
         assert orch._change_for(early) is None  # opened before the change: the old rule applies
+        if held:  # a second change is ordered before the first is live: each delivery waits for the latest one it falls under
+            later = change.model_copy(update={"order_id": "c2", "virtual_now": "2026-12-14T13:00:00Z"})
+            second = OrderTracker(order=later, product_id="p1", version="v3", state="queued")
+            second.task = loop.create_future()
+            orch._orders["c2"] = second
+            assert orch._change_for(req) is tracker
+            assert orch._change_for(req.model_copy(update={"virtual_now": "2026-12-14T13:05:00Z"})) is second
     finally:
         loop.close()
 

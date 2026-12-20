@@ -16,7 +16,8 @@ from delivery_harness.discovery import DiscoveryStage, _approval_figures, approv
 from delivery_harness.examiner import HOLDOUT_HARNESS_PY, ExaminerStage, put_back, test_functions as functions_of
 from delivery_harness.ledger import LedgerStore
 from delivery_harness.llm import MeteredLLMClient
-from delivery_harness.models import ConversationTurn, MoldRule, ProductMold, SubmitOrderRequest
+from delivery_harness.models import ConversationTurn, DeliverRequest, MoldRule, ProductMold, ReleaseRecord, SubmitOrderRequest
+from delivery_harness.orchestrator import HarnessOrchestrator
 from delivery_harness.product_template.runtime_lib import ApprovalGuardError, ProductWorldClient, StateStore
 from delivery_harness.repo_manager import RepoManager
 
@@ -224,7 +225,49 @@ async def test_a_detail_nobody_stated_is_marked_inside_a_rule_that_cites_a_sourc
 async def test_a_mold_whose_details_could_not_be_checked_says_so(tmp_path):
     stage, order, turns, mold, _ = _guessing(tmp_path, ValueError("no"))
     row = await stage._mark_unsaid(mold, order, turns, {})
-    assert mold.decisions == [] and row.outcome == "failed" and row.notes.startswith("DETAILS NOT CHECKED AGAINST THE INTERVIEW")
+    assert row.outcome == "failed" and row.notes.startswith("DETAILS NOT CHECKED AGAINST THE INTERVIEW")
+    (warning,) = mold.decisions  # in the mold itself, where the client looks for defaults
+    assert warning.is_default and warning.topic == f"details_not_checked:{mold.version}" and "R1" in warning.decision
+
+
+async def test_a_live_version_is_written_down_even_if_its_issue_cannot_be_closed(tmp_path):
+    orch = HarnessOrchestrator(HarnessConfig.from_env(base_dir=tmp_path))
+    release = ReleaseRecord(product_id="p1", version="v2", repo_url="", commit_sha="a" * 40, run_id="r", order_id="c", notes="n")
+
+    def refuse(*_):
+        raise OSError("GitHub is away")
+
+    orch.repos.close_issue = refuse
+    (warning,) = await orch._record_live(release, tmp_path, "0002", 1.5)
+    assert warning == "NOT WRITTEN DOWN: closing the issue: GitHub is away"
+    rows = [json.loads(line) for line in (orch.ledger.ledger_dir / "releases.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(r["version"], r["commit_sha"]) for r in rows] == [("v2", "a" * 40)]
+    (stage,) = [json.loads(line) for line in (orch.ledger.ledger_dir / "stages.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert (stage["stage"], stage["issue_id"], stage["outcome"], stage["duration_s"]) == ("deploy", "0002", "ok", 1.5)
+    await orch.shutdown()
+
+
+async def test_a_delivery_that_fails_after_the_switch_is_logged_under_the_version_it_was_sent_to(tmp_path):
+    orch = HarnessOrchestrator(HarnessConfig.from_env(base_dir=tmp_path))
+
+    def version(name):
+        return SimpleNamespace(version=name, process=SimpleNamespace(poll=lambda: None), pending_world_token=None, pending_extra_env=None,
+                               in_flight=0, internal_secret="", base_url="http://127.0.0.1:9")
+
+    orch.deployer._active["p1"] = version("v1")
+    lock = orch.deployer._lock_for("p1")
+    await lock.acquire()  # a switch is under way
+    req = DeliverRequest(product_id="p1", request_id="T-1", kind="ticket.created", virtual_now="2026-12-14T10:00:00Z", payload={})
+    sent = asyncio.create_task(orch._deliver_now(req, budget_s=2.0))
+    await asyncio.sleep(0.05)
+    orch.deployer._active["p1"] = version("v2")
+    lock.release()
+    with pytest.raises(Exception):
+        await sent
+    orch.deployer._active.clear()
+    (row,) = [json.loads(line) for path in orch.ledger.deliveries_dir.glob("*.jsonl") for line in path.read_text(encoding="utf-8").splitlines()]
+    assert (row["status"], row["served_by_version"]) == ("error", "v2")
+    await orch.shutdown()
 
 
 def test_checks_of_an_approval_rule_run_as_often_as_those_of_a_payment():

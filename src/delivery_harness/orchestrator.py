@@ -478,7 +478,7 @@ class HarnessOrchestrator:
         )
 
     def _change_for(self, req: DeliverRequest) -> OrderTracker | None:
-        """The change order being built that this delivery already falls under, if any.
+        """The change order being built that this delivery already falls under, if any: the latest, if several wait.
 
         Every delivery Sim Hours sends after the change follows the new rule; product events (approvals,
         refund settlements) finish work the old version started, so they are not held."""
@@ -486,7 +486,7 @@ class HarnessOrchestrator:
             return None
         if _ticket_id(req) in self._tickets_served.get(req.product_id, ()):
             return None  # sent again or written to again: it was opened before the change and keeps the old rules
-        for tracker in self._orders.values():
+        for tracker in reversed(list(self._orders.values())):
             if tracker.product_id != req.product_id or tracker.order.kind != "change" or self._switched(tracker):
                 continue
             try:
@@ -518,6 +518,39 @@ class HarnessOrchestrator:
                 logging.getLogger(__name__).error("held delivery %s given up after %d attempts", req.request_id, attempt + 1)
                 return
             await asyncio.sleep(pause)
+
+    async def _record_live(self, release: ReleaseRecord, product_dir: Path, issue_id: str, seconds: float) -> list[str]:
+        """Write down that a version is live. Each record is written by itself, so one that fails does not keep the others from being written."""
+        route = self.config.routes["deploy"]
+        stage = LedgerEntry(
+            run_id=release.run_id,
+            order_id=release.order_id,
+            product_id=release.product_id,
+            version=release.version,
+            stage="deploy",
+            harness=route.harness,
+            provider=route.provider,
+            model=route.model,
+            duration_s=seconds,
+            outcome="ok",
+            commit_sha=release.commit_sha,
+            issue_id=issue_id,
+            notes=release.notes,
+        )
+        steps = {
+            "release record": lambda: self.ledger.record_release(release),
+            "deploy row": lambda: self.ledger.record_stage(stage),
+            "closing the issue": lambda: self.repos.close_issue(product_dir, issue_id, release.commit_sha),
+            "RESULTS.md": self.ledger.write_results_md,
+        }
+        warnings: list[str] = []
+        for name, step in steps.items():
+            try:
+                await asyncio.to_thread(step)
+            except Exception as exc:
+                logging.getLogger(__name__).error("%s is live, but not written down: %s (%s)", release.version, name, type(exc).__name__)
+                warnings.append(f"NOT WRITTEN DOWN: {name}: {exc}")
+        return warnings
 
     def _switched(self, tracker: OrderTracker) -> bool:
         """The new version takes traffic (the old one may still be draining), or the change ended."""
@@ -635,7 +668,7 @@ class HarnessOrchestrator:
                         request_id=req.request_id,
                         kind=req.kind,
                         virtual_now=req.virtual_now,
-                        served_by_version=attempt_version,
+                        served_by_version=getattr(exc, "tried_version", attempt_version),  # the switch may have come while it waited
                         status="error",
                         latency_ms=round(latency_ms, 2),
                         error=str(exc)[:300],
@@ -1456,31 +1489,8 @@ class HarnessOrchestrator:
                 except Exception as drain_exc:
                     bk_warnings.append(f"drain warning: {drain_exc}")
 
-                try:
-                    await asyncio.to_thread(self.repos.close_issue, product_dir, issue_id, commit_sha)
-                    deploy_route = self.config.routes["deploy"]
-                    self.ledger.record_stage(
-                        LedgerEntry(
-                            run_id=order.run_id,
-                            order_id=order.order_id,
-                            product_id=product_id,
-                            version=version,
-                            stage="deploy",
-                            harness=deploy_route.harness,
-                            provider=deploy_route.provider,
-                            model=deploy_route.model,
-                            duration_s=time.monotonic() - t_deploy,
-                            outcome="ok",
-                            commit_sha=commit_sha,
-                            issue_id=issue_id,
-                            notes=notes,
-                        )
-                    )
-                    self._passed_checks[product_id] = gate_report.examiner_commit_sha if gate_report and not degraded_fallback else ""
-                    self.ledger.record_release(release)
-                    self.ledger.write_results_md()
-                except Exception as bk_exc:
-                    bk_warnings.append(f"bookkeeping warning: {bk_exc}")
+                self._passed_checks[product_id] = gate_report.examiner_commit_sha if gate_report and not degraded_fallback else ""
+                bk_warnings += await self._record_live(release, product_dir, issue_id, time.monotonic() - t_deploy)
 
                 tracker.release = release
                 tracker.state = "live"

@@ -34,7 +34,7 @@ def audit() -> tuple[str, list[str]]:
     out += ["## Each release, traced", "",
             "`ledger/releases.jsonl` against the product repository's own commit message (`ledger/product_commits.jsonl`), the stage rows, the issue "
             "ledger and the GitHub issue (`ledger/github_issues.jsonl`).", "",
-            "| Release | Commit | Commit names issue, run | Stage rows with this commit | Issue closed in ledger | GitHub issue opened by | Friday product released after it opened |",
+            "| Release | Commit | Commit names issue, run | Stage rows with this commit | Issue closed in ledger | GitHub issue opened by | Friday product dated after Friday 06:00 UTC |",
             "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |"]
     for r in releases:
         name, sha = f"{r['product_id']} {r['version']}", r["commit_sha"]

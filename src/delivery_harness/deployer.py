@@ -552,6 +552,7 @@ class BlueGreenDeployer:
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[DeliverResponse] = loop.create_future()
         self._inflight_requests[cache_key] = fut
+        served_dep = None
 
         try:
             lock = self._lock_for(req.product_id)
@@ -632,6 +633,8 @@ class BlueGreenDeployer:
                 fut.set_result(resp)
             return resp, False, usage
         except BaseException as exc:
+            if served_dep is not None:
+                exc.tried_version = served_dep.version  # for the log: the version that was asked, not the one live when the delivery came in
             if not fut.done():
                 fut.set_exception(exc)
                 # Retrieve exception so asyncio doesn't warn if no duplicate caller awaited `fut`
