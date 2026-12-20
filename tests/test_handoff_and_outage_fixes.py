@@ -13,7 +13,11 @@ import pytest
 
 from delivery_harness import deployer as deployer_module
 from delivery_harness.deployer import BlueGreenDeployer
+from delivery_harness.config import HarnessConfig
 from delivery_harness.examiner import HOLDOUT_HARNESS_PY
+from delivery_harness.gate import ReleaseGate
+from delivery_harness.ledger import LedgerStore
+from delivery_harness.models import ProductMold
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,3 +71,25 @@ def test_an_outage_of_a_learned_read_tool_reaches_the_app_as_written(tmp_path, m
     assert json.loads(outage["content"][0]["text"])["data"]["response"] == {"error": "service_unavailable", "status": 503}
     assert json.loads(record["content"][0]["text"])["data"]["response"] == {"order_id": "O", "paid": 5}
     assert made_up["isError"] and "must answer with the fields" in made_up["content"][0]["text"]
+
+
+@pytest.mark.parametrize("runs,passed,reason", [
+    ([(False, True), (True, False)], True, ""),  # the app did not start, then it did
+    ([(False, True), (False, True)], False, "could not run"),
+    ([(False, False)], False, "check failed"),  # a check that failed is not run again
+])
+def test_the_fallbacks_safety_check_is_repeated_only_if_it_could_not_run(tmp_path, monkeypatch, runs, passed, reason):
+    mold = ProductMold(product_id="p", version="v1", client_name="C", order_id="o", run_id="r", summary="s")
+    cfg = HarnessConfig.from_env(base_dir=tmp_path)
+    gate = ReleaseGate(cfg, LedgerStore(cfg.ledger_dir, cfg.deliveries_dir, tmp_path), SimpleNamespace(export_commit_snapshot=lambda *a: None))
+    left = list(runs)
+
+    def run_pytest(**_kw):
+        ok, not_run = left.pop(0)
+        return ok, int(ok), int(not ok), [], [], [], not_run
+
+    monkeypatch.setattr(gate, "_run_pytest", run_pytest)
+    order = SimpleNamespace(run_id="r", order_id="o")
+    report = gate.evaluate_fallback_safety(order=order, mold=mold, product_dir=tmp_path, commit_sha="c" * 40, fallback_reason="r")
+    assert not left and report.passed is passed
+    assert reason in " ".join(report.failure_summary)

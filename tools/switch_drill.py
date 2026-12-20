@@ -8,6 +8,7 @@ kept back for a moment, so the harness is between the two versions when three re
 at the same time, and a ticket opened before the change. `tests/test_switch_drill.py` runs this and checks the result.
 """
 import asyncio, json, subprocess, sys, tempfile, time
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -35,7 +36,7 @@ async def drill(base: Path) -> dict:
     cfg.registration_secret, cfg.public_url, cfg.git_remote = "drill-secret", "https://harness.example.com", str(remote)
     cfg.openai_api_key = cfg.anthropic_api_key = cfg.model_api_key = ""
     app, orch = create_front_door_app(cfg)
-    began = time.monotonic()
+    began, wall = time.monotonic(), time.time()
     timeline: list[dict] = []
 
     def mark(what: str) -> None:
@@ -105,7 +106,9 @@ async def drill(base: Path) -> dict:
                 assert (await live("drill-v2"))["state"] == "live"
                 await asyncio.sleep(0.5)  # the harness writes a delivery's row just after it has answered
                 logged = [json.loads(x) for x in (base / "deliveries" / f"{RUN}.jsonl").read_text(encoding="utf-8").splitlines()]
+                released = [json.loads(x) for x in (base / "ledger" / "releases.jsonl").read_text(encoding="utf-8").splitlines()]
                 return {
+                    "release_recorded_at_s": round(datetime.fromisoformat(released[-1]["timestamp"]).timestamp() - wall, 3),
                     "what": "A change-over on one machine against tests/mock_simhours.py, written by tools/switch_drill.py. Not a Sim Hours run.",
                     "report_kept_back_s": REPORT_TAKES_S,
                     "version_serving_when_the_requests_were_sent": serving,

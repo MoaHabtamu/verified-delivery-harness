@@ -1145,10 +1145,15 @@ def test_fallback_health_handoff_zero_money_and_single_replay(tmp_path):
             (checks_tmp / "test_holdout.py").write_text(safety_test_py, encoding="utf-8")
             self.repos.export_commit_snapshot(product_dir, commit_sha, candidate_dir)
 
-            ok, passed_cnt, failed_cnt, passed_names, failed_names, diags, _ = self._run_pytest(
-                checks_dir=checks_tmp,
-                candidate_dir=candidate_dir,
-            )
+            for _ in range(2):  # again only if the check could not run, for example on a busy machine; a failed check stands
+                ok, passed_cnt, failed_cnt, passed_names, failed_names, diags, not_run = self._run_pytest(
+                    checks_dir=checks_tmp,
+                    candidate_dir=candidate_dir,
+                )
+                if ok or not not_run:
+                    break
+            if not ok and not diags:
+                diags = ["The safety check could not run: the fallback app did not start" if not_run else "The safety check failed"]
 
         report = GateReport(
             product_id=mold.product_id,

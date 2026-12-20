@@ -1805,7 +1805,15 @@ class DiscoveryStage:
     @staticmethod
     def _ensure_standard_defaults(mold: ProductMold) -> None:
         existing_topics = {d.topic.lower() for d in mold.decisions}
+        marked = sorted(s.name for s in mold.services if "needs review" in s.description.lower())
         standard_defaults = [
+            *([MoldDecision(
+                topic="tools_marked_needs_review",
+                decision=f"Use {', '.join(marked)} under the rules, without a review of their own. Only a rule that names an approver holds them back.",
+                reason="The client's tool list says these need review and does not say by whom. The client should confirm who, if anyone, reviews them.",
+                source="default",
+                is_default=True,
+            )] if marked else []),
             MoldDecision(
                 topic="currency_rounding",
                 decision="Round all currency amounts to 2 decimal places using HALF_UP.",

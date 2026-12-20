@@ -9,6 +9,7 @@ into a physically separate git repository (`checks/<product_id>/`).
 from __future__ import annotations
 
 import ast
+import difflib
 import asyncio
 import json
 import re
@@ -434,8 +435,24 @@ def test_functions(code: str) -> dict[str, str]:
     }
 
 
+SHARED = "(shared code)"
+REVIEW_SHARED = (
+    f" The entry named `{SHARED}` is everything outside the checks: the mock world, ticket tables with expected results, helpers and fixtures, "
+    "shown as a diff. It is loosened too if a wrong product would now pass a check that uses it."
+)
+
+
+def shared_code(code: str) -> str:
+    """Everything in a test file that is not a top-level test: tables of cases, the mock world, helpers, fixtures."""
+    for source in test_functions(code).values():
+        code = code.replace(source, "", 1)
+    return re.sub(r"\n{3,}", "\n\n\n", code).strip()
+
+
 def put_back(after: str, before: str, names: list[str]) -> str:
-    """`after` with the named tests as they were in `before`."""
+    """`after` with the named tests as they were in `before`; with the shared code among them, all of `before`."""
+    if SHARED in names:
+        return before
     old, new = test_functions(before), test_functions(after)
     for name in names:
         if name in new:
@@ -605,6 +622,11 @@ class ExaminerStage:
         """
         old, new = test_functions(before), test_functions(after)
         touched = [name for name, source in old.items() if new.get(name) != source]
+        changed = [{"check": n, "before": old[n], "after": new.get(n, "(removed)")} for n in touched]
+        shared = list(difflib.unified_diff(shared_code(before).splitlines(), shared_code(after).splitlines(), "before", "after", lineterm="", n=8))
+        if shared:
+            touched.append(SHARED)
+            changed.append({"check": SHARED, "diff": "\n".join(shared)})
         if not touched:
             return after, "revision reviewed: no earlier check was changed"
         route = self.config.routes["implement"]
@@ -612,11 +634,11 @@ class ExaminerStage:
             "rules": [r.model_dump(mode="json") for r in mold.rules],
             "decisions": [d.model_dump(mode="json") for d in mold.decisions],
             "what_failed": feedback[:30],
-            "changed_checks": [{"check": n, "before": old[n], "after": new.get(n, "(removed)")} for n in touched],
+            "changed_checks": changed,
         }, indent=2)
         try:
             began = time.monotonic()
-            answer = await self.llm.complete(route=route, system=REVIEW_REVISION, user=question, max_tokens=4000)
+            answer = await self.llm.complete(route=route, system=REVIEW_REVISION + (REVIEW_SHARED if shared else ""), user=question, max_tokens=4000)
             spent.append((answer, time.monotonic() - began))
             loosened = extract_json_object(answer.text)["loosened"]
             names = [str(x["check"]) for x in loosened if str(x["check"]) in touched]

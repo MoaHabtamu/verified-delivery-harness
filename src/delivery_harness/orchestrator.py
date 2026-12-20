@@ -1416,6 +1416,7 @@ class HarnessOrchestrator:
                             raise
 
                     previous = await self.deployer.atomic_switch_with_notify(candidate, _notify_change)
+                    release.timestamp = utc_now_iso()  # the moment it began to serve, not when the record was prepared
                     candidate_started = None
                     change_activated = True
                 else:
@@ -1425,6 +1426,7 @@ class HarnessOrchestrator:
                         while not go_file.exists():
                             await asyncio.sleep(1.0)
                     previous = await self.deployer.activate_candidate(candidate)
+                    release.timestamp = utc_now_iso()
                     try:
                         await world.mark_build_complete(
                             order_id=order.order_id,

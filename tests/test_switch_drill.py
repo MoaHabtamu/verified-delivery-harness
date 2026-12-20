@@ -10,6 +10,7 @@ async def test_tickets_sent_during_the_switch_are_finished_by_the_new_version(tm
     record = await drill(tmp_path)
     assert record["version_serving_when_the_requests_were_sent"] == "v1"  # the switch had begun and was not over
     acknowledged = next(t["at_s"] for t in record["timeline"] if "acknowledged" in t["what"])
+    assert record["release_recorded_at_s"] >= acknowledged  # the release is dated when v2 began to serve
     requests = {r["name"]: r for r in record["requests"]}
     assert len(requests) == 3
     for r in requests.values():

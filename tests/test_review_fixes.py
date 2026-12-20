@@ -12,7 +12,7 @@ import yaml
 
 from delivery_harness.builder import BuilderStage
 from delivery_harness.config import HarnessConfig
-from delivery_harness.discovery import _approval_figures, approval_limit_in
+from delivery_harness.discovery import DiscoveryStage, _approval_figures, approval_limit_in
 from delivery_harness.examiner import HOLDOUT_HARNESS_PY, ExaminerStage, put_back, test_functions as functions_of
 from delivery_harness.ledger import LedgerStore
 from delivery_harness.llm import MeteredLLMClient
@@ -135,6 +135,24 @@ def test_the_review_found_the_check_that_let_a_mistake_into_attempt_4():
     """What the real model answered, recorded in checks_record/second_review.json."""
     rows = [r for r in json.loads((ROOT / "checks_record" / "second_review.json").read_text(encoding="utf-8")) if r["version"] == "v2"]
     assert len(rows) == 3 and all("put back test_missing_combined_over_20_needs_aoife" in r["result"] for r in rows)
+
+
+def test_the_review_sees_what_is_changed_outside_the_tests(monkeypatch):
+    """An expected amount in a table, or a helper that finds nothing, loosens a check whose own text stays the same."""
+    monkeypatch.setitem(review.__globals__, "AFTER", BEFORE.replace("X = 1", "X = 100"))
+    code, note, asked, _ = review('{"loosened": [{"check": "(shared code)", "rule": "R1", "why": "w"}]}')
+    assert [c["check"] for c in asked[0]["changed_checks"]] == ["(shared code)"]
+    assert "-X = 1" in asked[0]["changed_checks"][0]["diff"] and "+X = 100" in asked[0]["changed_checks"][0]["diff"]
+    assert code == BEFORE and "put back (shared code)" in note
+
+
+def test_tools_the_client_marks_for_review_become_a_marked_default():
+    mold = ProductMold.model_validate(yaml.safe_load((ROOT / "molds" / "larkspur-pantry-063a36-v1.yaml").read_text(encoding="utf-8")))
+    assert not any("review" in d.topic for d in mold.decisions)  # the submitted mold did not say it
+    DiscoveryStage._ensure_standard_defaults(mold)
+    said = next(d for d in mold.decisions if d.topic == "tools_marked_needs_review")
+    assert said.is_default and "payments_issue_credit" in said.decision and "subscription_cancel" in said.decision
+    assert "payments_refund" not in said.decision
 
 
 @pytest.mark.asyncio

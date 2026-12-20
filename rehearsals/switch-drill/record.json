@@ -1,22 +1,23 @@
 {
+ "release_recorded_at_s": 59.1,
  "what": "A change-over on one machine against tests/mock_simhours.py, written by tools/switch_drill.py. Not a Sim Hours run.",
  "report_kept_back_s": 1.5,
  "version_serving_when_the_requests_were_sent": "v1",
  "timeline": [
   {
-   "at_s": 28.23,
+   "at_s": 28.481,
    "what": "v1 is live"
   },
   {
-   "at_s": 28.239,
+   "at_s": 28.485,
    "what": "the change order is accepted"
   },
   {
-   "at_s": 56.877,
+   "at_s": 57.563,
    "what": "the harness tells the client v2 is live; the switch lock is held"
   },
   {
-   "at_s": 58.393,
+   "at_s": 59.1,
    "what": "the client has acknowledged v2"
   }
  ],
@@ -25,8 +26,8 @@
    "name": "new ticket",
    "request_id": "req-new",
    "opened": "2026-12-14T12:01:00Z",
-   "sent_at_s": 56.877,
-   "answered_at_s": 58.524,
+   "sent_at_s": 57.563,
+   "answered_at_s": 59.268,
    "answer": {
     "request_id": "req-new",
     "status": "handled",
@@ -38,8 +39,8 @@
    "name": "the same request again, at the same time",
    "request_id": "req-new",
    "opened": "2026-12-14T12:01:00Z",
-   "sent_at_s": 56.879,
-   "answered_at_s": 58.528,
+   "sent_at_s": 57.563,
+   "answered_at_s": 59.27,
    "answer": {
     "request_id": "req-new",
     "status": "handled",
@@ -51,8 +52,8 @@
    "name": "ticket opened before the change",
    "request_id": "req-old",
    "opened": "2026-12-14T11:59:00Z",
-   "sent_at_s": 56.88,
-   "answered_at_s": 58.49,
+   "sent_at_s": 57.564,
+   "answered_at_s": 59.238,
    "answer": {
     "request_id": "req-old",
     "status": "handled",
@@ -66,21 +67,21 @@
    "request_id": "req-old",
    "status": "handled",
    "served_by_version": "v2",
-   "latency_ms": 1597.2,
+   "latency_ms": 1666.61,
    "cached_replay": false
   },
   {
    "request_id": "req-new",
    "status": "handled",
    "served_by_version": "v2",
-   "latency_ms": 1633.4,
+   "latency_ms": 1700.06,
    "cached_replay": false
   },
   {
    "request_id": "req-new",
    "status": "handled",
    "served_by_version": "v2",
-   "latency_ms": 1633.09,
+   "latency_ms": 1699.97,
    "cached_replay": true
   }
  ],

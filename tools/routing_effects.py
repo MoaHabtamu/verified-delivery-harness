@@ -43,7 +43,7 @@ def read_by_model() -> str:
             elif d["kind"] == "ticket.created" and d["status"] == "handled" and not d["cached_replay"]:
                 rest.append(d["latency_ms"] / 1000)
     return (f"{n} of {total} delivery rows used it, ${cost / n:.4f} and {secs / n:.1f} s each, against {sum(rest) / len(rest):.1f} s for a ticket handled without it. These are the app's own times; one of the {n}, `LK-25`, had also been held {held:.0f} s for the change. Of the ${cost:.4f} they cost together, $0.0105 is an estimate for one call of attempt 3's `LK-19` that timed out; without it they cost ${(cost - 0.01046) / n:.4f} each. "
-            f"Sim Hours marked {n - right} of those {n} tickets wrong (`LK-19`, once in each attempt)")
+            f"Sim Hours marked {n - right} of those {n} tickets wrong (`LK-19`, once in each attempt). Attempt 2, which we ended early, used it once more (`LR-1`, $0.0005)")
 
 
 def changes() -> list[tuple[str, str, str, str, str]]:
@@ -75,11 +75,28 @@ def changes() -> list[tuple[str, str, str, str, str]]:
         ("runtime_extract", "no model: the template reads tickets with fixed patterns", "GPT Sol, asked only when the app cannot read a ticket by itself",
          "In a graded run from attempt 1 (19 December, 14:30 UTC). The patterns were written for Halden Trail, and the wording of a new client's tickets is not known beforehand",
          f"Interim runs against Friday. Before: $0.00, no ticket read by a model in either interim run. After, in attempts 3 and 4: {read_by_model()}"),
+        reviewer(),
     ]
 
 
-NOTE = ("These five changes were made in the code or settings between runs, or by the fallback. They were logged afterwards, on 20 December, by `tools/routing_effects.py` through the ledger's own "
-        "`record_routing_change`: \"Logged at\" is that moment, and each reason begins with the time the change took effect. The figures are summed from the records by the same tool; one run of a stage can make several model calls.\n")
+def reviewer() -> tuple[str, str, str, str, str]:
+    """The one change with a trial made for it: the new step was run on the real revisions of attempt 4."""
+    tried = json.loads((ROOT / "checks_record" / "second_review.json").read_text(encoding="utf-8"))
+    v2, v1 = ([t for t in tried if t["version"] == v] for v in ("v2", "v1"))
+    loose = "test_missing_combined_over_20_needs_aoife"
+    found = sum(f"put back {loose}" in t["result"] for t in v2)
+    first = next(t for t in v1 if len(t["changed"]) > 1)
+    undone = sum(name in first["result"].split("put back")[1] for name in first["changed"])
+    n = len(tried)
+    return ("examine, review of changed checks", "nobody: the examiner's change to its own check was used as it was", "GPT Sol judges each check Claude Opus changed",
+            "Added after attempt 4, where a changed check let a real mistake into v2. No graded run has used it",
+            f"Trial on the three real revisions of attempt 4, {n} calls (`checks_record/second_review.json`). Before: the loosened check of v2 was used and the mistake released. "
+            f"After: it was found and put back in {found} of {len(v2)} tries, for ${sum(t['cost_usd'] for t in tried) / n:.4f} and {sum(t['seconds'] for t in tried) / n:.1f} s a call. "
+            f"It also put back {undone} of the {len(first['changed'])} checks changed in v1's first revision, so builds may need more attempts; that cost was not measured")
+
+
+NOTE = ("These six changes were made in the code or settings between runs, or by the fallback. They were logged afterwards, on 20 December, by `tools/routing_effects.py` through the ledger's own "
+        "`record_routing_change`: \"Logged at\" is that moment, and each reason says when the change took effect. The figures are summed from the records by the same tool; one run of a stage can make several model calls.\n")
 
 
 def log() -> None:
@@ -87,7 +104,8 @@ def log() -> None:
     path = ROOT / "ledger" / "routing_changes.jsonl"
     before = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
     logged = {(r["stage"], r["new"]): r["timestamp"] for r in before}
-    path.unlink(missing_ok=True)
+    ours = {(stage, new) for stage, _, new, _, _ in changes()}
+    path.write_text("".join(json.dumps(r) + "\n" for r in before if (r["stage"], r["new"]) not in ours), encoding="utf-8")  # rows the harness wrote itself stay
     store = LedgerStore(ROOT / "ledger", ROOT / "deliveries", ROOT)
     for stage, previous, new, reason, effect in changes():
         store.record_routing_change(timestamp=logged.get((stage, new), utc_now_iso()), stage=stage, previous=previous, new=new, reason=reason, measured_effect=effect)
