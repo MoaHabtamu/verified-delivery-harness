@@ -1,0 +1,8 @@
+Released v2 (8f0637bc) against rule_gap_checks.py, with approval_limit_usd=20.0 instead of None in test_holdout.py line 175.
+Run by hand on 20 December 2026, after attempt 4, without a model. Command: pytest -q --tb=no test_rule_gaps.py
+
+..F....F......                                                           [100%]
+=========================== short test summary info ============================
+FAILED test_rule_gaps.py::test_r15_spoiled_refund_just_below_300_needs_no_approval
+FAILED test_rule_gaps.py::test_r9_seven_days_also_for_spoiled_and_never_arrived[nd-My box {} never arrived at all, nothing on the doorstep.-6400-in-2026-03-13T17:00:00+00:00-True]
+2 failed, 12 passed in 2.20s

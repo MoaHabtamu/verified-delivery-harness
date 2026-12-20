@@ -76,6 +76,7 @@ def changes() -> list[tuple[str, str, str, str, str]]:
          "In a graded run from attempt 1 (19 December, 14:30 UTC). The patterns were written for Halden Trail, and the wording of a new client's tickets is not known beforehand",
          f"Interim runs against Friday. Before: $0.00, no ticket read by a model in either interim run. After, in attempts 3 and 4: {read_by_model()}"),
         reviewer(),
+        reader(),
     ]
 
 
@@ -95,7 +96,24 @@ def reviewer() -> tuple[str, str, str, str, str]:
             f"It also put back {undone} of the {len(first['changed'])} checks changed in v1's first revision, so builds may need more attempts; that cost was not measured")
 
 
-NOTE = ("These six changes were made in the code or settings between runs, or by the fallback. They were logged afterwards, on 20 December, by `tools/routing_effects.py` through the ledger's own "
+def reader() -> tuple[str, str, str, str, str]:
+    """The one change decided by a trial of two models on the same messages (tools/reading_trial.py)."""
+    tried = json.loads((ROOT / "checks_record" / "reading_trial.json").read_text(encoding="utf-8"))
+
+    def said(model: str) -> str:
+        mine = [t for t in tried if t["model"] == model]
+        answered = [t for t in mine if t["answered"]]
+        right = sum(t["read_as"] == t["right"] for t in answered)
+        n = len(mine)
+        return f"{right} of {n} read right, {n - len(answered)} without an answer, ${sum(t['cost_usd'] for t in mine) / n:.5f} and {sum(t['seconds'] for t in mine) / n:.1f} s a message (slowest {max(t['seconds'] for t in mine):.1f} s)"
+
+    return ("runtime_extract, recommended setting", "GPT Sol", "GLM 5.3 flash, set in the README",
+            "Decided on 20 December by a trial, after the last graded run; no graded run has used it. The app asks for one kind from a list and a quote, which needs no strong model, and GPT Sol had been chosen without a comparison",
+            f"Trial with the reading code of the released v2, {len({t['message'] for t in tried})} messages three times each (`checks_record/reading_trial.json`), three of them real tickets. "
+            f"Before, GPT Sol: {said('openai/gpt-6.2-sol')}. After, GLM 5.3 flash: {said('z-ai/glm-5.3-flash')}. The other messages are our own wording, so this shows a lower cost on these messages, not a better score")
+
+
+NOTE = ("These seven changes were made in the code or settings between runs, or by the fallback. The last was logged when it was decided. The others were logged afterwards, on 20 December, by `tools/routing_effects.py` through the ledger's own "
         "`record_routing_change`: \"Logged at\" is that moment, and each reason says when the change took effect. The figures are summed from the records by the same tool; one run of a stage can make several model calls.\n")
 
 

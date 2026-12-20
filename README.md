@@ -142,12 +142,13 @@ It speaks the OpenAI format, so it needs only the OpenAI variables. Name every m
 export OPENAI_BASE_URL="https://openrouter.ai/api/v1" OPENAI_API_KEY="sk-or-..."
 export HARNESS_BUILDER_PROVIDER=openai HARNESS_EXAMINER_PROVIDER=openai
 export HARNESS_OPENAI_MODEL="openai/gpt-6.2-sol" HARNESS_OPENAI_FAST_MODEL="openai/gpt-6.2-sol"
-export HARNESS_BUILDER_MODEL="openai/gpt-6.2-sol" HARNESS_EXTRACTOR_MODEL="openai/gpt-6.2-sol"
+export HARNESS_BUILDER_MODEL="openai/gpt-6.2-sol" HARNESS_EXTRACTOR_MODEL="z-ai/glm-5.3-flash"
 export HARNESS_EXAMINER_MODEL="anthropic/claude-opus-5.5"
 ```
 
 The live app gives each model call 6 s, then reads the ticket with its own patterns. Before a run that counts, time about ten extraction calls
-with the model in `HARNESS_EXTRACTOR_MODEL`. If several come near 6 s, choose a faster model.
+with the model in `HARNESS_EXTRACTOR_MODEL`. If several come near 6 s, choose a faster model. Friday's runs used GPT Sol here; the setting above was chosen
+afterwards by a trial of both (`tools/reading_trial.py`, last routing change in `RESULTS.md`), and no graded run has used it.
 
 This cheaper set is for trying the harness out, not for a run that counts: rehearsals 9 and 10 in `REHEARSALS.md` used it and were stopped
 without a release. The only set that has released a product in a full rehearsal is rehearsal 5's, with `z-ai/glm-5.3-flash` as the builder, and that product passed

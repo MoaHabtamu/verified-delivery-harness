@@ -1,0 +1,46 @@
+Released v2 (8f0637bc) with one rule at a time changed, against its own 54 checks (8784da7) and the 14 of rule_gap_checks.py.
+Run by hand on 20 December 2026, after attempt 4, without a model. Command: python rule_gap_plant.py DIR
+
+test_holdout.py: no bug
+   54 passed
+test_holdout.py: spoiled items need no approval, at any amount, for office and home customers
+   54 passed
+test_holdout.py: no seven-day limit for spoiled items and boxes that never came
+   54 passed
+test_holdout.py: an office customer cancels without the approval of Tomás
+   54 passed
+test_holdout.py: no office approval for any change to a subscription
+   FAILED test_holdout.py::test_office_skip_needs_zero_cent_approval
+   1 failed, 53 passed
+test_holdout.py: the packing report always counts zero
+   54 passed
+test_holdout.py: the packing report counts each change twice
+   54 passed
+test_rule_gaps.py: no bug
+   14 passed
+test_rule_gaps.py: spoiled items need no approval, at any amount, for office and home customers
+   FAILED test_rule_gaps.py::test_r11_r15_spoiled_refund_from_300_waits_for_aoife[g1-300.00-30000]
+   FAILED test_rule_gaps.py::test_r11_r15_spoiled_refund_from_300_waits_for_aoife[g2-300.01-30001]
+   FAILED test_rule_gaps.py::test_r14_office_spoiled_refund_waits_for_tomas[g4-approved-paid0]
+   FAILED test_rule_gaps.py::test_r14_office_spoiled_refund_waits_for_tomas[g5-rejected-paid1]
+   4 failed, 10 passed
+test_rule_gaps.py: no seven-day limit for spoiled items and boxes that never came
+   FAILED test_rule_gaps.py::test_r9_seven_days_also_for_spoiled_and_never_arrived[sp-The fish pie in box {} had gone off, smelled awful. Photo attached.
+   FAILED test_rule_gaps.py::test_r9_seven_days_also_for_spoiled_and_never_arrived[nd-My box {} never arrived at all, nothing on the doorstep.-6400-out-2
+   2 failed, 12 passed
+test_rule_gaps.py: an office customer cancels without the approval of Tomás
+   FAILED test_rule_gaps.py::test_r14_office_change_happens_only_after_tomas_approves[approved-1-subscription_cancel-Please cancel our subscription {}.]
+   FAILED test_rule_gaps.py::test_r14_office_change_happens_only_after_tomas_approves[rejected-0-subscription_cancel-Please cancel our subscription {}.]
+   2 failed, 12 passed
+test_rule_gaps.py: no office approval for any change to a subscription
+   FAILED test_rule_gaps.py::test_r14_office_change_happens_only_after_tomas_approves[approved-1-subscription_cancel-Please cancel our subscription {}.]
+   FAILED test_rule_gaps.py::test_r14_office_change_happens_only_after_tomas_approves[approved-1-subscription_skip-Please skip our next box (Thursday 12 
+   FAILED test_rule_gaps.py::test_r14_office_change_happens_only_after_tomas_approves[rejected-0-subscription_cancel-Please cancel our subscription {}.]
+   FAILED test_rule_gaps.py::test_r14_office_change_happens_only_after_tomas_approves[rejected-0-subscription_skip-Please skip our next box (Thursday 12 
+   4 failed, 10 passed
+test_rule_gaps.py: the packing report always counts zero
+   FAILED test_rule_gaps.py::test_r20_packing_report_counts_the_changes_made
+   1 failed, 13 passed
+test_rule_gaps.py: the packing report counts each change twice
+   FAILED test_rule_gaps.py::test_r20_packing_report_counts_the_changes_made
+   1 failed, 13 passed
