@@ -96,6 +96,34 @@ async def test_a_held_ticket_keeps_its_first_answer_and_is_logged(tmp_path, monk
     await orch.shutdown()
 
 
+async def test_two_copies_of_a_ticket_held_at_once_are_both_logged(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator_module, "HOLD_SECONDS", 0.2)
+    cfg = HarnessConfig.from_env(base_dir=tmp_path)
+    orch = HarnessOrchestrator(cfg)
+    orch._product_runs["p1"] = "run-1"
+    reached: list[str] = []
+
+    async def deliver(req, budget_s=None):
+        reached.append(req.request_id)
+        return DeliverResponse(request_id=req.request_id, status="handled", served_by_version="v2", summary="ok"), False, {}
+
+    orch.deployer.deliver = deliver
+    change = asyncio.Event()
+    tracker = OrderTracker(order=_order("change", product_id="p1"), product_id="p1", version="v2", state="building")
+    tracker.task = asyncio.create_task(change.wait())
+    orch._orders["o-change"] = tracker
+    req = DeliverRequest(product_id="p1", request_id="T-9", kind="ticket.created", virtual_now="2026-12-14T10:05:00Z", payload={})
+
+    first, second = await asyncio.gather(orch.deliver(req), orch.deliver(req))
+    assert first == second and first.status == "deferred"
+    change.set()
+    await asyncio.gather(*orch._held.values())
+    assert reached == ["T-9" + HELD_FOLLOW_UP]  # handled once
+    rows = [json.loads(line) for f in cfg.deliveries_dir.glob("*.jsonl") for line in f.read_text().splitlines()]
+    assert [r["cached_replay"] for r in rows if r["request_id"] == "T-9"] == [False, True]
+    await orch.shutdown()
+
+
 async def test_time_spent_holding_comes_out_of_the_delivery_deadline(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator_module, "HOLD_SECONDS", 0.3)
     cfg = HarnessConfig.from_env(base_dir=tmp_path)

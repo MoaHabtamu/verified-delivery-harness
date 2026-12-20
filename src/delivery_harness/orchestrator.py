@@ -553,6 +553,8 @@ class HarnessOrchestrator:
     def _hold(self, tracker: OrderTracker, req: DeliverRequest, waited_s: float = 0.0) -> DeliverResponse:
         first = self.deployer.first_answer(req.product_id, req.request_id)
         if first is not None:
+            if (req.product_id, req.request_id) in self._held:
+                self._log_held(req, first, waited_s, repeat=True)  # a copy that waited beside the first one
             return first
         resp = DeliverResponse(
             request_id=req.request_id,

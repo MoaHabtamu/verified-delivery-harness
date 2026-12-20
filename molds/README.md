@@ -22,8 +22,10 @@ were released.
 | R9 complaint window | Cited to the request, which names no window; the policy page says "within 7 days" | The seventh day counts to the minute; a later photo does not restart the clock | The page gives no hour |
 | R10 refunds | "Missing items are refunded to the card at the meal's price" | **A box that never came is refunded in full, with delivery and packing** | We asked twice (`v1:Q23`, `v1:Q30`) and got no answer to it |
 | R10 again | The same answer | **A final-sale item that was missing is still refunded** | We asked (`v1:Q39`) and got only the general answer on missing items |
+| R10 again | The same answer (`v1:Q25`) | A delivery time on the order does not by itself prove that the box arrived | The records can show a delivery the customer says never came |
 | R11 spoiled items | "only with a photo" | The customer's words "photo attached" count as the photo; **store credit is given without a review, although the tool is marked "needs review"** (`v1:Q41`, `v1:Q53` got no answer) | The help desk tool shows no attachments |
 | R14 office orders | "any refund or change on an office order needs my approval" | A change that costs nothing is sent for approval as 0 cents | The approval tool asks for an amount |
+| R14 again | The same answer | A correction to an office invoice is handed to Tomás, and nothing else is done instead | No tool changes an invoice; we asked (`v1:Q38`) and got only his general answer on approval |
 | R15 large refunds | "Refunds of €300.00 or more need my approval" | Both approvals are needed when an office refund is that large; **store credit needs none of Aoife's, whatever the amount** | Two people each stated their own rule |
 | R18 failures | Cited to the request, which does not mention failures | The whole rule: retry with a pause, keep the same key, hand over if it lasts | The harness's own instructions and the tool descriptions |
 | R19 replies | How to sign, and "sorted the same day" | Which status means what; the day ends at midnight in Dublin; which open questions go to Aoife, Declan, Róisín or Tomás | Nobody described the statuses |
