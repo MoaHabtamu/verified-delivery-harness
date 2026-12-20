@@ -18,10 +18,10 @@ A `RELEASES.md` in a rehearsal's folder names `ledger/releases.jsonl`: that is t
 | 10 | 18:23 | as 9 | Stopped by hand after two attempts, 16 and then 18 of 19 checks; the last failure was a wrong check | $0.01 |
 | 11 | 18:42 | GLM 5.3 free / the same | Stopped by hand after one attempt, 5 of 25 checks, to fix the runtime | $0.00 |
 | 12 | 18:52 | as 11, GLM 5.3 flash as the spare | Safe fallback released after 710 s. One attempt, 5 of 24 checks; the free model was then rate limited through all three repairs, and the $0.01 budget did not cover the spare for long | $0.00 |
-| 13 | 03:38 on 19 Dec | GPT Sol / Claude Opus, in the container | Safe fallback released after 1799 s. Four attempts; the second to fourth passed all 45 checks, but these caught 3 of the 7 planted bugs where 4 were needed | $3.49 |
+| 13 | 03:36 on 19 Dec | GPT Sol / Claude Opus, in the container | Safe fallback released after 1799 s. Four attempts; the second to fourth passed all 45 checks, but these caught 3 of the 7 planted bugs where 4 were needed | $3.49 |
 | 14 | 19:09 on 19 Dec | GPT Sol / Claude Opus. Larkspur Pantry stand-in, see below | Safe fallback released after 1717 s. Three attempts, at most 42 of 46 checks | $4.83 |
-| 15 | 19:43 on 19 Dec | as 14, from the saved rules, checks and last build of 14 | Released after one repair of the checks (46 of 46). The change order ran into the 10 minute limit and was thrown away. 19 of 28 shift checks | $2.62 |
-| **16** | 20:01 on 19 Dec | as 15, from the build 15 released | **Change order live** after 711 s and three attempts (63 of 63 checks). 25 of 28 shift checks, all 8 about the change among them | $2.58 |
+| 15 | 19:42 on 19 Dec | as 14, from the saved rules, checks and last build of 14 | Released after one repair of the checks (46 of 46). The change order ran into the 10 minute limit and was thrown away. 19 of 28 shift checks | $2.62 |
+| **16** | 19:58 on 19 Dec | as 15, from the build 15 released | **Change order live** after 711 s and three attempts (63 of 63 checks). 25 of 28 shift checks, all 8 about the change among them | $2.58 |
 
 In rehearsals 1 to 4 a stage that was cut off left no row, so the real spend was higher than the rows add up to. Since then it leaves one.
 
@@ -45,7 +45,7 @@ new tickets are held (`CLAIMS.md`, gap 16), and it is not a Sim Hours run.
 
 To save credit, the second build of rehearsal 13 was run again from its saved mold, code and checks. In replays 1 to 3 the gate, release and shift were real, and in 2 and 3
 the models wrote the change order afresh. Replays 4 and 5 also took the change's mold, code and checks from replays 3 and 2, so they show that the change those
-models wrote can be released and works, not how long models take to write one. No full rehearsal has run since the fixes below. Records are in `rehearsals/13/replays/`.
+models wrote can be released and works, not how long models take to write one. The next rehearsal from the first question, after the fixes below, was number 14; it ended in the safe fallback. Records are in `rehearsals/13/replays/`.
 
 | Replay | Change order | Shift checks | Spend |
 | :--- | :--- | :--- | ---: |

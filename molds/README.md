@@ -60,6 +60,7 @@ marks of the first try; the `.json` files hold three tries for v1 and one for v2
 still stand stays, and one that the change reworded is looked for again. The released molds above are unchanged, and nothing was built or
 released from these copies.
 
-Against the list above (20 details, where a row with two is counted twice), the three tries on v1 found 14, 15 and 15. They missed the same four each time: which
-ticket stays open when the order is unknown (R3), a permanent address change (R7), 0 cents for a free change (R14), and failures (R18). They also marked details we had
+We compared the three tries on v1 with the 20 details we had listed by then; the table above has grown since. They found 14, 15 and 15 of the 20, and missed the same four each time: which
+ticket stays open when the order is unknown (R3), a permanent address change (R7), 0 cents for a free change (R14), and failures (R18). Two details of the longer table are in none of the tries either: a box already packed is handed to a
+person (R6), and store credit never needs Aoife's approval (R15). They also marked details we had
 not listed, such as: an approval for another amount does not count (R14), and a missing meal is refunded while a photo is awaited (R11).

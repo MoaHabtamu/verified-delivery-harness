@@ -2,6 +2,30 @@
 
 An automated delivery harness implementing **Sim Hours Factory contract v1**: it accepts client orders over a signed MCP Streamable-HTTP front door or the Sim Hours relay, interviews client personas to synthesize a traceable **mold**, builds a deterministic+bounded-LLM app inside a jailed product repository, gates releases using a process-isolated holdout harness + verified rule coverage + `pass^3` repeats + mechanical Python AST mutation testing, deploys exact `git archive` commit snapshots with non-blocking blue-green switching, and logs every stage run and delivery.
 
+## Start Here: the Submitted Run
+
+The submitted run is Friday's fourth attempt: run `01a28ffb-6b06-74ba-b4b8-21ab8afa3bc4`, client Larkspur Pantry, 19 December 2026. It scored 96, with 37 of 42
+outcomes right (`ledger/sim_hours_grades.json`). The harness that made it is commit `6dfb106` of this repository (`ledger/PROVENANCE.md`). Below is one change order from
+the client's request to the customers, with the record of each step.
+
+| Step | What happened | Record |
+| :--- | :--- | :--- |
+| Request | Order `larkspur-change-1`: refunds for missing items over €20 need Aoife's approval, spoiled items with a photo go back to the card, and Thursday's cutoff moves to Tuesday 12:00 | `conversations/larkspur-pantry-063a36-larkspur-change-1.md` |
+| Rules | 12 questions to four people; the mold has 20 rules and 9 decisions marked as defaults. GPT Sol, $0.6847395 | `molds/larkspur-pantry-063a36-v2.yaml`, `ledger/stages.jsonl` line 89 |
+| Issue and plan | Issue [#0002](https://github.com/w2-Harness-bot/larkspur-pantry-063a36/issues/2), opened by the harness's GitHub App. The plan is written from the changed rules without a model, $0 | `ledger/stages.jsonl` line 90 |
+| Build | Commit [`8f0637bc`](https://github.com/w2-Harness-bot/larkspur-pantry-063a36/commit/8f0637bc732e447e9f6b0dda035a69331dd94854), one attempt. GPT Sol, 62.7 s, $0.1596060 | `ledger/stages.jsonl` line 91 |
+| Checks | Written from the mold alone by another model, Claude Opus, $0.4221200. After the first gate it changed its own checks, $0.3573640; **that change let a mistake through** (`CLAIMS.md`, gap 3) | `checks_record/larkspur-pantry-063a36-v2/`, `ledger/stages.jsonl` lines 92 and 94 |
+| Gate | 53 of 54 checks passed, then 54 of 54; 6 of 7 planted bugs caught | `gate_reports/larkspur-pantry-063a36-v2.json`, `ledger/stages.jsonl` lines 93 and 95 |
+| Release | v2 live at 21:14:22 UTC, 469 s of stage time and $1.6238295 in all (the sum of the four costs above) | `RELEASES.md`, `ledger/stages.jsonl` line 96 |
+| Customers | 39 tickets that arrived during the build got a first answer, `deferred`, from the harness. v2 then processed all 39: 38 handled, 1 left waiting (`LK-21`, gap 1) | `RESULTS.md`, *Deliveries Held During a Change*; `deliveries/` |
+
+**Why these models.** GPT Sol builds, because the free model used before it kept failing its checks in rehearsal 12. Claude Opus writes the checks, so that one model's misreading of a
+rule is not built and approved by the same model. The plan of a change uses no model, because in rehearsal 15 the change ran out of time.
+`RESULTS.md`, *Routing Changes*, has all nine changes with what was measured before and after.
+
+**Two kinds of commit.** A commit named in `RELEASES.md` belongs to a client's product: the harness made it, and it names its issue and run. Commits of this repository change the harness itself.
+They were made between runs, so they have no issue in the ledger; `ledger/PROVENANCE.md` says which of them ran each of Friday's attempts.
+
 ## Where to Look
 
 | Question | File |
@@ -12,6 +36,7 @@ An automated delivery harness implementing **Sim Hours Factory contract v1**: it
 | Which checks gated it, and what did they miss? | `gate_reports/`, `checks_record/` |
 | What did each request, stage and change of route cost? | `RESULTS.md` |
 | What does not work? | `CLAIMS.md` |
+| What did the first grading find, and what is true now? | `CLAIMS.md`, *Since the First Grading* |
 
 ## Quick Start
 

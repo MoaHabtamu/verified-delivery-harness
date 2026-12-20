@@ -6,7 +6,7 @@ The front door (`src/delivery_harness/server.py`) is a Starlette + official `mcp
 
 **Relay** (`relay.py`) is the second transport. The harness connects out, claims inbox items and replies; both transports run the same `HarnessOrchestrator.call_contract_tool`. Three pollers claim items, work starts before the acknowledgement returns, and up to 64 items run at once. Traffic is logged with secrets redacted.
 
-**Events** (`approval.decided`, `refund.settled`) arrive at `/webhooks/{product_id}`, signed with `world.webhook_secret`, or as relay items. The front door verifies them and forwards them to the live version as a delivery whose `request_id` is the event's own key (`approval.decided:<approval_id>`), so neither a repeated `webhook-id` nor a copy under a new one acts twice. It answers within 5 s; a slower event is accepted and finished, with retries, in the background.
+**Events** (`approval.decided`, `refund.settled`) arrive at `/webhooks/{product_id}`, signed with `world.webhook_secret`, or as relay items. The front door verifies them and forwards them to the live version as a delivery whose `request_id` is the event's own key (`event:approval.decided:<approval_id>`), so neither a repeated `webhook-id` nor a copy under a new one acts twice. It answers within 5 s; a slower event is accepted and finished, with retries, in the background.
 
 ## 2. Discovery and the Mold
 

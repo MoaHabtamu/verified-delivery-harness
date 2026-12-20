@@ -32,6 +32,16 @@ They were published on GitHub afterwards.
 
 Made by this harness, each attempt with the code of its day; copied without edits after the run ended.
 
+| Attempt | Harness commit that ran it |
+| :--- | :--- |
+| 1 | `e65995a` |
+| 2 | `ef81d58` |
+| 3 | `9c5b370` |
+| 4 | `6dfb106` |
+
+Checked on 20 December by comparing `src/` in the container image of each attempt with `src/` in that commit: no file differs. Later commits hold
+the records of these runs, corrections and fixes; no graded run has used the code after `6dfb106`.
+
 ## Files added after the runs
 
 - `sim_hours_grades.json`: the grade part of Sim Hours' own report on each of the six runs, and on one contract check (CLAIMS.md, gap 13). Two contract checks that scored 0 are listed with their run id, score and times only. The customers' tickets and the rest of each report were left out.
