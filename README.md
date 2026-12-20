@@ -26,6 +26,30 @@ rule is not built and approved by the same model. The plan of a change uses no m
 **Two kinds of commit.** A commit named in `RELEASES.md` belongs to a client's product: the harness made it, and it names its issue and run. Commits of this repository change the harness itself.
 They were made between runs, so they have no issue in the ledger; `ledger/PROVENANCE.md` says which of them ran each of Friday's attempts.
 
+## Repositories
+
+| What | Link | Commits |
+| :--- | :--- | :--- |
+| Friday's product, Larkspur Pantry | [larkspur-pantry-063a36](https://github.com/w2-Harness-bot/larkspur-pantry-063a36) | v1 `28ecb0db`, v2 `8f0637bc` |
+| Its checks | [larkspur-pantry-063a36-checks](https://github.com/w2-Harness-bot/larkspur-pantry-063a36-checks) | v2 was gated on `8784da7d` |
+| Interim product, Halden Trail | [halden-trail-766ba5](https://github.com/w2-Harness-bot/halden-trail-766ba5) | v1 `a0785412`, v2 `ede3b544` |
+| Its checks | [halden-trail-766ba5-checks](https://github.com/w2-Harness-bot/halden-trail-766ba5-checks) | v2 was gated on `177244ea` |
+
+The products of the other runs are listed in `ledger/PROVENANCE.md`.
+
+## Evidence by Area
+
+For the submitted run (Friday's attempt 4) unless it says otherwise. The last column is what we know does not hold; `CLAIMS.md` has all of it.
+
+| Area | What the records show | Where | Where it stops |
+| :--- | :--- | :--- | :--- |
+| Discovery and molds | Each of the nine molds has its logged interview. Every rule and decision has a source and a reason. 5 of 20 rules and all 9 decisions of v2 are marked as defaults; copies made after the run also mark the details nobody stated inside the other rules, 26 in v2 | `conversations/`, `molds/`, `molds/marked-afterwards/`, `AUDIT.md` (*Molds*) | The molds as released miss those 26 marks (gap 3) |
+| Build and traceability | 29 product commits and 9 releases, each matched to its issue, run, order and ledger row. Repositories and issues were made by the harness's GitHub App. Every total adds up | `AUDIT.md`, `RELEASES.md`, `ledger/`, `src/delivery_harness/github_app.py` | The two interim products and Friday's first two were built in local repositories and published afterwards (gap 2) |
+| Checks and gate | The checks are in a repository the builder's account cannot read. All 20 rules have a passing check. Checks of rules that move money ran three times. 6 of 7 planted bugs were caught, and the missed one is named | `gate_reports/larkspur-pantry-063a36-v2.json`, `checks_record/`, `DESIGN.md` section 4 | A check can cover only part of its rule, and one was loosened before the release (gap 3) |
+| Deployment and traffic | Both versions run during the switch, which moves one pointer. All 345 delivery rows that an app answered name their version, and all 39 tickets held during the build were then processed by v2 | `src/delivery_harness/deployer.py`, `deliveries/`, `RESULTS.md` (*Deliveries Held During a Change*) | For about 7 minutes a new ticket got only a first answer, `deferred` (gap 16) |
+| Routing and cost | Cost and time per stage, release and delivery are sums of the ledger. All nine routing changes have a reason and a measured effect | `RESULTS.md`, `ledger/stages.jsonl`, `ledger/routing_changes.jsonl` | The changes were logged after the runs, and some comparisons include other changes (gaps 11 and 24) |
+| Claims | Each claim names its file; the known gaps are numbered, and the client's note says what to check first | `CLAIMS.md` | Gaps nobody has found yet |
+
 ## Where to Look
 
 | Question | File |

@@ -216,6 +216,9 @@ async def test_a_detail_nobody_stated_is_marked_inside_a_rule_that_cites_a_sourc
     await stage._mark_unsaid(changed, order, turns, {}, mold)
     assert [d.topic for d in changed.decisions] == ["detail_nobody_stated:R1:1", "detail_nobody_stated:R1:2"]  # the old mark, and one for the new text
     assert json.loads(seen[-1]["user"])["rules"][0]["earlier"] == text
+    del changed.decisions[0]  # the first mark is gone, the second stays: a new one must not take the second's name
+    await stage._mark_unsaid(changed, order, turns, {}, mold)
+    assert [d.topic for d in changed.decisions] == ["detail_nobody_stated:R1:2", "detail_nobody_stated:R1:3"]
     changed.rules[0].description = "Refund nothing."
     await stage._mark_unsaid(changed, order, turns, {}, mold)
     assert changed.decisions == []
@@ -268,6 +271,22 @@ async def test_a_delivery_that_fails_after_the_switch_is_logged_under_the_versio
     (row,) = [json.loads(line) for path in orch.ledger.deliveries_dir.glob("*.jsonl") for line in path.read_text(encoding="utf-8").splitlines()]
     assert (row["status"], row["served_by_version"]) == ("error", "v2")
     await orch.shutdown()
+
+
+def test_a_link_left_in_the_test_folder_is_not_followed(tmp_path):
+    (tmp_path / "holdout_harness.py").write_text(HOLDOUT_HARNESS_PY, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("holdout_harness_links", tmp_path / "holdout_harness.py")
+    harness = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(harness)
+    (tmp_path / "secret").write_text("the checks", encoding="utf-8")
+    (tmp_path / "box").mkdir()
+    (tmp_path / "box" / "s.sqlite").symlink_to(tmp_path / "secret")
+    (tmp_path / "box" / "s.sqlite-wal").write_text("state", encoding="utf-8")
+    session = harness.BlackBoxTestSession.__new__(harness.BlackBoxTestSession)
+    session.client = session._proc = session._error_log = session._world_srv = session._sandbox_dir = None
+    session._sandbox_state_db, session.state_db = tmp_path / "box" / "s.sqlite", tmp_path / "kept" / "s.sqlite"
+    session.__exit__(None, None, None)
+    assert [p.name for p in (tmp_path / "kept").iterdir()] == ["s.sqlite-wal"]
 
 
 def test_checks_of_an_approval_rule_run_as_often_as_those_of_a_payment():

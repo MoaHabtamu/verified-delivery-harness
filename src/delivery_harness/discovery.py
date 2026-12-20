@@ -1850,6 +1850,7 @@ class DiscoveryStage:
                 "rules": [{"id": r.id, "title": r.title, "text": r.description, "source": r.source, **({"earlier": before[r.id], "marked_before": [d.decision for d in stale if d.topic.split(":")[1] == r.id]} if r.id in before else {})} for r in fresh.values()],
             }, ensure_ascii=False, indent=1))
             asked, marked = {t.turn_id for t in turns}, [d.topic.split(":")[1] for d in mold.decisions if d.topic.startswith(UNSAID_TOPIC)]
+            numbers = {rule: max(int(d.topic.split(":")[2]) for d in mold.decisions if d.topic.startswith(f"{UNSAID_TOPIC}:{rule}:")) for rule in marked}
             earlier = len(marked)
             for found in extract_json_object(answer.text)["unsaid"]:
                 rule, detail = fresh.get(str(found.get("rule"))), " ".join(str(found.get("detail") or "").split()).rstrip(".")
@@ -1857,8 +1858,9 @@ class DiscoveryStage:
                     continue  # only words that stand in the rule are marked
                 turn = f" We asked ({found['asked']}) and got no answer to it." if found.get("asked") in asked else ""
                 marked.append(rule.id)
+                numbers[rule.id] = numbers.get(rule.id, 0) + 1  # after the highest one kept, so no two marks share a name
                 mold.decisions.append(MoldDecision(
-                    topic=f"{UNSAID_TOPIC}:{rule.id}:{marked.count(rule.id)}", decision=detail + ".",
+                    topic=f"{UNSAID_TOPIC}:{rule.id}:{numbers[rule.id]}", decision=detail + ".",
                     reason=(str(found.get("why") or "").strip() or "No source states it.") + turn, source="default", is_default=True,
                 ))
             note = f"{len(marked) - earlier} details nobody stated marked as defaults, in {len(set(marked[earlier:]))} of {len(fresh)} rules that cite a source"

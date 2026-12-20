@@ -24,6 +24,7 @@ were released.
 | R10 refunds | "Missing items are refunded to the card at the meal's price" | **A box that never came is refunded in full, with delivery and packing** | We asked twice (`v1:Q23`, `v1:Q30`) and got no answer to it |
 | R10 again | The same answer | **A final-sale item that was missing is still refunded** | We asked (`v1:Q39`) and got only the general answer on missing items |
 | R10 again | The same answer (`v1:Q25`) | A delivery time on the order does not by itself prove that the box arrived | The records can show a delivery the customer says never came |
+| R10 again | The same answer (`v1:Q25`) | **A claim that does not name the item is paid at the meal's price if all matching items cost the same** | Nobody said; the amount is the same either way |
 | R11 spoiled items | "only with a photo" | The customer's words "photo attached" count as the photo; **store credit is given without a review, although the tool is marked "needs review"** (`v1:Q41`, `v1:Q53` got no answer) | The help desk tool shows no attachments |
 | R14 office orders | "any refund or change on an office order needs my approval" | A change that costs nothing is sent for approval as 0 cents | The approval tool asks for an amount |
 | R14 again | The same answer | A correction to an office invoice is handed to Tomás, and nothing else is done instead | No tool changes an invoice; we asked (`v1:Q38`) and got only his general answer on approval |

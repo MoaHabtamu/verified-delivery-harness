@@ -376,6 +376,8 @@ class BlackBoxTestSession:
                 for suffix in ("", "-wal", "-shm"):
                     src_f = self._sandbox_state_db.parent / (self._sandbox_state_db.name + suffix)
                     dst_f = self.state_db.parent / (self.state_db.name + suffix)
+                    if src_f.is_symlink():
+                        continue  # the built app can write here; a link it left would be followed with this account's rights
                     if src_f.exists():
                         shutil.copy2(src_f, dst_f)
                     elif dst_f.exists() and suffix:
