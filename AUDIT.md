@@ -24,9 +24,9 @@ Written by `python tools/audit_records.py` from the files named in each section.
 
 | Figure | From the records | Agrees with `RESULTS.md` |
 | :--- | ---: | :--- |
-| Cost of all stages | $17.086425 | yes |
+| Cost of all stages | $17.0864254 | yes |
 | Time of all stages | 8436.70 s | yes |
-| Cost and time of each of the 9 releases | sum $17.086426 | yes |
+| Cost and time of each of the 9 releases | sum $17.0864254 | yes |
 
 ## Every delivery and the version that answered it
 
@@ -41,7 +41,7 @@ Written by `python tools/audit_records.py` from the files named in each section.
 | `01a28f52-e0b8-739c-9445-0b059db702cb` | `larkspur-pantry-2a4ee5` | v1 353 | 0 | 0 | 0 | 0 | 22 |
 | `01a28ffb-6b06-74ba-b4b8-21ab8afa3bc4` | `larkspur-pantry-063a36` | harness-hold 39, v1 160, v2 185 | 39 | 39 (deferred 1, handled 38) | 0 | 0 | 4 |
 
-Model cost of all deliveries: $0.018836; agrees with `RESULTS.md`: yes.
+Model cost of all deliveries: $0.0188360; agrees with `RESULTS.md`: yes.
 
 ## Gate
 

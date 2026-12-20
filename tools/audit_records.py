@@ -54,13 +54,13 @@ def audit() -> tuple[str, list[str]]:
         by_release[(s["product_id"], s["version"])][0] += s["cost_usd"]
         by_release[(s["product_id"], s["version"])][1] += s["duration_s"]
     printed = re.findall(r"^\| `([\w-]+)` \| `(v\d)` \| `[\w-]+` \| `\w+` \| \d+ \| \$([\d.]+) \| ([\d.]+) \|$", results, re.M)
-    ok_rel = len(printed) == len(releases) and all(abs(by_release[(p, v)][0] - float(c)) < 1e-5 and abs(by_release[(p, v)][1] - float(t)) < 0.02 for p, v, c, t in printed)
+    ok_rel = len(printed) == len(releases) and all(abs(by_release[(p, v)][0] - float(c)) < 1e-9 and abs(by_release[(p, v)][1] - float(t)) < 0.02 for p, v, c, t in printed)
     rel_sum = sum(float(c) for _, _, c, _ in printed)
     out += ["", "## Figures", "", "`RESULTS.md` against sums made here from `ledger/stages.jsonl` and `deliveries/`.", "",
             "| Figure | From the records | Agrees with `RESULTS.md` |", "| :--- | ---: | :--- |",
-            f"| Cost of all stages | ${cost:.6f} | {check(f'${cost:.6f}' in results, 'total stage cost')} |",
+            f"| Cost of all stages | ${cost:.7f} | {check(f'${cost:.7f}' in results, 'total stage cost')} |",
             f"| Time of all stages | {secs:.2f} s | {check(f'{secs:.2f}s' in results, 'total stage time')} |",
-            f"| Cost and time of each of the {len(printed)} releases | sum ${rel_sum:.6f} | {check(ok_rel and abs(rel_sum - cost) < 1e-4, 'release costs')} |"]
+            f"| Cost and time of each of the {len(printed)} releases | sum ${rel_sum:.7f} | {check(ok_rel and abs(rel_sum - cost) < 1e-9, 'release costs')} |"]
 
     out += ["", "## Every delivery and the version that answered it", "",
             "`deliveries/<run>.jsonl`. A ticket that arrives during a change is *held*: it gets a first answer (`deferred`, logged as `harness-hold`) and is "
@@ -78,7 +78,7 @@ def audit() -> tuple[str, list[str]]:
         none = sum(not d["served_by_version"] for d in D)
         check(not (held - done) and not none, f"{f.name}: deliveries without a version")
         out.append(f"| `{f.stem}` | `{D[0]['product_id']}` | {', '.join(f'{k} {v}' for k, v in sorted(collections.Counter(d['served_by_version'] or 'none' for d in D).items()))} | {len(held)} | {len(held & done)}{f" ({how})" if how else ""} | {len(held - done)} | {none} | {sum(v == "deferred" for v in last.values())} |")
-    out += ["", f"Model cost of all deliveries: ${dcost:.6f}; agrees with `RESULTS.md`: {check(f'${dcost:.6f}' in results, 'delivery cost')}."]
+    out += ["", f"Model cost of all deliveries: ${dcost:.7f}; agrees with `RESULTS.md`: {check(f'${dcost:.7f}' in results, 'delivery cost')}."]
 
     out += ["", "## Gate", "", "The report of each released commit in `gate_reports/`. Which check covers which rule is in its `rule_coverage`.", "",
             "| Release | Checks passed | Rules with a passing check | Rules without | Money checks run | Planted bugs caught | Planted bugs missed |", "| :--- | ---: | ---: | :--- | ---: | ---: | :--- |"]

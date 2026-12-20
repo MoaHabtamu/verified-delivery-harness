@@ -233,12 +233,14 @@ class LedgerStore:
             f"- **Stage runs recorded:** {len(stages)}",
             f"- **Accepted releases:** {len(releases)}",
             f"- **Total build tokens:** {total_in:,} input / {total_out:,} output",
-            f"- **Total build/stage cost (USD):** ${total_stage_cost:.6f}",
+            f"- **Total build/stage cost (USD):** ${total_stage_cost:.7f}",
             f"- **Total build/stage time (s):** {total_stage_time:.2f}s",
             f"- **Total deliveries served:** {len(deliveries)}" + (f" ({held} of them held first, during a change)" if held else "")
             + f". Each is counted once however often it was tried; {sum(repeats.values())} repeats answered from memory are left out, and {events} are events (an approval decided, a refund settled).",
-            f"- **Total delivery model cost (USD):** ${total_delivery_cost:.6f}",
-            f"- **Avg cost per delivery (USD):** ${avg_cost_per_delivery:.6f}",
+            f"- **Total delivery model cost (USD):** ${total_delivery_cost:.7f}",
+            f"- **Avg cost per delivery (USD):** ${avg_cost_per_delivery:.7f}",
+            "",
+            "Costs have seven decimals, as fine as the ledger's own, so the rows add up to the totals exactly. Times are rounded row by row, so a column of them can add up to a few hundredths of a second more or less than its total. An average is rounded too.",
             "",
             "## Cost and Time per Stage",
             "",
@@ -253,8 +255,11 @@ class LedgerStore:
             it = sum(i.input_tokens for i in items)
             ot = sum(i.output_tokens for i in items)
             lines.append(
-                f"| `{stage_name}` | {n} | {it:,} | {ot:,} | ${c:.6f} | ${c / n:.6f} | {t:.2f} | {t / n:.2f} |"
+                f"| `{stage_name}` | {n} | {it:,} | {ot:,} | ${c:.7f} | ${c / n:.7f} | {t:.2f} | {t / n:.2f} |"
             )
+
+        if stages:
+            lines.append(f"| **All** | {len(stages)} | {total_in:,} | {total_out:,} | ${total_stage_cost:.7f} | ${total_stage_cost / len(stages):.7f} | {total_stage_time:.2f} | {total_stage_time / len(stages):.2f} |")
 
         lines.extend(
             [
@@ -271,10 +276,10 @@ class LedgerStore:
             c = sum(i.cost_usd for i in items)
             t = sum(i.duration_s for i in items)
             lines.append(
-                f"| `{rel.product_id}` | `{rel.version}` | `{rel.order_id}` | `{rel.commit_sha[:12]}` | {len(items)} | ${c:.6f} | {t:.2f} |"
+                f"| `{rel.product_id}` | `{rel.version}` | `{rel.order_id}` | `{rel.commit_sha[:12]}` | {len(items)} | ${c:.7f} | {t:.2f} |"
             )
         if not releases:
-            lines.append("| *(no accepted releases yet)* | - | - | - | 0 | $0.000000 | 0.00 |")
+            lines.append("| *(no accepted releases yet)* | - | - | - | 0 | $0.0000000 | 0.00 |")
 
         # Also list rejected/failed orders transparently if any exist
         rejected_keys = [k for k in sorted(by_order) if k not in accepted_keys]
@@ -293,7 +298,7 @@ class LedgerStore:
                 items = by_order[key]
                 c = sum(i.cost_usd for i in items)
                 t = sum(i.duration_s for i in items)
-                lines.append(f"| `{pid}` | `{ver}` | `{oid}` | {len(items)} | ${c:.6f} | {t:.2f} |")
+                lines.append(f"| `{pid}` | `{ver}` | `{oid}` | {len(items)} | ${c:.7f} | {t:.2f} |")
 
         lines.extend(
             [
@@ -317,10 +322,10 @@ class LedgerStore:
             tot_c = sum(i.cost_usd for i in items)
             cpd = tot_c / len(items) if items else 0.0
             lines.append(
-                f"| `{rid}` | `{pid}` | {len(items)} | {handled} | {deferred} | {rejected} | {errors} | {avg_lat:.1f} | {replays} | ${tot_c:.6f} | ${cpd:.6f} |"
+                f"| `{rid}` | `{pid}` | {len(items)} | {handled} | {deferred} | {rejected} | {errors} | {avg_lat:.1f} | {replays} | ${tot_c:.7f} | ${cpd:.7f} |"
             )
         if not by_run:
-            lines.append("| *(no deliveries yet)* | - | 0 | 0 | 0 | 0 | 0 | 0.0 | 0 | $0.000000 | $0.000000 |")
+            lines.append("| *(no deliveries yet)* | - | 0 | 0 | 0 | 0 | 0 | 0.0 | 0 | $0.0000000 | $0.0000000 |")
         note = self.ledger_dir / "results_note.md"  # corrections to past records, which are never rewritten
         if note.exists():
             lines += ["", note.read_text(encoding="utf-8").strip()]
@@ -340,7 +345,7 @@ class LedgerStore:
 
         lines += ["", "## Each Delivery", "", "One row per delivery, with every try added up: the rows give the totals above.", "",
                   "| Product | Request | Kind | Version | Status | Time (ms) | Cost (USD) |", "| :--- | :--- | :--- | :--- | :--- | ---: | ---: |"]
-        lines += [f"| `{d.product_id}` | `{d.request_id}` | `{d.kind}` | `{d.served_by_version}` | {d.status} | {d.latency_ms:.1f} | ${d.cost_usd:.6f} |" for d in deliveries]
+        lines += [f"| `{d.product_id}` | `{d.request_id}` | `{d.kind}` | `{d.served_by_version}` | {d.status} | {d.latency_ms:.1f} | ${d.cost_usd:.7f} |" for d in deliveries]
 
         out_path = self.base_dir / "RESULTS.md"
         content = "\n".join(lines) + "\n"
