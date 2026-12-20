@@ -176,6 +176,14 @@ the product and its checks, so they can share a misreading (CLAIMS.md gap 12).
 
 `tests/rehearse_unseen_client.py` builds an invented client with a real model and runs a small shift and a change order against a mock world. It costs money, so pytest does not collect it; `REHEARSALS.md` records each time it was run. `tests/rehearse_larkspur.py` does the same for a stand-in of Friday's client.
 
+## My Contribution
+
+I directed this project and made its main decisions. The code was written with Claude Code, under my direction.
+
+- I decided when to rehearse, when to stop a run, and when to start each graded attempt.
+- I chose to publish the harness, its products and their checks openly.
+- I had independent models grade the repository blind, and had the weaknesses they found corrected or disclosed in `CLAIMS.md`.
+
 ## Attribution & Reused Work
 
 - **Written with:** Claude Code, an AI coding assistant, directed by the repository's owner.
