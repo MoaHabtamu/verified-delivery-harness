@@ -43,6 +43,8 @@ Written by `python tools/audit_records.py` from the files named in each section.
 
 Model cost of all deliveries: $0.0188360; agrees with `RESULTS.md`: yes.
 
+Each of the 949 replies to a delivery in `ledger/relay_traffic.jsonl` was compared with the rows in `deliveries/`, for status and version. 3 have no matching row: `TK-120`, `TK-121`, `TK-136`, all in interim run 1. Their first answer, `deferred` while the change was put live, was not logged (`CLAIMS.md`, gap 16).
+
 ## Gate
 
 The report of each released commit in `gate_reports/`. Which check covers which rule is in its `rule_coverage`.

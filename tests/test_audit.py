@@ -21,9 +21,11 @@ def test_the_records_add_up_and_the_audit_page_is_current():
 
 
 def test_the_routing_figures_are_the_sums_of_the_stage_rows():
-    note = tool("routing_effects").note()
-    assert (ROOT / "ledger" / "routing_note.md").read_text(encoding="utf-8") == note
-    assert note.strip() in (ROOT / "RESULTS.md").read_text(encoding="utf-8")
+    logged = [json.loads(line) for line in (ROOT / "ledger" / "routing_changes.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(r["stage"], r["previous"], r["new"], r["reason"], r["measured_effect"]) for r in logged] == tool("routing_effects").changes()
+    results = (ROOT / "RESULTS.md").read_text(encoding="utf-8")
+    assert (ROOT / "ledger" / "routing_note.md").read_text(encoding="utf-8").strip() in results
+    assert all(r["measured_effect"] in results and r["reason"] in results for r in logged)
 
 
 def test_the_scores_we_claim_are_the_ones_sim_hours_gave():

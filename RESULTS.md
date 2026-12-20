@@ -1,6 +1,6 @@
 # Results
 
-Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl` and `deliveries/*.jsonl`; the routing changes are from `ledger/routing_note.md`, or `ledger/routing_changes.jsonl` where that exists.
+Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl` and `deliveries/*.jsonl`; the routing changes are from `ledger/routing_changes.jsonl`.
 
 ## Totals
 
@@ -53,21 +53,67 @@ Costs have seven decimals, as fine as the ledger's own, so the rows add up to th
 | `01a28f52-e0b8-739c-9445-0b059db702cb` | `larkspur-pantry-2a4ee5` | 330 | 308 | 22 | 0 | 0 | 11190.8 | 3 | $0.0138020 | $0.0000418 |
 | `01a28ffb-6b06-74ba-b4b8-21ab8afa3bc4` | `larkspur-pantry-063a36` | 341 | 333 | 4 | 4 | 0 | 29768.9 | 4 | $0.0045080 | $0.0000132 |
 
-Three times of the interim runs are too short: the build used then left out the time a delivery waited for a change to go live. Measured at the relay (`ledger/relay_traffic.jsonl`), `TK-121` took 32.6 s (18.2 s below) and `TK-120` 50.2 s to its first answer (24.6 s below) in the second run, and `TK-120` 30.1 s (28.6 s below) in the first. The records are left as they were written; current code includes the wait. Seven of Friday's times are short as well, because a wait was left out: `LR-84` (9.3 s, 0.7 s below) and `LR-85` (8.5 s, 5.1 s below) in attempt 3, `LK-36` (9.1 s, 6.4 s below) in attempt 1, and `LK-27` (8.4 s, 7.3 s below), `LR-52`, `LR-54` and `LR-60` (6.1 to 9.0 s, 1.8 to 2.3 s below) in attempt 4 (`CLAIMS.md`, gap 16).
+Three times of the interim runs are too short: the build used then left out the time a delivery waited for a change to go live. Measured at the relay (`ledger/relay_traffic.jsonl`), `TK-121` took 32.6 s (18.2 s below) and `TK-120` 50.2 s to its first answer (24.6 s below) in the second run, and `TK-120` 30.1 s (28.6 s below) in the first. The records are left as they were written; current code includes the wait. Seven of Friday's times are short as well, because a wait was left out: `LR-84` (9.3 s, 0.7 s below) and `LR-85` (8.5 s, 5.1 s below) in attempt 3, `LK-36` (9.1 s, 6.4 s below) in attempt 1, and `LK-27` (8.4 s, 7.3 s below), `LR-52`, `LR-54` and `LR-60` (6.1 to 9.0 s, 1.8 to 2.3 s below) in attempt 4 (`CLAIMS.md`, gap 16). `TK-120`, `TK-121` and `TK-136` of the first interim run were held during the change, but logged without their first answer: from arrival to v2's row took 157.0, 152.6 and 126.1 s, not the 28.6, 35.1 and 36.1 s below.
 
 ## Routing Changes
 
-The harness logs a change of route in `ledger/routing_changes.jsonl` only if it is made through its own command, and none was. The five below were made in the code or settings between runs, or by the fallback. The figures are summed from the stage rows by `tools/routing_effects.py`; one run of a stage can make several model calls.
+| Logged at | Stage | Previous | New | Reason | Measured Effect |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 2026-12-20T01:14:32.807214+00:00 | `analyse, change orders` | `GPT Sol` | `no model: the change's plan is written from its rules (change-notes)` | In force from rehearsal 16 (19 December, 20:00 UTC). In rehearsal 15 the change ran out of time, and a plan that only repeats the new rules needs no model | Before: 3 runs of the stage, 20.4 s and $0.045 each (replays 2 and 3 of rehearsal 13, rehearsal 15). After: 2 runs of the stage, 0.0 s and $0.000 each (rehearsal 16, attempt 4). Both changes planned this way passed the gate and went live |
+| 2026-12-20T01:14:32.807411+00:00 | `implement, attempt 1` | `GPT Sol` | `safe-degraded-fallback, chosen by the harness itself` | In force from 19 December, 14:59 UTC, for that release only. Every one of its five builds had failed the checks | Before: 5 builds, 1343 s and $2.61, at most 17 checks passed (of 34, later 35), nothing to release. After: $0.00, built 0.02 s after the last failed gate, 1.8 s to check and 58.7 s to go live, released. It moves no money, 1 of 42 outcomes was right and the run scored 42 (`ledger/sim_hours_grades.json`) |
+| 2026-12-20T01:14:32.807500+00:00 | `implement and examine` | `GLM 5.3 free for both (two repairs by GLM 5.3 flash)` | `GPT Sol builds, Claude Opus writes the checks` | In force from rehearsal 13 (19 December, 03:41 UTC). The free model's builds kept failing, and it was rate limited through its repairs | Rehearsal 12 against 13. Before: building $0.004, checks 1 run of the stage, 116.0 s and $0.000 each, best build 5 of 24 checks; three of the four builds were cut off by the rate limit (HTTP 429), so this says more about the limit than about the model. After: building $1.86, checks 3 runs of the stage, 120.6 s and $0.453 each, three builds passed all 45 checks. The checks ran once before and three times after. Neither rehearsal released a model's build. The harness also changed in between, so not all of this is the models' doing |
+| 2026-12-20T01:14:32.807571+00:00 | `discover, analyse, examine, implement` | `the Halden Trail template, no model` | `GPT Sol, with Claude Opus for examine` | In a graded run from attempt 1 (19 December, 14:30 UTC). The template knows only Halden Trail; without a model a new client gets the safe fallback | Interim runs against Friday. Before: $0.00 and 264 to 370 s for each first version. After: $3.08 to $4.17 and 1,498 to 1,949 s for each first version a model built (table above). On Larkspur Pantry the fallback scored 42 (attempt 1, stopped early) and the models' apps 61, 84 and 96. The harness was improved between attempts too |
+| 2026-12-20T01:14:32.807634+00:00 | `runtime_extract` | `no model: the template reads tickets with fixed patterns` | `GPT Sol, asked only when the app cannot read a ticket by itself` | In a graded run from attempt 1 (19 December, 14:30 UTC). The patterns were written for Halden Trail, and the wording of a new client's tickets is not known beforehand | Interim runs against Friday. Before: $0.00, no ticket read by a model in either interim run. After, in attempts 3 and 4: 10 of 737 delivery rows used it, $0.0018 and 7.9 s each, against 4.5 s for a ticket handled without it. These are the app's own times; one of the 10, `LK-25`, had also been held 265 s for the change. Of the $0.0183 they cost together, $0.0105 is an estimate for one call of attempt 3's `LK-19` that timed out; without it they cost $0.0008 each. Sim Hours marked 2 of those 10 tickets wrong (`LK-19`, once in each attempt) |
 
-| Stage | Before | After | Reason | Measured effect |
-| :--- | :--- | :--- | :--- | :--- |
-| `analyse`, change orders | GPT Sol | no model: the change's plan is written from its rules (`change-notes`) | In rehearsal 15 the change ran out of time, and a plan that only repeats the new rules needs no model | Before: 3 runs of the stage, 20.4 s and $0.045 each (replays 2 and 3 of rehearsal 13, rehearsal 15). After: 2 runs of the stage, 0.0 s and $0.000 each (rehearsal 16, attempt 4). Both changes planned this way passed the gate and went live |
-| `implement`, attempt 1 | GPT Sol | `safe-degraded-fallback`, chosen by the harness itself | Every one of its five builds had failed the checks | Before: 5 builds, 1343 s and $2.61, at most 17 checks passed (of 34, later 35), nothing to release. After: $0.00, time not measured, released. It moves no money, 1 of 42 outcomes was right and the run scored 42 (`ledger/sim_hours_grades.json`) |
-| `implement` and `examine`, between rehearsals 12 and 13 | GLM 5.3 free for both (two repairs by GLM 5.3 flash) | GPT Sol builds, Claude Opus writes the checks | The free model's builds kept failing, and it was rate limited through its repairs | Before: building $0.004, checks 1 run of the stage, 116.0 s and $0.000 each, best build 5 of 24 checks; three of the four builds were cut off by the rate limit (HTTP 429), so this says more about the limit than about the model. After: building $1.86, checks 3 runs of the stage, 120.6 s and $0.453 each, three builds passed all 45 checks. The checks ran once before and three times after. Neither rehearsal released a model's build. The harness also changed in between, so not all of this is the models' doing |
-| `discover`, `analyse`, `examine`, `implement`, interim to Friday | the Halden Trail template, no model | GPT Sol, with Claude Opus for `examine` | The template knows only Halden Trail; without a model a new client gets the safe fallback | Before: $0.00 and 264 to 370 s for each first version. After: $3.08 to $4.17 and 1,498 to 1,949 s for each first version a model built (table above). On Larkspur Pantry the fallback scored 42 (attempt 1, stopped early) and the models' apps 61, 84 and 96. The harness was improved between attempts too |
-| `runtime_extract`, interim to Friday | no model: the template reads tickets with fixed patterns | GPT Sol, asked only when the app cannot read a ticket by itself | The patterns were written for Halden Trail, and the wording of a new client's tickets is not known beforehand | Before: $0.00, no ticket read by a model in either interim run. After, in attempts 3 and 4: 10 of 737 delivery rows used it, $0.0018 and 7.9 s each, against 4.5 s for a ticket handled without it. Sim Hours marked 2 of those 10 tickets wrong (`LK-19`, once in each attempt) |
+These five changes were made in the code or settings between runs, or by the fallback. They were logged afterwards, on 20 December, by `tools/routing_effects.py` through the ledger's own `record_routing_change`: "Logged at" is that moment, and each reason begins with the time the change took effect. The figures are summed from the records by the same tool; one run of a stage can make several model calls.
 
 Earlier model changes between rehearsals, with their effects, are in `REHEARSALS.md`. They are not from a Sim Hours run.
+
+## Deliveries Held During a Change, and the Version That Served Each
+
+39 deliveries got a first answer from the harness while a change was being built; 39 of them were then served by the version named here. Both times count from arrival.
+
+| Product | Request | First answer | After (s) | Served by | Final status | After (s) |
+| :--- | :--- | :--- | ---: | :--- | :--- | ---: |
+| `larkspur-pantry-063a36` | `LR-103` | deferred, by the harness | 15.0 | `v2` | handled | 214.1 |
+| `larkspur-pantry-063a36` | `LR-107` | deferred, by the harness | 15.0 | `v2` | handled | 167.9 |
+| `larkspur-pantry-063a36` | `LR-105` | deferred, by the harness | 15.0 | `v2` | handled | 191.1 |
+| `larkspur-pantry-063a36` | `LR-106` | deferred, by the harness | 15.1 | `v2` | handled | 179.9 |
+| `larkspur-pantry-063a36` | `LR-118` | deferred, by the harness | 15.0 | `v2` | handled | 42.0 |
+| `larkspur-pantry-063a36` | `LR-115` | deferred, by the harness | 15.0 | `v2` | handled | 77.4 |
+| `larkspur-pantry-063a36` | `LR-111` | deferred, by the harness | 15.1 | `v2` | handled | 124.1 |
+| `larkspur-pantry-063a36` | `LR-110` | deferred, by the harness | 15.1 | `v2` | handled | 136.2 |
+| `larkspur-pantry-063a36` | `LR-94` | deferred, by the harness | 15.1 | `v2` | handled | 325.1 |
+| `larkspur-pantry-063a36` | `LR-117` | deferred, by the harness | 15.0 | `v2` | handled | 56.9 |
+| `larkspur-pantry-063a36` | `LR-87` | deferred, by the harness | 15.1 | `v2` | handled | 408.0 |
+| `larkspur-pantry-063a36` | `LR-116` | deferred, by the harness | 15.0 | `v2` | handled | 69.2 |
+| `larkspur-pantry-063a36` | `LR-88` | deferred, by the harness | 15.1 | `v2` | handled | 401.1 |
+| `larkspur-pantry-063a36` | `LR-91` | deferred, by the harness | 15.0 | `v2` | handled | 366.5 |
+| `larkspur-pantry-063a36` | `LR-89` | deferred, by the harness | 15.1 | `v2` | handled | 389.8 |
+| `larkspur-pantry-063a36` | `LR-90` | deferred, by the harness | 15.0 | `v2` | handled | 380.5 |
+| `larkspur-pantry-063a36` | `LK-21` | deferred, by the harness | 15.1 | `v2` | deferred | 391.9 |
+| `larkspur-pantry-063a36` | `LR-92` | deferred, by the harness | 15.0 | `v2` | handled | 361.2 |
+| `larkspur-pantry-063a36` | `LR-112` | deferred, by the harness | 15.1 | `v2` | handled | 125.9 |
+| `larkspur-pantry-063a36` | `LK-22` | deferred, by the harness | 15.0 | `v2` | handled | 362.2 |
+| `larkspur-pantry-063a36` | `LK-23` | deferred, by the harness | 15.0 | `v2` | handled | 328.9 |
+| `larkspur-pantry-063a36` | `LR-93` | deferred, by the harness | 15.1 | `v2` | handled | 349.4 |
+| `larkspur-pantry-063a36` | `LR-95` | deferred, by the harness | 15.0 | `v2` | handled | 326.9 |
+| `larkspur-pantry-063a36` | `LK-24` | deferred, by the harness | 15.0 | `v2` | handled | 297.3 |
+| `larkspur-pantry-063a36` | `LR-96` | deferred, by the harness | 15.0 | `v2` | handled | 317.1 |
+| `larkspur-pantry-063a36` | `LR-97` | deferred, by the harness | 15.0 | `v2` | handled | 305.9 |
+| `larkspur-pantry-063a36` | `LR-98` | deferred, by the harness | 15.0 | `v2` | handled | 293.4 |
+| `larkspur-pantry-063a36` | `LR-99` | deferred, by the harness | 15.0 | `v2` | handled | 283.7 |
+| `larkspur-pantry-063a36` | `LR-100` | deferred, by the harness | 15.0 | `v2` | handled | 272.5 |
+| `larkspur-pantry-063a36` | `LR-101` | deferred, by the harness | 15.0 | `v2` | handled | 261.8 |
+| `larkspur-pantry-063a36` | `LR-102` | deferred, by the harness | 15.0 | `v2` | handled | 251.5 |
+| `larkspur-pantry-063a36` | `LK-25` | deferred, by the harness | 15.1 | `v2` | handled | 268.9 |
+| `larkspur-pantry-063a36` | `LR-104` | deferred, by the harness | 15.0 | `v2` | handled | 229.5 |
+| `larkspur-pantry-063a36` | `LR-119` | deferred, by the harness | 15.0 | `v2` | handled | 54.1 |
+| `larkspur-pantry-063a36` | `LR-108` | deferred, by the harness | 15.1 | `v2` | handled | 184.5 |
+| `larkspur-pantry-063a36` | `LR-109` | deferred, by the harness | 15.0 | `v2` | handled | 173.5 |
+| `larkspur-pantry-063a36` | `LR-113` | deferred, by the harness | 15.1 | `v2` | handled | 127.4 |
+| `larkspur-pantry-063a36` | `LK-29` | deferred, by the harness | 15.0 | `v2` | handled | 106.8 |
+| `larkspur-pantry-063a36` | `LR-114` | deferred, by the harness | 15.1 | `v2` | handled | 116.5 |
 
 ## Each Delivery
 

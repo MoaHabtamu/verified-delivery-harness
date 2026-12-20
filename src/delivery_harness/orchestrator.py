@@ -533,6 +533,7 @@ class HarnessOrchestrator:
         allowed = self.config.delivery_timeout_seconds if budget_s is None else min(self.config.delivery_timeout_seconds, budget_s)
         first = self.deployer.first_answer(req.product_id, req.request_id)
         if first is not None and (req.product_id, req.request_id) in self._held:
+            self._log_held(req, first, time.monotonic() - t0, repeat=True)
             return first  # a held ticket's repeat gets the deferred answer it was first given
         if first is not None or self.deployer.is_in_flight(req.product_id, req.request_id):
             return await self._deliver_now(req)  # the deployer replays its first answer, or waits for it
@@ -560,6 +561,10 @@ class HarnessOrchestrator:
         self.deployer.remember_answer(req.product_id, resp)
         if (req.product_id, req.request_id) not in self._held:
             self._held[(req.product_id, req.request_id)] = asyncio.create_task(self._deliver_after(tracker, req))
+        self._log_held(req, resp, waited_s)
+        return resp
+
+    def _log_held(self, req: DeliverRequest, resp: DeliverResponse, waited_s: float, repeat: bool = False) -> None:
         try:
             self.ledger.record_delivery(
                 DeliveryLogEntry(
@@ -572,11 +577,11 @@ class HarnessOrchestrator:
                     status=resp.status,
                     latency_ms=round(waited_s * 1000.0, 2),
                     summary=resp.summary,
+                    cached_replay=repeat,
                 )
             )
         except Exception:
             pass
-        return resp
 
     async def _deliver_now(self, req: DeliverRequest, budget_s: float | None = None, began: float | None = None) -> DeliverResponse:
         t0 = began or time.monotonic()  # the time recorded includes a wait for a change
@@ -1365,7 +1370,8 @@ class HarnessOrchestrator:
 
                 # Hold the per-product switch lock across world notification + pointer swap so:
                 # 1. ZERO deliveries ever touch a rejected candidate if `report_change_live` fails; AND
-                # 2. ZERO post-notification deliveries ever hit `v1` once `report_change_live` succeeds!
+                # 2. no delivery reaches `v1` once `report_change_live` has succeeded, except one that has waited
+                #    CUTOVER_WAIT_S for this lock: the version live at that moment answers it.
                 # Treat idempotent "already reported" / "already live" responses on retry as acknowledged.
                 if order.kind == "change":
                     async def _notify_change() -> None:

@@ -189,7 +189,7 @@ def test_the_report_lists_each_delivery_with_its_time_and_cost(tmp_path):
         ledger.record_delivery(DeliveryLogEntry(run_id="run", product_id="p", request_id=request_id, kind="ticket.created", virtual_now=NOW, served_by_version="v1",
                                                 status="handled", latency_ms=12.0, cost_usd=cost, cached_replay=repeat))
     rows = ledger.write_results_md().read_text().split("## Each Delivery")[1].splitlines()
-    assert [r for r in rows if "`r" in r] == [f"| `p` | `r{n}` | `ticket.created` | `v1` | handled | 12.0 | $0.0{n}0000 |" for n in (1, 2)]
+    assert [r for r in rows if "`r" in r] == [f"| `p` | `r{n}` | `ticket.created` | `v1` | handled | 12.0 | $0.0{n}00000 |" for n in (1, 2)]
 
 
 @pytest.mark.parametrize("source,default", [

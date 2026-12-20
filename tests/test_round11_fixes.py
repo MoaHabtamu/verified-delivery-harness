@@ -92,6 +92,7 @@ async def test_a_held_ticket_keeps_its_first_answer_and_is_logged(tmp_path, monk
     rows = [json.loads(line) for f in cfg.deliveries_dir.glob("*.jsonl") for line in f.read_text().splitlines()]
     assert {r["request_id"]: r["status"] for r in rows} == {"T-9": "deferred", "T-9" + HELD_FOLLOW_UP: "handled"}
     assert next(r for r in rows if r["request_id"] == "T-9")["served_by_version"] == "harness-hold"
+    assert [r["cached_replay"] for r in rows if r["request_id"] == "T-9"] == [False, True, True]  # both repeats are logged as repeats
     await orch.shutdown()
 
 

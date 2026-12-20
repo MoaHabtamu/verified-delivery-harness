@@ -195,11 +195,13 @@ class LedgerStore:
         # A delivery held during a change has a second row, from the version that served it. Count it once, from arrival to completion;
         # if that row never came, the held row is the delivery.
         holds = {(d.run_id, d.product_id, d.request_id): d for d in rows if d.served_by_version == "harness-hold"}
-        deliveries, held = [], len(holds)
+        deliveries, held, finished = [], len(holds), []
         for d in rows:
             hold = holds.pop((d.run_id, d.product_id, d.request_id.removesuffix(":after-change")), None) if d.request_id.endswith(":after-change") else None
             if d.served_by_version != "harness-hold":
                 deliveries.append(d.model_copy(update={"latency_ms": hold.latency_ms + _ms_between(hold.timestamp, d.timestamp)}) if hold else d)
+                if hold:
+                    finished.append((hold, deliveries[-1]))
         deliveries += holds.values()
         events = sum(d.kind in EVENT_KINDS or d.request_id.startswith("event:") for d in deliveries)
         routing_changes = self.load_routing_changes()
@@ -226,7 +228,7 @@ class LedgerStore:
         lines = [
             "# Results",
             "",
-            "Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl` and `deliveries/*.jsonl`; the routing changes are from `ledger/routing_note.md`, or `ledger/routing_changes.jsonl` where that exists.",
+            "Computed directly from `ledger/stages.jsonl`, `ledger/releases.jsonl` and `deliveries/*.jsonl`; the routing changes are from `ledger/routing_changes.jsonl`.",
             "",
             "## Totals",
             "",
@@ -333,7 +335,7 @@ class LedgerStore:
         routes = self.ledger_dir / "routing_note.md"  # changes made in code or settings, with effects summed from the stage rows
         lines += ["", "## Routing Changes"]
         if routing_changes or not routes.exists():
-            lines += ["", "| Timestamp | Stage | Previous | New | Reason | Measured Effect |", "| :--- | :--- | :--- | :--- | :--- | :--- |"]
+            lines += ["", "| Logged at | Stage | Previous | New | Reason | Measured Effect |", "| :--- | :--- | :--- | :--- | :--- | :--- |"]
             lines += [
                 f"| {rc['timestamp']} | `{rc['stage']}` | `{rc['previous']}` | `{rc['new']}` | {rc['reason']} | {rc['measured_effect']} |"
                 for rc in routing_changes
@@ -342,6 +344,13 @@ class LedgerStore:
             lines += ["", routes.read_text(encoding="utf-8").strip()]
         if (self.base_dir / "REHEARSALS.md").exists():
             lines += ["", "Earlier model changes between rehearsals, with their effects, are in `REHEARSALS.md`. They are not from a Sim Hours run."]
+
+        if held:
+            lines += ["", "## Deliveries Held During a Change, and the Version That Served Each", "",
+                      f"{held} deliveries got a first answer from the harness while a change was being built; {len(finished)} of them were then served by the version named here. Both times count from arrival.", "",
+                      "| Product | Request | First answer | After (s) | Served by | Final status | After (s) |", "| :--- | :--- | :--- | ---: | :--- | :--- | ---: |"]
+            lines += [f"| `{h.product_id}` | `{h.request_id}` | {h.status}, by the harness | {h.latency_ms / 1000:.1f} | `{d.served_by_version}` | {d.status} | {d.latency_ms / 1000:.1f} |" for h, d in finished]
+            lines += [f"| `{h.product_id}` | `{h.request_id}` | {h.status}, by the harness | {h.latency_ms / 1000:.1f} | none | {h.status} | - |" for h in holds.values()]
 
         lines += ["", "## Each Delivery", "", "One row per delivery, with every try added up: the rows give the totals above.", "",
                   "| Product | Request | Kind | Version | Status | Time (ms) | Cost (USD) |", "| :--- | :--- | :--- | :--- | :--- | ---: | ---: |"]

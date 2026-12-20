@@ -2042,7 +2042,7 @@ class BoundedExtractor:
                     except httpx.TimeoutException:
                         # Immediately debit the timed-out attempt's conservative estimate and close its lease
                         # BEFORE acquiring a fresh budget lease for attempt #2 (never breach cap on retry!)
-                        est_billed = max(0.0002, raw_est * 0.5)
+                        est_billed = max(0.0002, raw_est * 0.5) if raw_est else 0.0  # a free model costs nothing
                         if lease_active:
                             self.total_spent_usd += est_billed
                             self._shared_budget_settle(est_res, est_billed, lease_id=lease_id, raw_est_usd=raw_est)

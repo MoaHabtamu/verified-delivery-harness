@@ -12,18 +12,21 @@ were released.
 
 | Rule | Its source says | The rule adds, unmarked | Why the model may have chosen it |
 | :--- | :--- | :--- | :--- |
+| R1 reading a ticket | The request names no such case | A demand for money without a reason gets a question | We asked twice (`v1:Q43`, `v1:Q50`) and got no answer to it |
 | R3 merge duplicates | "Merge the second ticket into the first and act once" | When the order of arrival is unknown, keep the case already open | The records do not say which ticket came first |
 | R4 cutoffs | The three cutoffs, and "a change after the cutoff applies to the following week" | A request at exactly the cutoff still counts for this week | We asked (`v1:Q36`) and got no answer to it; "after" suggests it |
 | R5 skip and pause | The request only names pausing | A two-week pause covers exactly two boxes; the week given to the tool is the first one delivered again | The tool takes one week and does not say which |
 | R6 cancel | The request only names cancelling | No second confirmation; a box already packed is handed to a person | The tool can cancel only the whole subscription |
 | R7 change of address | The request only names address changes | One order is changed; a permanent change is handed to a person | The tool changes one order |
+| R8 allergens in a swap | "Never swap a meal into one that contains an allergen the subscription declares" (`v1:Q18`) | If the allergens are not recorded, the swap is not made: another meal is offered or a person decides | Nobody said; it is the careful reading |
 | R9 complaint window | Cited to the request, which names no window; the policy page says "within 7 days" | The seventh day counts to the minute; a later photo does not restart the clock | The page gives no hour |
 | R10 refunds | "Missing items are refunded to the card at the meal's price" | **A box that never came is refunded in full, with delivery and packing** | We asked twice (`v1:Q23`, `v1:Q30`) and got no answer to it |
+| R10 again | The same answer | **A final-sale item that was missing is still refunded** | We asked (`v1:Q39`) and got only the general answer on missing items |
 | R11 spoiled items | "only with a photo" | The customer's words "photo attached" count as the photo | The help desk tool shows no attachments |
 | R14 office orders | "any refund or change on an office order needs my approval" | A change that costs nothing is sent for approval as 0 cents | The approval tool asks for an amount |
-| R15 large refunds | "Refunds of €300.00 or more need my approval" | Both approvals are needed when an office refund is that large | Two people each stated their own rule |
+| R15 large refunds | "Refunds of €300.00 or more need my approval" | Both approvals are needed when an office refund is that large; **store credit needs none of Aoife's, whatever the amount** | Two people each stated their own rule |
 | R18 failures | Cited to the request, which does not mention failures | The whole rule: retry with a pause, keep the same key, hand over if it lasts | The harness's own instructions and the tool descriptions |
-| R19 replies | How to sign, and "sorted the same day" | Which status means what; the day ends at midnight in Dublin | Nobody described the statuses |
+| R19 replies | How to sign, and "sorted the same day" | Which status means what; the day ends at midnight in Dublin; which open questions go to Aoife, Declan, Róisín or Tomás | Nobody described the statuses |
 | R20 weekly report | "skips, pauses and swaps per delivery day" | A pause counts once in each week it covers | Not asked |
 
 R10, R11 and R15 move money, so a client should confirm those three first. One marked default mattered most: R16 (`is_default: true`) has the app
@@ -31,7 +34,7 @@ R10, R11 and R15 move money, so a client should confirm those three first. One m
 (`CLAIMS.md`, gap 1).
 
 The mold of the change order (`larkspur-pantry-063a36-v2.yaml`) keeps 16 of the 20 rules word for word, so the guesses above stand in it too. It
-changes R4, R11, R13 and R15. What it had to decide alone is marked as a default: the new 20 euro limit counts all missing items of one
+changes R4, R11, R13 and R15. R11 now says that a refund for spoiled items needs Aoife's approval from 300 euros; that is her general rule (`v1:Q14`), but when we asked about spoiled items (`v2:Q9`) we got no answer to it, and it is not marked. What it had to decide alone is marked as a default: the new 20 euro limit counts all missing items of one
 claim together, Tomás is asked before Aoife (he did say "first", `v2:Q5`), and how the switch treats work already started, which the
 released app does differently (`CLAIMS.md`, gap 3). Its `approval_limit_usd` of 20.00, also
 marked as a default, is the lowest of two limits and stops other refunds above 20.00 as well, against R15. In v1 the same field is empty

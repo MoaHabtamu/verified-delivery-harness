@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+KNOWN_ODD = {("01a27fc8-3000-74e9-9a09-2acae14e2976", q) for q in ("TK-120", "TK-121", "TK-136")}  # CLAIMS.md, gap 16
 FRIDAY_OPEN = datetime.fromisoformat("2026-12-18T06:00:00+00:00")
 
 
@@ -79,6 +80,24 @@ def audit() -> tuple[str, list[str]]:
         check(not (held - done) and not none, f"{f.name}: deliveries without a version")
         out.append(f"| `{f.stem}` | `{D[0]['product_id']}` | {', '.join(f'{k} {v}' for k, v in sorted(collections.Counter(d['served_by_version'] or 'none' for d in D).items()))} | {len(held)} | {len(held & done)}{f" ({how})" if how else ""} | {len(held - done)} | {none} | {sum(v == "deferred" for v in last.values())} |")
     out += ["", f"Model cost of all deliveries: ${dcost:.7f}; agrees with `RESULTS.md`: {check(f'${dcost:.7f}' in results, 'delivery cost')}."]
+
+    # What Sim Hours was told, reply by reply, against the rows in deliveries/.
+    relay, logged = rows("ledger/relay_traffic.jsonl"), collections.defaultdict(list)
+    for f in (ROOT / "deliveries").glob("*.jsonl"):
+        for d in rows(f"deliveries/{f.name}"):
+            logged[(d["run_id"], d["request_id"])].append((d["status"], d["served_by_version"]))
+    run_of = {m["body"]["message_id"]: m["body"].get("run_id") for m in relay if m["dir"] == "item"}
+    compared, odd = collections.Counter(), []
+    for m in relay:
+        told = m["body"].get("output") if m["dir"] == "reply" else None
+        run = run_of.get(m["body"].get("message_id"))
+        if isinstance(told, dict) and told.get("request_id") and run:
+            compared[run] += 1
+            if (told["status"], told.get("served_by_version") or "harness-hold") not in logged[(run, told["request_id"])]:
+                odd.append((run, told["request_id"]))
+    check(set(odd) == KNOWN_ODD, f"replies that differ from deliveries/: {sorted(set(odd) ^ KNOWN_ODD)}")
+    out += ["", f"Each of the {sum(compared.values())} replies to a delivery in `ledger/relay_traffic.jsonl` was compared with the rows in `deliveries/`, for status and version. "
+            f"{len(odd)} have no matching row: {', '.join(f'`{q}`' for _, q in odd)}, all in interim run 1. Their first answer, `deferred` while the change was put live, was not logged (`CLAIMS.md`, gap 16)."]
 
     out += ["", "## Gate", "", "The report of each released commit in `gate_reports/`. Which check covers which rule is in its `rule_coverage`.", "",
             "| Release | Checks passed | Rules with a passing check | Rules without | Money checks run | Planted bugs caught | Planted bugs missed |", "| :--- | ---: | ---: | :--- | ---: | ---: | :--- |"]

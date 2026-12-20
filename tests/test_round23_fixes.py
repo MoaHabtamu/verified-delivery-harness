@@ -198,7 +198,7 @@ def test_a_delivery_is_counted_once_however_often_it_was_tried(tmp_path):
         ledger.record_delivery(DeliveryLogEntry(timestamp=f"2026-12-18T10:{at}+00:00", run_id="r", product_id="p", request_id=rid, kind=kind, virtual_now=NOW,
                                                 served_by_version="v1", status=status, latency_ms=1000.0, cost_usd=cost, cached_replay=replay))
     text = ledger.write_results_md().read_text()
-    assert "| `r` | `p` | 2 | 2 | 0 | 0 | 0 | 6000.0 | 1 | $0.030000 | $0.015000 |" in text  # 11 s and 1 s
+    assert "| `r` | `p` | 2 | 2 | 0 | 0 | 0 | 6000.0 | 1 | $0.0300000 | $0.0150000 |" in text  # 11 s and 1 s
     assert "1 repeats answered from memory are left out, and 1 are events" in text
 
 
